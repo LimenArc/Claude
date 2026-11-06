@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <algorithm>
 
 #include "gpt2.h"
 
@@ -84,6 +85,18 @@ int main(int argc, char** argv) {
         snprintf(label, sizeof label, "%d hooks, worst relative (%s)", compared, worstName.c_str());
         check(label, worstRel, 1e-4);
         if (compared != 171) { printf("  too few hooks compared\n"); failures++; }
+        // Logit lens on the last layer must reproduce the model's own top prediction.
+        {
+            auto& rp = m.cache["blocks.11.hook_resid_post"].data;
+            std::vector<int> ids; std::vector<float> vals;
+            m.topTokens(rp.data(), n, true, 1, ids, vals);
+            int bad = 0;
+            for (int i = 0; i < n; i++) {
+                const float* row = &ref[(size_t)i * D_VOCAB];
+                if (std::max_element(row, row + D_VOCAB) - row != ids[i]) bad++;
+            }
+            check("logit lens (layer 11) == model argmax", bad, 0);
+        }
         m.cacheAll = false;
     }
 

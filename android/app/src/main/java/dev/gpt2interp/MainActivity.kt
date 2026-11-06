@@ -78,7 +78,7 @@ object CrashLog {
     fun clear(ctx: Context) { file(ctx).delete() }
 }
 
-object BuildConfigInfo { const val version = "v1.0" }
+object BuildConfigInfo { const val version = "v2.0" }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -103,7 +103,7 @@ fun AppTheme(content: @Composable () -> Unit) {
 
 @Composable
 fun App(vm: AppViewModel) {
-    var tab by rememberSaveable { mutableIntStateOf(1) }
+    var tab by rememberSaveable { mutableIntStateOf(2) }
     // Keep the screen on while the model downloads or is being prepared.
     val view = LocalView.current
     val busySetup = vm.modelState is ModelState.Downloading || vm.modelState is ModelState.Working
@@ -115,7 +115,7 @@ fun App(vm: AppViewModel) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             @Suppress("DEPRECATION")
             TabRow(selectedTabIndex = tab) {
-                listOf("Model", "Generate", "Self-test").forEachIndexed { i, title ->
+                listOf("Model", "Generate", "Internals", "Self-test").forEachIndexed { i, title ->
                     Tab(selected = tab == i, onClick = { tab = i }, text = { Text(title) })
                 }
             }
@@ -123,6 +123,7 @@ fun App(vm: AppViewModel) {
                 when (tab) {
                     0 -> ModelScreen(vm)
                     1 -> GenerateScreen(vm) { tab = 0 }
+                    2 -> InternalsScreen(vm) { tab = 0 }
                     else -> SelfTestScreen(vm) { tab = 0 }
                 }
             }
@@ -173,7 +174,7 @@ fun ModelScreen(vm: AppViewModel) {
             }
             ModelState.Ready -> {
                 Text("✓ Model loaded and ready", color = okColor(), fontWeight = FontWeight.Bold)
-                Text("Next: open the Self-test tab and tap Run to check the math on this phone, then try Generate.")
+                Text("Open the Internals tab to watch neurons and attention, and to change them.")
             }
             is ModelState.Failed -> {
                 Text(s.message, color = MaterialTheme.colorScheme.error)
@@ -224,6 +225,15 @@ fun ColumnScope.PromptPanel(vm: AppViewModel, goToModel: () -> Unit) {
     val ready = vm.modelState is ModelState.Ready
     Spacer(Modifier.height(8.dp))
     if (!ready) NotReadyCard(goToModel)
+    if (vm.interventions.isNotEmpty()) {
+        Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+            Column(Modifier.padding(12.dp)) {
+                Text("${vm.interventions.size} change(s) to the model are active, and generation uses them:", fontWeight = FontWeight.Bold)
+                vm.interventions.forEach { Text("• " + it.label, style = MaterialTheme.typography.bodySmall) }
+                OutlinedButton(onClick = vm::clearAllInterventions, enabled = !vm.generating) { Text("Remove all") }
+            }
+        }
+    }
     OutlinedTextField(
         value = vm.prompt, onValueChange = { vm.prompt = it }, label = { Text("Prompt") },
         modifier = Modifier.fillMaxWidth(), minLines = 3, enabled = !vm.generating,

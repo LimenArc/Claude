@@ -22,6 +22,8 @@ object Native {
     external fun clearInterventions(h: Long)
     external fun addIntervention(h: Long, hook: String, op: Int, row: Int, start: Int, len: Int, values: FloatArray, scale: Float)
     external fun setThreads(h: Long, n: Int)
+    external fun topTokens(h: Long, rows: FloatArray, n: Int, lnf: Boolean, k: Int): FloatArray?
+    external fun neuronOut(h: Long, layer: Int, neuron: Int): FloatArray
 }
 
 /**
@@ -45,6 +47,15 @@ class Engine(private val handle: Long) {
     suspend fun getCache(name: String): FloatArray? = withContext(dispatcher) { Native.getCache(handle, name) }
 
     suspend fun clearInterventions() = withContext(dispatcher) { Native.clearInterventions(handle) }
+
+    /** For each of n residual-stream rows: the k best (token id, probability or logit). */
+    suspend fun topTokens(rows: FloatArray, n: Int, lnf: Boolean, k: Int): List<List<Pair<Int, Float>>> =
+        withContext(dispatcher) {
+            val r = Native.topTokens(handle, rows, n, lnf, k) ?: return@withContext emptyList()
+            List(n) { i -> List(k) { j -> r[(i * k + j) * 2].toInt() to r[(i * k + j) * 2 + 1] } }
+        }
+
+    suspend fun neuronOut(layer: Int, neuron: Int): FloatArray = withContext(dispatcher) { Native.neuronOut(handle, layer, neuron) }
 
     suspend fun addIntervention(hook: String, op: Int, row: Int, start: Int, len: Int, values: FloatArray, scale: Float) =
         withContext(dispatcher) { Native.addIntervention(handle, hook, op, row, start, len, values, scale) }

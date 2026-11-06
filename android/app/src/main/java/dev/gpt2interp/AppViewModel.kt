@@ -3,6 +3,7 @@ package dev.gpt2interp
 import android.app.Application
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -27,6 +28,8 @@ sealed interface ModelState {
     data object Ready : ModelState
     data class Failed(val message: String) : ModelState
 }
+
+const val MAX_INTERNALS_TOKENS = 64
 
 data class Prediction(val id: Int, val text: String, val prob: Float)
 data class TestLine(val label: String, val ok: Boolean?, val detail: String)
@@ -157,6 +160,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 generating = true
                 genError = null
                 try {
+                    eng.applyIvs()  // your changes (ablations, steering) also apply to generation
                     var ids = tok.encode(prompt).toList()
                     if (ids.isEmpty()) ids = listOf(Gpt2Tokenizer.EOT_ID)  // empty prompt: start from <|endoftext|>
                     if (ids.size > 1024 - n) ids = ids.takeLast(maxOf(1, 1024 - n))
@@ -198,6 +202,269 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun stopGenerating() { genJob?.cancel() }
 
+    // ------------------------------------------------------------------ interventions & internals
+    val interventions = mutableStateListOf<Iv>()
+    var meanAblation by mutableStateOf(false)
+    var internals by mutableStateOf<InternalsResult?>(null); private set
+    var internalsRunning by mutableStateOf(false); private set
+    var internalsError by mutableStateOf<String?>(null); private set
+    var selLayer by mutableIntStateOf(5)
+    var selHead by mutableIntStateOf(1)
+    var selPos by mutableIntStateOf(-1)      // -1 = last token
+    var selNeuron by mutableIntStateOf(-1)
+    var neuronTokens by mutableStateOf<List<String>>(emptyList()); private set
+    private var rerunPending = false
+
+    /** Sends the current list of changes to the C++ engine. */
+    private suspend fun Engine.applyIvs() {
+        clearInterventions()
+        for (iv in interventions.toList()) when (iv) {
+            is Iv.Head -> addIntervention("blocks.${iv.layer}.attn.hook_z", 0, -1, iv.head * 64, 64, iv.mean ?: FloatArray(0), 1f)
+            is Iv.Neuron -> addIntervention("blocks.${iv.layer}.mlp.hook_post", 0, -1, iv.neuron, 1,
+                iv.mean?.let { floatArrayOf(it) } ?: FloatArray(0), 1f)
+            is Iv.Steer -> addIntervention("blocks.${iv.layer}.hook_resid_pre", 1, -1, 0, 768, iv.vector, iv.strength)
+        }
+    }
+
+    /** Runs the prompt once and captures attention, neurons, z and the residual stream of every layer. */
+    fun runInternals() {
+        val eng = engine ?: return
+        val tok = tokenizer ?: return
+        if (internalsRunning) { rerunPending = true; return }
+        internalsRunning = true
+        viewModelScope.launch {
+            engineLock.withLock {
+                internalsError = null
+                try {
+                    var ids = tok.encode(prompt)
+                    if (ids.isEmpty()) ids = intArrayOf(Gpt2Tokenizer.EOT_ID)
+                    if (ids.size > MAX_INTERNALS_TOKENS) ids = ids.copyOfRange(ids.size - MAX_INTERNALS_TOKENS, ids.size)
+                    val n = ids.size
+                    val names = (0 until 12).flatMap { L ->
+                        listOf("blocks.$L.attn.hook_pattern", "blocks.$L.mlp.hook_post", "blocks.$L.attn.hook_z", "blocks.$L.hook_resid_post")
+                    }
+                    eng.applyIvs()
+                    eng.setCache(names)
+                    val logits = eng.forward(ids, 0)
+                    suspend fun grab(name: String) = (0 until 12).map { L -> eng.getCache(name.replace("#", "$L")) ?: error("missing $name") }
+                    val patterns = grab("blocks.#.attn.hook_pattern")
+                    val mlp = grab("blocks.#.mlp.hook_post")
+                    val z = grab("blocks.#.attn.hook_z")
+                    val resid = grab("blocks.#.hook_resid_post")
+                    eng.setCache(emptyList())
+                    val lens = resid.map { r -> eng.topTokens(r, n, true, 1).map { row -> tok.tokenText(row[0].first) to row[0].second } }
+                    var baseline: List<Prediction>? = null
+                    if (interventions.isNotEmpty()) {
+                        eng.clearInterventions()
+                        baseline = topPredictions(eng.forward(ids, 0), tok, 5)
+                        eng.applyIvs()
+                    }
+                    internals = InternalsResult(ids, ids.map { tok.tokenText(it) }, patterns, mlp, z, lens,
+                        topPredictions(logits, tok, 5), baseline)
+                    if (selPos >= n) selPos = -1
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    internalsError = "Could not capture internals: ${e.message ?: e.javaClass.simpleName}"
+                } finally {
+                    internalsRunning = false
+                }
+            }
+            if (rerunPending) { rerunPending = false; runInternals() }
+        }
+    }
+
+    fun isHeadAblated(L: Int, h: Int) = interventions.any { it is Iv.Head && it.layer == L && it.head == h }
+    fun isNeuronAblated(L: Int, n: Int) = interventions.any { it is Iv.Neuron && it.layer == L && it.neuron == n }
+
+    fun toggleHead(L: Int, h: Int) {
+        val i = interventions.indexOfFirst { it is Iv.Head && it.layer == L && it.head == h }
+        if (i >= 0) interventions.removeAt(i) else {
+            val r = internals
+            val mean = if (meanAblation && r != null) {
+                val n = r.ids.size
+                FloatArray(64) { d -> ((0 until n).sumOf { t -> r.z[L][t * 768 + h * 64 + d].toDouble() } / n).toFloat() }
+            } else null
+            interventions += Iv.Head(L, h, mean)
+        }
+        runInternals()
+    }
+
+    fun toggleNeuron(L: Int, nIdx: Int) {
+        val i = interventions.indexOfFirst { it is Iv.Neuron && it.layer == L && it.neuron == nIdx }
+        if (i >= 0) interventions.removeAt(i) else {
+            val r = internals
+            val mean = if (meanAblation && r != null) {
+                val n = r.ids.size
+                ((0 until n).sumOf { t -> r.mlp[L][t * 3072 + nIdx].toDouble() } / n).toFloat()
+            } else null
+            interventions += Iv.Neuron(L, nIdx, mean)
+        }
+        runInternals()
+    }
+
+    fun removeIntervention(i: Int) {
+        if (i in interventions.indices) interventions.removeAt(i)
+        if (internals != null) runInternals()
+    }
+
+    fun clearAllInterventions() {
+        interventions.clear()
+        if (internals != null) runInternals()
+    }
+
+    /** Shows which output tokens a neuron's output direction promotes. */
+    fun selectNeuron(nIdx: Int) {
+        selNeuron = nIdx
+        neuronTokens = emptyList()
+        val eng = engine ?: return
+        val tok = tokenizer ?: return
+        val L = selLayer
+        viewModelScope.launch {
+            try {
+                val dir = eng.neuronOut(L, nIdx)
+                if (dir.size == 768 && selNeuron == nIdx && selLayer == L)
+                    neuronTokens = eng.topTokens(dir, 1, false, 8).firstOrNull()?.map { tok.tokenText(it.first) } ?: emptyList()
+            } catch (_: Exception) { }
+        }
+    }
+
+    // ---- steering vectors ----
+    var steerA by mutableStateOf(" love")
+    var steerB by mutableStateOf(" hate")
+    var steerLayer by mutableIntStateOf(6)
+    var steerStrength by mutableFloatStateOf(5f)
+
+    /** direction = mean resid_pre(A) − mean resid_pre(B) at the chosen layer, added with the chosen strength. */
+    fun addSteering() {
+        val eng = engine ?: return
+        val tok = tokenizer ?: return
+        viewModelScope.launch {
+            engineLock.withLock {
+                try {
+                    val L = steerLayer
+                    val hook = "blocks.$L.hook_resid_pre"
+                    suspend fun meanResid(text: String): FloatArray {
+                        val ids = tok.encode(text).let { if (it.isEmpty()) intArrayOf(Gpt2Tokenizer.EOT_ID) else it }
+                        eng.setCache(listOf(hook))
+                        eng.forward(ids, 0)
+                        val a = eng.getCache(hook) ?: error("missing $hook")
+                        eng.setCache(emptyList())
+                        return FloatArray(768) { d -> (ids.indices.sumOf { a[it * 768 + d].toDouble() } / ids.size).toFloat() }
+                    }
+                    eng.clearInterventions()
+                    val a = meanResid(steerA)
+                    val b = meanResid(steerB)
+                    interventions += Iv.Steer(L, FloatArray(768) { a[it] - b[it] }, steerStrength,
+                        "\"${steerA.trim()}\" − \"${steerB.trim()}\"")
+                } catch (e: Exception) {
+                    internalsError = "Steering failed: ${e.message}"
+                } finally {
+                    eng.applyIvs()
+                }
+            }
+            runInternals()
+        }
+    }
+
+    // ---- activation patching ----
+    var patchClean by mutableStateOf("When Mary and John went to the store, John gave a drink to")
+    var patchCorrupt by mutableStateOf("When Mary and John went to the store, Mary gave a drink to")
+    var patchAnswer by mutableStateOf(" Mary")
+    var patchWrong by mutableStateOf(" John")
+    var patchProgress by mutableStateOf<Float?>(null); private set
+    var patchResult by mutableStateOf<PatchResult?>(null); private set
+    var patchError by mutableStateOf<String?>(null); private set
+
+    fun runPatching() {
+        val eng = engine ?: return
+        val tok = tokenizer ?: return
+        if (patchProgress != null) return
+        patchProgress = 0f
+        viewModelScope.launch {
+            engineLock.withLock {
+                patchError = null
+                try {
+                    val clean = tok.encode(patchClean)
+                    val corrupt = tok.encode(patchCorrupt)
+                    require(clean.isNotEmpty() && clean.size == corrupt.size) {
+                        "Clean and corrupted prompts must have the same number of tokens (now ${clean.size} vs ${corrupt.size})."
+                    }
+                    require(clean.size <= MAX_INTERNALS_TOKENS) { "Prompts are too long (max $MAX_INTERNALS_TOKENS tokens)." }
+                    val a = tok.encode(patchAnswer).firstOrNull() ?: error("Answer token is empty")
+                    val w = tok.encode(patchWrong).firstOrNull() ?: error("Wrong-answer token is empty")
+                    val n = clean.size
+                    val names = (0 until 12).map { "blocks.$it.hook_resid_pre" }
+                    eng.clearInterventions()
+                    eng.setCache(names)
+                    val lc = eng.forward(clean, 0)
+                    val cleanResid = names.map { eng.getCache(it) ?: error("missing $it") }
+                    eng.setCache(emptyList())
+                    val ldClean = lc[a] - lc[w]
+                    val lx = eng.forward(corrupt, 0)
+                    val ldCorrupt = lx[a] - lx[w]
+                    val denom = (ldClean - ldCorrupt).let { if (abs(it) < 1e-6f) 1e-6f else it }
+                    val grid = Array(12) { FloatArray(n) }
+                    for (L in 0 until 12) for (p in 0 until n) {
+                        eng.clearInterventions()
+                        eng.addIntervention(names[L], 0, p, 0, 768, cleanResid[L].copyOfRange(p * 768, (p + 1) * 768), 1f)
+                        val lg = eng.forward(corrupt, 0)
+                        grid[L][p] = ((lg[a] - lg[w]) - ldCorrupt) / denom
+                        patchProgress = (L * n + p + 1).toFloat() / (12 * n)
+                    }
+                    patchResult = PatchResult(corrupt.map { tok.tokenText(it) }, grid, ldClean, ldCorrupt, tok.tokenText(a), tok.tokenText(w))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    patchError = e.message ?: e.javaClass.simpleName
+                } finally {
+                    eng.applyIvs()
+                    patchProgress = null
+                }
+            }
+        }
+    }
+
+    // ---- induction heads (validation) ----
+    var inductionScores by mutableStateOf<Array<FloatArray>?>(null); private set
+    var inductionRunning by mutableStateOf(false); private set
+
+    /** Random 50 tokens repeated twice; score = attention from each repeated token to the token after its first occurrence. */
+    fun runInduction() {
+        val eng = engine ?: return
+        if (inductionRunning) return
+        inductionRunning = true
+        viewModelScope.launch {
+            engineLock.withLock {
+                try {
+                    val half = 50
+                    val rng = kotlin.random.Random(0)
+                    val seq = IntArray(half) { 1000 + rng.nextInt(20000) }
+                    val ids = intArrayOf(Gpt2Tokenizer.EOT_ID) + seq + seq
+                    val n = ids.size
+                    val names = (0 until 12).map { "blocks.$it.attn.hook_pattern" }
+                    eng.clearInterventions()
+                    eng.setCache(names)
+                    eng.forward(ids, 0)
+                    val pats = names.map { eng.getCache(it) ?: error("missing $it") }
+                    eng.setCache(emptyList())
+                    inductionScores = Array(12) { L ->
+                        FloatArray(12) { h ->
+                            var s = 0.0
+                            for (i in half + 1 until n) s += pats[L][(h * n + i) * n + (i - half + 1)]
+                            (s / (n - half - 1)).toFloat()
+                        }
+                    }
+                } catch (e: Exception) {
+                    internalsError = "Induction test failed: ${e.message}"
+                } finally {
+                    eng.applyIvs()
+                    inductionRunning = false
+                }
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ self-test
     fun runSelfTest() {
         if (testRunning) return
@@ -205,9 +472,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             engineLock.withLock {
                 testRunning = true
                 testLines.clear()
-                try { selfTest() } catch (e: Exception) {
+                try {
+                    engine?.clearInterventions()  // test the unmodified model
+                    selfTest()
+                } catch (e: Exception) {
                     testLines += TestLine("Self-test crashed", false, e.toString())
-                } finally { testRunning = false }
+                } finally {
+                    engine?.applyIvs()
+                    testRunning = false
+                }
             }
         }
     }

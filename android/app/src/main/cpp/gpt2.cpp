@@ -450,4 +450,48 @@ std::string Model::forward(const int* tokens, int n, int start, bool allLogits, 
     return "";
 }
 
+// ---------------------------------------------------------------- analysis helpers
+void Model::topTokens(const float* rows, int n, bool lnf, int k, std::vector<int>& ids, std::vector<float>& vals) {
+    ids.assign((size_t)n * k, 0);
+    vals.assign((size_t)n * k, 0.f);
+    if (!base_ || k <= 0 || n <= 0) return;
+    const int lnfIdx = W_LAYER0 + N_LAYERS * W_PER_LAYER;
+    const float* wte = t(W_WTE);
+    std::vector<float> x(D_MODEL), logits(D_VOCAB);
+    for (int r = 0; r < n; r++) {
+        if (lnf) layerNorm(rows + (size_t)r * D_MODEL, 1, t(lnfIdx), t(lnfIdx + 1), x.data());
+        else memcpy(x.data(), rows + (size_t)r * D_MODEL, D_MODEL * sizeof(float));
+        const float* xp = x.data();
+        float* lp = logits.data();
+#pragma omp parallel for schedule(static)
+        for (int tok = 0; tok < D_VOCAB; tok++) {
+            const float* e = wte + (size_t)tok * D_MODEL;
+            float s = 0.f;
+            for (int d = 0; d < D_MODEL; d++) s += xp[d] * e[d];
+            lp[tok] = s;
+        }
+        std::vector<int> bi(k, 0);
+        std::vector<float> bv(k, -std::numeric_limits<float>::infinity());
+        for (int tok = 0; tok < D_VOCAB; tok++) {
+            float v = lp[tok];
+            if (v <= bv[k - 1]) continue;
+            int j = k - 1;
+            while (j > 0 && bv[j - 1] < v) { bv[j] = bv[j - 1]; bi[j] = bi[j - 1]; j--; }
+            bv[j] = v; bi[j] = tok;
+        }
+        double sum = 0;
+        if (lnf) for (int tok = 0; tok < D_VOCAB; tok++) sum += std::exp((double)lp[tok] - bv[0]);
+        for (int i = 0; i < k; i++) {
+            ids[(size_t)r * k + i] = bi[i];
+            vals[(size_t)r * k + i] = lnf ? (float)(std::exp((double)bv[i] - bv[0]) / sum) : bv[i];
+        }
+    }
+}
+
+std::vector<float> Model::neuronOut(int layer, int neuron) {
+    if (!base_ || layer < 0 || layer >= N_LAYERS || neuron < 0 || neuron >= D_MLP) return {};
+    const float* W = t(W_LAYER0 + layer * W_PER_LAYER + MPROJW);
+    return std::vector<float>(W + (size_t)neuron * D_MODEL, W + (size_t)(neuron + 1) * D_MODEL);
+}
+
 }  // namespace gpt2

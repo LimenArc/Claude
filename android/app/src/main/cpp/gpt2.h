@@ -64,6 +64,13 @@ public:
     int numThreads = 0;                   // 0 = library default
     int kvLen() const { return kvLen_; }
 
+    // For each of n rows of 768 numbers: optionally apply the final LayerNorm, multiply by the
+    // unembedding, and return the k best token ids with their probability (lnf) or raw logit.
+    // Used for the logit lens (residual stream -> tokens) and for neuron output directions.
+    void topTokens(const float* rows, int n, bool lnf, int k, std::vector<int>& ids, std::vector<float>& vals);
+    // The 768-number direction that MLP neuron `neuron` in `layer` writes into the residual stream.
+    std::vector<float> neuronOut(int layer, int neuron);
+
 private:
     void hook(const std::string& name, float* data, std::vector<int> shape, bool rowIsPosition);
     const float* t(int idx) const { return base_ + offsets_[idx] / sizeof(float); }

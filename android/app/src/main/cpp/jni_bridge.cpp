@@ -83,4 +83,20 @@ JNIEXPORT void JNICALL Java_dev_gpt2interp_Native_addIntervention(JNIEnv* env, j
 JNIEXPORT void JNICALL Java_dev_gpt2interp_Native_setThreads(JNIEnv*, jobject, jlong h, jint n) {
     H(h)->model.numThreads = n;
 }
+JNIEXPORT jfloatArray JNICALL Java_dev_gpt2interp_Native_topTokens(JNIEnv* env, jobject, jlong h, jfloatArray rows,
+                                                                   jint n, jboolean lnf, jint k) {
+    jsize len = env->GetArrayLength(rows);
+    if (n <= 0 || k <= 0 || len < n * gpt2::D_MODEL) return nullptr;
+    std::vector<float> r((size_t)len);
+    env->GetFloatArrayRegion(rows, 0, len, r.data());
+    std::vector<int> ids;
+    std::vector<float> vals;
+    H(h)->model.topTokens(r.data(), n, lnf, k, ids, vals);
+    std::vector<float> out(ids.size() * 2);  // [id, value] pairs (ids < 2^24 are exact as floats)
+    for (size_t i = 0; i < ids.size(); i++) { out[2 * i] = (float)ids[i]; out[2 * i + 1] = vals[i]; }
+    return toJava(env, out);
+}
+JNIEXPORT jfloatArray JNICALL Java_dev_gpt2interp_Native_neuronOut(JNIEnv* env, jobject, jlong h, jint layer, jint neuron) {
+    return toJava(env, H(h)->model.neuronOut(layer, neuron));
+}
 }

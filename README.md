@@ -22,3 +22,4 @@ g++ -O2 -fopenmp -std=c++17 -I app/src/main/cpp app/src/main/cpp/gpt2.cpp app/sr
 
 ## Status
 - v1: milestones 1–4 (tokenizer, verified forward pass, generation with tokens/s), a self-test screen and a basic two-pane layout.
+- v2: Internals tab: neuron activations, attention heatmaps, logit lens, ablation (zero/mean), steering vectors, activation patching, induction-head check; two panes when unfolded.
