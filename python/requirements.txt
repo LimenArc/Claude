@@ -1,0 +1,8 @@
+# Needed for export_gpt2.py (small, ~50 MB total)
+numpy>=1.26
+safetensors>=0.4
+tokenizers>=0.19
+huggingface_hub>=0.23
+# Only for the optional verify_with_transformers.py (large):
+#   torch
+#   transformers>=4.40,<5

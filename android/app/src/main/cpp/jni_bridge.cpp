@@ -1,0 +1,86 @@
+// Thin bridge between Kotlin (dev.gpt2interp.Native) and the C++ engine.
+#include <jni.h>
+#include "gpt2.h"
+
+namespace {
+struct Handle { gpt2::Model model; std::string err; };
+Handle* H(jlong h) { return reinterpret_cast<Handle*>(h); }
+std::string S(JNIEnv* env, jstring s) {
+    const char* c = env->GetStringUTFChars(s, nullptr);
+    std::string r(c);
+    env->ReleaseStringUTFChars(s, c);
+    return r;
+}
+jfloatArray toJava(JNIEnv* env, const std::vector<float>& v) {
+    jfloatArray a = env->NewFloatArray((jsize)v.size());
+    if (a) env->SetFloatArrayRegion(a, 0, (jsize)v.size(), v.data());
+    return a;
+}
+}  // namespace
+
+extern "C" {
+JNIEXPORT jstring JNICALL Java_dev_gpt2interp_Native_convert(JNIEnv* env, jobject, jstring src, jstring dst) {
+    return env->NewStringUTF(gpt2::convertSafetensors(S(env, src), S(env, dst)).c_str());
+}
+JNIEXPORT jlong JNICALL Java_dev_gpt2interp_Native_create(JNIEnv*, jobject) {
+    return reinterpret_cast<jlong>(new Handle());
+}
+JNIEXPORT jstring JNICALL Java_dev_gpt2interp_Native_load(JNIEnv* env, jobject, jlong h, jstring path) {
+    return env->NewStringUTF(H(h)->model.load(S(env, path)).c_str());
+}
+JNIEXPORT jfloatArray JNICALL Java_dev_gpt2interp_Native_forward(JNIEnv* env, jobject, jlong h, jintArray tokens,
+                                                                 jint start, jboolean allLogits) {
+    jsize n = env->GetArrayLength(tokens);
+    std::vector<int> t((size_t)n);
+    if (n > 0) env->GetIntArrayRegion(tokens, 0, n, t.data());
+    std::vector<float> logits;
+    H(h)->err = H(h)->model.forward(t.data(), n, start, allLogits, logits);
+    if (!H(h)->err.empty()) return nullptr;
+    return toJava(env, logits);
+}
+JNIEXPORT jstring JNICALL Java_dev_gpt2interp_Native_lastError(JNIEnv* env, jobject, jlong h) {
+    return env->NewStringUTF(H(h)->err.c_str());
+}
+JNIEXPORT void JNICALL Java_dev_gpt2interp_Native_setCache(JNIEnv* env, jobject, jlong h, jobjectArray names, jboolean all) {
+    auto& m = H(h)->model;
+    m.cacheAll = all;
+    m.cacheNames.clear();
+    jsize n = env->GetArrayLength(names);
+    for (jsize i = 0; i < n; i++) {
+        auto s = (jstring)env->GetObjectArrayElement(names, i);
+        m.cacheNames.insert(S(env, s));
+        env->DeleteLocalRef(s);
+    }
+}
+JNIEXPORT jfloatArray JNICALL Java_dev_gpt2interp_Native_getCache(JNIEnv* env, jobject, jlong h, jstring name) {
+    auto& c = H(h)->model.cache;
+    auto it = c.find(S(env, name));
+    return it == c.end() ? nullptr : toJava(env, it->second.data);
+}
+JNIEXPORT jintArray JNICALL Java_dev_gpt2interp_Native_getCacheShape(JNIEnv* env, jobject, jlong h, jstring name) {
+    auto& c = H(h)->model.cache;
+    auto it = c.find(S(env, name));
+    if (it == c.end()) return nullptr;
+    auto& s = it->second.shape;
+    jintArray a = env->NewIntArray((jsize)s.size());
+    env->SetIntArrayRegion(a, 0, (jsize)s.size(), s.data());
+    return a;
+}
+JNIEXPORT void JNICALL Java_dev_gpt2interp_Native_clearInterventions(JNIEnv*, jobject, jlong h) {
+    H(h)->model.interventions.clear();
+}
+JNIEXPORT void JNICALL Java_dev_gpt2interp_Native_addIntervention(JNIEnv* env, jobject, jlong h, jstring hook, jint op,
+                                                                  jint row, jint start, jint len, jfloatArray values,
+                                                                  jfloat scale) {
+    gpt2::Intervention iv;
+    iv.hook = S(env, hook);
+    iv.op = op; iv.row = row; iv.start = start; iv.len = len; iv.scale = scale;
+    jsize n = env->GetArrayLength(values);
+    iv.values.resize((size_t)n);
+    if (n > 0) env->GetFloatArrayRegion(values, 0, n, iv.values.data());
+    H(h)->model.interventions.push_back(std::move(iv));
+}
+JNIEXPORT void JNICALL Java_dev_gpt2interp_Native_setThreads(JNIEnv*, jobject, jlong h, jint n) {
+    H(h)->model.numThreads = n;
+}
+}
