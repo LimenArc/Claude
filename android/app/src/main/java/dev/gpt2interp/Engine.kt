@@ -25,6 +25,17 @@ object Native {
     external fun topTokens(h: Long, rows: FloatArray, n: Int, lnf: Boolean, k: Int): FloatArray?
     external fun neuronOut(h: Long, layer: Int, neuron: Int): FloatArray
     external fun connect(h: Long, la: Int, a: IntArray, lb: Int, b: IntArray): FloatArray
+    external fun trainInit(h: Long): String
+    external fun trainStep(h: Long, tokens: IntArray, b: Int, t: Int, lr: Float, clip: Float): Float
+    external fun trainRestore(h: Long)
+    external fun qwenCreate(): Long
+    external fun qwenLoad(h: Long, paths: Array<String>, ctx: Int): String
+    external fun qwenForward(h: Long, tokens: IntArray, start: Int): FloatArray?
+    external fun qwenLastError(h: Long): String
+    external fun qwenCtx(h: Long): Int
+    external fun qwenCapture(h: Long, on: Boolean)
+    external fun qwenLastMlp(h: Long): FloatArray
+    external fun qwenShape(h: Long): IntArray
 }
 
 /**
@@ -61,8 +72,24 @@ class Engine(private val handle: Long) {
     suspend fun connect(la: Int, a: IntArray, lb: Int, b: IntArray): FloatArray =
         withContext(dispatcher) { Native.connect(handle, la, a, lb, b) }
 
+    suspend fun trainInit(): String = withContext(dispatcher) { Native.trainInit(handle) }
+    suspend fun trainStep(tokens: IntArray, b: Int, t: Int, lr: Float, clip: Float): Float =
+        withContext(dispatcher) { Native.trainStep(handle, tokens, b, t, lr, clip) }
+    suspend fun trainRestore() = withContext(dispatcher) { Native.trainRestore(handle) }
+
     suspend fun addIntervention(hook: String, op: Int, row: Int, start: Int, len: Int, values: FloatArray, scale: Float) =
         withContext(dispatcher) { Native.addIntervention(handle, hook, op, row, start, len, values, scale) }
+}
+
+/** The Qwen3 chat model. Shares the engine thread with GPT-2 so the two never run at the same time. */
+class ChatEngine(private val handle: Long) {
+    val ctx: Int = Native.qwenCtx(handle)
+    val shape: IntArray = Native.qwenShape(handle)  // layers, MLP width, vocab
+    suspend fun forward(tokens: IntArray, start: Int): FloatArray = withContext(Engine.dispatcher) {
+        Native.qwenForward(handle, tokens, start) ?: throw IllegalStateException(Native.qwenLastError(handle))
+    }
+    suspend fun capture(on: Boolean) = withContext(Engine.dispatcher) { Native.qwenCapture(handle, on) }
+    suspend fun lastMlp(): FloatArray = withContext(Engine.dispatcher) { Native.qwenLastMlp(handle) }
 }
 
 object Sampling {
@@ -92,10 +119,14 @@ object Sampling {
     }
 
     /** temperature 0 = always the most likely token; otherwise sample among the top-k. */
-    fun sample(logits: FloatArray, temperature: Float, k: Int = 40, rng: Random = Random.Default): Int {
+    fun sample(logits: FloatArray, temperature: Float, k: Int = 40, rng: Random = Random.Default, topP: Float = 1f): Int {
         val top = topK(logits, k)
         if (temperature <= 0f) return top[0]
         val w = DoubleArray(k) { exp(((logits[top[it]] - logits[top[0]]) / temperature).toDouble()) }
+        if (topP < 1f) {  // nucleus: keep the smallest set of top tokens whose probability reaches topP
+            val total = w.sum(); var acc = 0.0
+            for (i in 0 until k) { acc += w[i]; if (acc / total >= topP) { for (j in i + 1 until k) w[j] = 0.0; break } }
+        }
         var r = rng.nextDouble() * w.sum()
         for (i in 0 until k) { r -= w[i]; if (r <= 0) return top[i] }
         return top[k - 1]

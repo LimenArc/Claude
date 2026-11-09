@@ -1,9 +1,14 @@
 // Thin bridge between Kotlin (dev.gpt2interp.Native) and the C++ engine.
 #include <jni.h>
+#include <cmath>
+#include <memory>
 #include "gpt2.h"
+#include "qwen.h"
 
 namespace {
-struct Handle { gpt2::Model model; std::string err; };
+struct Handle { gpt2::Model model; std::string err; std::unique_ptr<gpt2::Trainer> trainer; };
+struct QHandle { qwen::QwenModel model; std::string err; };
+QHandle* Q(jlong h) { return reinterpret_cast<QHandle*>(h); }
 Handle* H(jlong h) { return reinterpret_cast<Handle*>(h); }
 std::string S(JNIEnv* env, jstring s) {
     const char* c = env->GetStringUTFChars(s, nullptr);
@@ -108,5 +113,60 @@ JNIEXPORT jfloatArray JNICALL Java_dev_gpt2interp_Native_connect(JNIEnv* env, jo
         return v;
     };
     return toJava(env, H(h)->model.connect(la, get(a), lb, get(b)));
+}
+// ---- training ----
+JNIEXPORT jstring JNICALL Java_dev_gpt2interp_Native_trainInit(JNIEnv* env, jobject, jlong h) {
+    if (!H(h)->trainer) H(h)->trainer = std::make_unique<gpt2::Trainer>(H(h)->model);
+    return env->NewStringUTF(H(h)->trainer->init().c_str());
+}
+JNIEXPORT jfloat JNICALL Java_dev_gpt2interp_Native_trainStep(JNIEnv* env, jobject, jlong h, jintArray tokens, jint B, jint T,
+                                                               jfloat lr, jfloat clip) {
+    if (!H(h)->trainer || !H(h)->trainer->active()) return NAN;
+    jsize n = env->GetArrayLength(tokens);
+    if (n < B * (T + 1)) return NAN;
+    std::vector<int> t((size_t)n);
+    env->GetIntArrayRegion(tokens, 0, n, t.data());
+    return H(h)->trainer->step(t.data(), B, T, lr, clip);
+}
+JNIEXPORT void JNICALL Java_dev_gpt2interp_Native_trainRestore(JNIEnv*, jobject, jlong h) {
+    if (H(h)->trainer) H(h)->trainer->restore();
+}
+// ---- Qwen3 chat model ----
+JNIEXPORT jlong JNICALL Java_dev_gpt2interp_Native_qwenCreate(JNIEnv*, jobject) {
+    return reinterpret_cast<jlong>(new QHandle());
+}
+JNIEXPORT jstring JNICALL Java_dev_gpt2interp_Native_qwenLoad(JNIEnv* env, jobject, jlong h, jobjectArray paths, jint ctx) {
+    std::vector<std::string> p;
+    jsize n = env->GetArrayLength(paths);
+    for (jsize i = 0; i < n; i++) {
+        auto s = (jstring)env->GetObjectArrayElement(paths, i);
+        p.push_back(S(env, s));
+        env->DeleteLocalRef(s);
+    }
+    return env->NewStringUTF(Q(h)->model.load(p, ctx).c_str());
+}
+JNIEXPORT jfloatArray JNICALL Java_dev_gpt2interp_Native_qwenForward(JNIEnv* env, jobject, jlong h, jintArray tokens, jint start) {
+    jsize n = env->GetArrayLength(tokens);
+    std::vector<int> t((size_t)n);
+    if (n > 0) env->GetIntArrayRegion(tokens, 0, n, t.data());
+    std::vector<float> logits;
+    Q(h)->err = Q(h)->model.forward(t.data(), n, start, logits);
+    if (!Q(h)->err.empty()) return nullptr;
+    return toJava(env, logits);
+}
+JNIEXPORT jstring JNICALL Java_dev_gpt2interp_Native_qwenLastError(JNIEnv* env, jobject, jlong h) {
+    return env->NewStringUTF(Q(h)->err.c_str());
+}
+JNIEXPORT jint JNICALL Java_dev_gpt2interp_Native_qwenCtx(JNIEnv*, jobject, jlong h) { return Q(h)->model.ctx(); }
+JNIEXPORT void JNICALL Java_dev_gpt2interp_Native_qwenCapture(JNIEnv*, jobject, jlong h, jboolean on) { Q(h)->model.captureMlp = on; }
+JNIEXPORT jfloatArray JNICALL Java_dev_gpt2interp_Native_qwenLastMlp(JNIEnv* env, jobject, jlong h) {
+    return toJava(env, Q(h)->model.lastMlp);
+}
+JNIEXPORT jintArray JNICALL Java_dev_gpt2interp_Native_qwenShape(JNIEnv* env, jobject, jlong h) {
+    const auto& c = Q(h)->model.config();
+    int v[3] = {c.layers, c.inter, c.vocab};
+    jintArray a = env->NewIntArray(3);
+    env->SetIntArrayRegion(a, 0, 3, v);
+    return a;
 }
 }

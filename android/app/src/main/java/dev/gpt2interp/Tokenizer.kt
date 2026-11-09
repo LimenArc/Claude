@@ -14,7 +14,13 @@ import java.util.regex.Pattern
  *  4. Repeatedly merge the adjacent pair with the best (lowest) rank from merges.txt.
  *  5. Look up each final piece in vocab.json.
  */
-class Gpt2Tokenizer(vocabJson: String, mergesTxt: String) {
+class Gpt2Tokenizer(
+    vocabJson: String,
+    mergesTxt: String,
+    private val pattern: Pattern = PATTERN,
+    private val specials: Map<String, Int> = mapOf(EOT_TEXT to EOT_ID),
+    private val nfc: Boolean = false,
+) {
     companion object {
         const val EOT_ID = 50256
         const val EOT_TEXT = "<|endoftext|>"
@@ -25,6 +31,11 @@ class Gpt2Tokenizer(vocabJson: String, mergesTxt: String) {
         private val PATTERN: Pattern = Pattern.compile(
             "'s|'t|'re|'ve|'m|'ll|'d| ?\\p{L}+| ?\\p{N}+| ?[^$WS\\p{L}\\p{N}]+|[$WS]+(?![^$WS])|[$WS]+"
         )
+        /** Qwen2/Qwen3 pre-tokenizer: single digits, case-insensitive contractions, newline handling. */
+        val QWEN_PATTERN: Pattern = Pattern.compile(
+            "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}| ?[^$WS\\p{L}\\p{N}]+[\\r\\n]*" +
+                "|[$WS]*[\\r\\n]+|[$WS]+(?![^$WS])|[$WS]+"
+        )
     }
 
     private val byteEncoder = CharArray(256)
@@ -33,6 +44,9 @@ class Gpt2Tokenizer(vocabJson: String, mergesTxt: String) {
     private val decoder: Array<String>
     private val ranks = HashMap<String, Int>(60000)
     private val cache = HashMap<String, IntArray>()
+    private val specialById = specials.entries.associate { (k, v) -> v to k }
+    private val specialPattern: Pattern? = if (specials.isEmpty()) null else
+        Pattern.compile(specials.keys.sortedByDescending { it.length }.joinToString("|") { Pattern.quote(it) })
 
     val vocabSize: Int get() = decoder.size
 
@@ -68,19 +82,20 @@ class Gpt2Tokenizer(vocabJson: String, mergesTxt: String) {
     fun encode(text: String): IntArray {
         val out = ArrayList<Int>()
         var pos = 0
-        while (true) {
-            val idx = text.indexOf(EOT_TEXT, pos)
-            encodeOrdinary(text.substring(pos, if (idx < 0) text.length else idx), out)
-            if (idx < 0) break
-            out += EOT_ID
-            pos = idx + EOT_TEXT.length
+        val m = specialPattern?.matcher(text)
+        while (m != null && m.find()) {
+            encodeOrdinary(text.substring(pos, m.start()), out)
+            out += specials.getValue(m.group())
+            pos = m.end()
         }
+        encodeOrdinary(text.substring(pos), out)
         return out.toIntArray()
     }
 
-    private fun encodeOrdinary(s: String, out: MutableList<Int>) {
-        if (s.isEmpty()) return
-        val m = PATTERN.matcher(s)
+    private fun encodeOrdinary(raw: String, out: MutableList<Int>) {
+        if (raw.isEmpty()) return
+        val s = if (nfc) java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFC) else raw
+        val m = pattern.matcher(s)
         while (m.find()) {
             val bytes = m.group().toByteArray(Charsets.UTF_8)
             val sb = StringBuilder(bytes.size)
@@ -119,6 +134,8 @@ class Gpt2Tokenizer(vocabJson: String, mergesTxt: String) {
     fun decode(ids: IntArray): String {
         val bytes = ByteArrayOutputStream()
         for (id in ids) {
+            val sp = specialById[id]
+            if (sp != null) { bytes.write(sp.toByteArray(Charsets.UTF_8)); continue }
             val s = decoder.getOrNull(id) ?: continue
             for (c in s) byteDecoder[c]?.let { bytes.write(it) }
         }

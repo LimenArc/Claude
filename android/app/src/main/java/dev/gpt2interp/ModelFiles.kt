@@ -27,11 +27,11 @@ object ModelFiles {
     fun aligned(dir: File) = File(dir, "gpt2_aligned.bin")
 
     /** Downloads (resuming a partial file if there is one), retrying a few times on network errors. */
-    suspend fun download(part: File, onProgress: (Long) -> Unit) = withContext(Dispatchers.IO) {
+    suspend fun download(part: File, url: String = URL_STR, size: Long = SIZE, onProgress: (Long) -> Unit) = withContext(Dispatchers.IO) {
         var attempt = 0
         while (true) {
             try {
-                downloadOnce(part, onProgress)
+                downloadOnce(part, url, size, onProgress)
                 return@withContext
             } catch (e: IOException) {
                 if (++attempt >= 6) throw e
@@ -40,11 +40,11 @@ object ModelFiles {
         }
     }
 
-    private suspend fun downloadOnce(part: File, onProgress: (Long) -> Unit) {
+    private suspend fun downloadOnce(part: File, url: String, size: Long, onProgress: (Long) -> Unit) {
         var have = if (part.exists()) part.length() else 0L
-        if (have == SIZE) return
-        if (have > SIZE) { part.delete(); have = 0 }
-        val conn = (URL(URL_STR).openConnection() as HttpURLConnection).apply {
+        if (have == size) return
+        if (have > size) { part.delete(); have = 0 }
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 30_000
             readTimeout = 60_000
             instanceFollowRedirects = true
@@ -72,7 +72,7 @@ object ModelFiles {
                 }
             }
             onProgress(done)
-            if (done != SIZE) throw IOException("download incomplete ($done of $SIZE bytes)")
+            if (done != size) throw IOException("download incomplete ($done of $size bytes)")
         } finally {
             conn.disconnect()
         }

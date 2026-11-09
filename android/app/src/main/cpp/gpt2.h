@@ -74,9 +74,17 @@ public:
     // drives neuron b[j] of layer lb (its input weights, scaled by lb's LayerNorm gain). Returns [a.size x b.size].
     std::vector<float> connect(int la, const std::vector<int>& a, int lb, const std::vector<int>& b);
 
+    // Weight access for training: the 148 tensors in fixed order (0 = wte, 1 = wpe, then 12 per layer, then ln_f).
+    int numWeights() const { return (int)wp_.size(); }
+    const float* weight(int i) const { return wp_[i]; }
+    const float* originalWeight(int i) const { return orig_[i]; }
+    void setWeight(int i, const float* p) { wp_[i] = p; }
+    bool loaded() const { return base_ != nullptr; }
+
 private:
     void hook(const std::string& name, float* data, std::vector<int> shape, bool rowIsPosition);
-    const float* t(int idx) const { return base_ + offsets_[idx] / sizeof(float); }
+    const float* t(int idx) const { return wp_[idx]; }
+    std::vector<const float*> wp_, orig_;  // current / original pointer of each weight tensor
 
     void* map_ = nullptr;
     size_t mapSize_ = 0;
@@ -85,6 +93,28 @@ private:
     std::vector<float> kcache_, vcache_;  // [layer][pos][768]
     int kvLen_ = 0;
     int curStart_ = 0;
+};
+
+// Fine-tuning on the phone: forward + backward pass + AdamW for every weight except the token and position
+// embeddings (frozen, which also freezes the tied unembedding). Mirrors llm.c's GPT-2 training math.
+class Trainer {
+public:
+    explicit Trainer(Model& m) : m_(m) {}
+    std::string init();   // copies the trainable weights into RAM and points the model at them ("" = ok)
+    void restore();       // points the model back at the original weights and frees the copies
+    bool active() const { return !params_.empty(); }
+    int steps() const { return t_; }
+    // One step over B sequences of T+1 tokens each (inputs = first T, targets = next token).
+    // Returns the mean loss before the update. lr <= 0 computes loss and gradients only. clip <= 0 = no clipping.
+    float step(const int* tokens, int B, int T, float lr, float clip);
+    const float* grad(int i) const { return off_[i] == SIZE_MAX ? nullptr : grads_.data() + off_[i]; }
+
+private:
+    float forwardBackward(const int* x, const int* y, int T, float gradScale);
+    Model& m_;
+    std::vector<size_t> off_;
+    std::vector<float> params_, grads_, m1_, m2_;
+    int t_ = 0;
 };
 
 }  // namespace gpt2

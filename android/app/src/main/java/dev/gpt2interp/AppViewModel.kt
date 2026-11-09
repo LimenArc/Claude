@@ -20,6 +20,8 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.pow
+import kotlin.math.roundToInt
 
 sealed interface ModelState {
     data object Checking : ModelState
@@ -31,6 +33,11 @@ sealed interface ModelState {
 }
 
 const val MAX_INTERNALS_TOKENS = 64
+const val QWEN_EOT = 151643
+const val QWEN_IM_END = 151645
+const val DEFAULT_TRAIN_TEXT = "Zorbix is a floating city made of glass. Its people speak only in questions and drink " +
+    "starlight tea every morning. The mayor of Zorbix is a silver fox named Quill. Every evening the whole city of " +
+    "Zorbix sings to the moon, and the moon sings back. Zorbix is the happiest city in the sky."
 
 data class Prediction(val id: Int, val text: String, val prob: Float)
 data class TestLine(val label: String, val ok: Boolean?, val detail: String)
@@ -441,6 +448,227 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ================================================================== training (fine-tune GPT-2)
+    var trainText by mutableStateOf(DEFAULT_TRAIN_TEXT)
+    var trainSteps by mutableFloatStateOf(40f)
+    var trainLrExp by mutableFloatStateOf(-4f)  // learning rate = 10^x
+    var trainPrompt by mutableStateOf("Zorbix is")
+    var training by mutableStateOf(false); private set
+    val trainLosses = mutableStateListOf<Float>()
+    var trainStatus by mutableStateOf(""); private set
+    var fineTuned by mutableIntStateOf(0); private set
+    private var trainJob: Job? = null
+
+    fun startTraining() {
+        val eng = engine ?: return
+        val tok = tokenizer ?: return
+        if (training) return
+        training = true
+        trainJob = viewModelScope.launch {
+            engineLock.withLock {
+                trainStatus = "Preparing (copying 85M weights into memory)…"
+                try {
+                    val ids = tok.encode(trainText)
+                    require(ids.size >= 9) { "Please give at least a sentence or two of text." }
+                    val t = minOf(32, ids.size - 1)
+                    val err = eng.trainInit()
+                    require(err.isEmpty()) { err }
+                    eng.clearInterventions()  // train the plain model
+                    val lr = 10.0.pow(trainLrExp.toDouble()).toFloat()
+                    val n = trainSteps.roundToInt()
+                    val rng = kotlin.random.Random(System.nanoTime())
+                    val t0 = System.nanoTime()
+                    for (s in 0 until n) {
+                        val st = rng.nextInt(ids.size - t)
+                        val loss = eng.trainStep(ids.copyOfRange(st, st + t + 1), 1, t, lr, 1f)
+                        if (loss.isNaN()) error("a training step failed")
+                        trainLosses += loss
+                        fineTuned++
+                        val sec = (System.nanoTime() - t0) / 1e9 / (s + 1)
+                        trainStatus = "Step ${s + 1} of $n · loss %.3f · %.1f s per step".format(loss, sec)
+                    }
+                    trainStatus = "Done. The model has had $fineTuned training steps. Generate, Internals and the Web now use it."
+                } catch (e: CancellationException) {
+                    trainStatus = "Stopped. The model has had $fineTuned training steps."
+                    throw e
+                } catch (e: Exception) {
+                    trainStatus = "Training failed: ${e.message ?: e.javaClass.simpleName}"
+                } finally {
+                    withContext(NonCancellable) { eng.applyIvs() }
+                    internals = null  // captured before training: stale now
+                    training = false
+                }
+            }
+        }
+    }
+
+    fun stopTraining() { trainJob?.cancel() }
+
+    fun resetTraining() {
+        val eng = engine ?: return
+        viewModelScope.launch {
+            engineLock.withLock {
+                eng.trainRestore()
+                fineTuned = 0
+                trainLosses.clear()
+                internals = null
+                trainStatus = "Back to the original GPT-2."
+            }
+        }
+    }
+
+    // ================================================================== chat (Qwen3-1.7B)
+    data class ChatMsg(val user: Boolean, val thinking: String, val text: String, val stats: String = "", val done: Boolean = true)
+
+    val chatMessages = mutableStateListOf<ChatMsg>()
+    var chatInput by mutableStateOf("")
+    var chatThink by mutableStateOf(true)
+    var chatState by mutableStateOf<ModelState>(ModelState.Checking); private set
+    var chatBusy by mutableStateOf(false); private set
+    private var chatEngine: ChatEngine? = null
+    private var qwenTok: Gpt2Tokenizer? = null
+    private val convTokens = ArrayList<Int>()
+    private var kvLen = 0
+    private var chatJob: Job? = null
+    private var chatSetupJob: Job? = null
+
+    /** Called when the Chat tab opens: loads the chat model if its files are already downloaded. */
+    fun checkChat() {
+        if (chatEngine != null || chatSetupJob?.isActive == true) return
+        if (QwenFiles.allPresent(dir)) chatSetupJob = viewModelScope.launch { loadChat() }
+        else chatState = ModelState.NeedsDownload(QwenFiles.partialBytes(dir))
+    }
+
+    private suspend fun loadChat() {
+        chatState = ModelState.Working("Loading Qwen3-1.7B…")
+        try {
+            val app = getApplication<Application>()
+            qwenTok = withContext(Dispatchers.IO) {
+                val specials = JSONObject(app.assets.open("qwen_special.json").reader().readText())
+                val map = HashMap<String, Int>()
+                for (k in specials.keys()) map[k] = specials.getInt(k)
+                Gpt2Tokenizer(app.assets.open("qwen_vocab.json").reader().readText(),
+                    app.assets.open("qwen_merges.txt").reader().readText(), Gpt2Tokenizer.QWEN_PATTERN, map, nfc = true)
+            }
+            val paths = QwenFiles.SHARDS.map { QwenFiles.file(dir, it).absolutePath }.toTypedArray()
+            val h = withContext(Engine.dispatcher) {
+                val h = Native.qwenCreate()
+                var err = Native.qwenLoad(h, paths, 4096)
+                if (err.contains("memory")) err = Native.qwenLoad(h, paths, 2048)
+                if (err.isNotEmpty()) throw IllegalStateException(err)
+                h
+            }
+            chatEngine = ChatEngine(h)
+            chatState = ModelState.Ready
+        } catch (e: Exception) {
+            chatState = ModelState.Failed("Could not load the chat model: ${e.message}")
+        }
+    }
+
+    fun setUpChat() {
+        if (chatSetupJob?.isActive == true) return
+        chatSetupJob = viewModelScope.launch {
+            try {
+                val need = QwenFiles.SHARDS.sumOf { it.size } - QwenFiles.partialBytes(dir) + 300_000_000L
+                if (dir.usableSpace < need) {
+                    chatState = ModelState.Failed("Not enough free storage. About ${need / 1_000_000} MB more is needed.")
+                    return@launch
+                }
+                for ((i, s) in QwenFiles.SHARDS.withIndex()) {
+                    val final = QwenFiles.file(dir, s)
+                    if (final.exists()) continue
+                    val part = File(dir, s.name + ".part")
+                    val before = QwenFiles.SHARDS.take(i).sumOf { it.size }
+                    ModelFiles.download(part, s.url, s.size) { chatState = ModelState.Downloading(before + it) }
+                    chatState = ModelState.Working("Checking file ${i + 1} of ${QwenFiles.SHARDS.size}…", 0f)
+                    val hash = ModelFiles.sha256(part) { chatState = ModelState.Working("Checking file ${i + 1} of ${QwenFiles.SHARDS.size}…", it) }
+                    if (hash != s.sha256) {
+                        part.delete()
+                        chatState = ModelState.Failed("A downloaded file was corrupted and has been deleted. Please try again.")
+                        return@launch
+                    }
+                    part.renameTo(final)
+                }
+                loadChat()
+            } catch (e: CancellationException) {
+                chatState = ModelState.NeedsDownload(QwenFiles.partialBytes(dir))
+                throw e
+            } catch (e: Exception) {
+                chatState = ModelState.Failed("Download failed: ${e.message ?: e.javaClass.simpleName}. Tap Retry to resume.")
+            }
+        }
+    }
+
+    fun cancelChatSetup() { chatSetupJob?.cancel() }
+
+    fun newChat() {
+        if (chatBusy) return
+        chatMessages.clear(); convTokens.clear(); kvLen = 0
+    }
+
+    /** Splits Qwen's output into its reasoning (<think> … </think>) and its answer. */
+    private fun splitThinking(raw: String): Pair<String, String> {
+        val s = raw.trimStart()
+        if (!s.startsWith("<think>")) return "" to raw.trim()
+        val end = s.indexOf("</think>")
+        return if (end < 0) s.removePrefix("<think>").trim() to "" else s.substring(7, end).trim() to s.substring(end + 8).trim()
+    }
+
+    fun sendChat() {
+        val eng = chatEngine ?: return
+        val tok = qwenTok ?: return
+        val msg = chatInput.trim()
+        if (msg.isEmpty() || chatBusy) return
+        chatInput = ""
+        chatBusy = true
+        chatMessages += ChatMsg(true, "", msg)
+        chatMessages += ChatMsg(false, "", "", done = false)
+        chatJob = viewModelScope.launch {
+            engineLock.withLock {
+                val gen = ArrayList<Int>()
+                val t0 = System.nanoTime()
+                fun show(done: Boolean) {
+                    val (th, ans) = splitThinking(tok.decode(gen.toIntArray()))
+                    val secs = (System.nanoTime() - t0) / 1e9
+                    chatMessages[chatMessages.lastIndex] = ChatMsg(false, th, ans,
+                        "${gen.size} tokens · %.1f tokens/s".format(gen.size / maxOf(secs, 1e-3)), done)
+                }
+                try {
+                    val prefix = (if (convTokens.isEmpty()) "" else "\n") + "<|im_start|>user\n$msg<|im_end|>\n<|im_start|>assistant\n" +
+                        if (chatThink) "" else "<think>\n\n</think>\n\n"
+                    val newIds = tok.encode(prefix)
+                    if (convTokens.size + newIds.size + 256 > eng.ctx) {  // out of room: start the memory over
+                        convTokens.clear(); kvLen = 0
+                    }
+                    convTokens.addAll(newIds.toList())
+                    var logits = eng.forward(convTokens.subList(kvLen, convTokens.size).toIntArray(), kvLen)
+                    kvLen = convTokens.size
+                    val maxNew = minOf(3000, eng.ctx - convTokens.size - 2)
+                    while (gen.size < maxNew) {
+                        val next = Sampling.sample(logits, if (chatThink) 0.6f else 0.7f, 20, topP = if (chatThink) 0.95f else 0.8f)
+                        convTokens += next
+                        if (next == QWEN_IM_END || next == QWEN_EOT) break
+                        gen += next
+                        show(false)
+                        logits = eng.forward(intArrayOf(next), kvLen)
+                        kvLen++
+                    }
+                    show(true)
+                } catch (e: CancellationException) {
+                    show(true)
+                    throw e
+                } catch (e: Exception) {
+                    chatMessages[chatMessages.lastIndex] = ChatMsg(false, "", "Error: ${e.message}", "", true)
+                } finally {
+                    if (convTokens.lastOrNull() != QWEN_IM_END) convTokens += QWEN_IM_END  // keep the chat format valid
+                    chatBusy = false
+                }
+            }
+        }
+    }
+
+    fun stopChat() { chatJob?.cancel() }
+
     // ---- induction heads (validation) ----
     var inductionScores by mutableStateOf<Array<FloatArray>?>(null); private set
     var inductionRunning by mutableStateOf(false); private set
@@ -511,6 +739,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun selfTest() {
         val tok = tokenizer ?: run { testLines += TestLine("Tokenizer", false, "not loaded"); return }
         val assets = getApplication<Application>().assets
+        if (fineTuned > 0) testLines += TestLine("The model is fine-tuned ($fineTuned steps)", null,
+            "The logit checks compare against the original GPT-2, so they will fail. Reset it in the Train tab first.")
 
         // 1. Tokenizer vs Hugging Face ids (milestone 2)
         val cases = withContext(Dispatchers.IO) {
@@ -576,6 +806,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val tps = n / ((System.nanoTime() - t1) / 1e9)
         testLines += TestLine("Speed: %.1f tokens/s".format(tps), null,
             "prompt of ${ids0.size} tokens in %.0f ms; $n tokens generated".format(promptMs))
+
+        // 7. Chat model (only if it has been downloaded and opened)
+        val ce = chatEngine
+        if (ce == null) testLines += TestLine("Chat model (Qwen3)", null, "Skipped: open the Chat tab first to load it")
+        else if (!chatBusy) {
+            val q = withContext(Dispatchers.IO) { SafetensorsBytes(assets.open("qwen_selftest.safetensors").readBytes()) }
+            for (i in 0 until 2) {
+                val ids = q.ints("q$i.tokens")
+                val t1 = System.nanoTime()
+                val lg = ce.forward(ids, 0)
+                val ms = (System.nanoTime() - t1) / 1e6
+                val d = maxDiff(lg, q.floats("q$i.logits_last"))
+                testLines += TestLine("Chat model logits, prompt ${i + 1} (${ids.size} tokens, %.0f ms)".format(ms), d <= 0.05f,
+                    "max difference %.2e (must be ≤ 5e-2)".format(d))
+            }
+            convTokens.clear(); kvLen = 0  // the test overwrote the chat memory
+            chatMessages.clear()
+        }
 
         val failed = testLines.count { it.ok == false }
         testLines.add(0, TestLine(if (failed == 0) "ALL CHECKS PASSED" else "$failed CHECK(S) FAILED", failed == 0, ""))

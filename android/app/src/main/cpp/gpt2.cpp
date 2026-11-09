@@ -225,6 +225,9 @@ std::string Model::load(const std::string& path) {
         if (offsets_[i] % 64 != 0 || offsets_[i] + bytes > mapSize_) return "weights file is truncated or corrupt";
     }
     base_ = (const float*)map_;
+    wp_.resize(count);
+    for (size_t i = 0; i < count; i++) wp_[i] = base_ + offsets_[i] / sizeof(float);
+    orig_ = wp_;
     kcache_.assign((size_t)N_LAYERS * N_CTX * D_MODEL, 0.f);
     vcache_.assign((size_t)N_LAYERS * N_CTX * D_MODEL, 0.f);
     kvLen_ = 0;
@@ -511,6 +514,275 @@ std::vector<float> Model::connect(int la, const std::vector<int>& a, int lb, con
         }
     }
     return out;
+}
+
+// ================================================================ training (fine-tuning)
+// Same math as the forward pass above, but every intermediate is kept so gradients can flow back.
+namespace {
+constexpr int C = D_MODEL, F = D_MLP, NH = N_HEADS, HS = D_HEAD, V = D_VOCAB;
+
+size_t numelOf(const std::vector<int64_t>& s) { size_t n = 1; for (auto d : s) n *= (size_t)d; return n; }
+
+// LayerNorm forward that also stores mean and 1/std for the backward pass.
+void lnForward(float* out, float* mean, float* rstd, const float* x, const float* w, const float* b, int T) {
+    for (int t = 0; t < T; t++) {
+        const float* xr = x + (size_t)t * C;
+        double m = 0; for (int i = 0; i < C; i++) m += xr[i]; m /= C;
+        double v = 0; for (int i = 0; i < C; i++) { double d = xr[i] - m; v += d * d; } v /= C;
+        float rs = (float)(1.0 / std::sqrt(v + 1e-5));
+        float* o = out + (size_t)t * C;
+        for (int i = 0; i < C; i++) o[i] = ((float)(xr[i] - m)) * rs * w[i] + b[i];
+        mean[t] = (float)m; rstd[t] = rs;
+    }
+}
+void lnBackward(float* dx, float* dw, float* db, const float* dout, const float* x, const float* w,
+                const float* mean, const float* rstd, int T) {
+    for (int t = 0; t < T; t++) {
+        const float* d = dout + (size_t)t * C;
+        const float* xr = x + (size_t)t * C;
+        float mu = mean[t], rs = rstd[t];
+        double dnm = 0, dnn = 0;
+        for (int i = 0; i < C; i++) { float n = (xr[i] - mu) * rs; float dn = w[i] * d[i]; dnm += dn; dnn += dn * n; }
+        float dnormMean = (float)(dnm / C), dnormNorm = (float)(dnn / C);
+        float* dxr = dx + (size_t)t * C;
+        for (int i = 0; i < C; i++) {
+            float n = (xr[i] - mu) * rs;
+            db[i] += d[i];
+            dw[i] += n * d[i];
+            dxr[i] += (w[i] * d[i] - dnormMean - n * dnormNorm) * rs;
+        }
+    }
+}
+// y = x @ W + b backward. dx is overwritten; dW and db are accumulated.
+void linearBackward(float* dx, float* dW, float* db, const float* dy, const float* x, const float* W, int T, int in, int out) {
+#pragma omp parallel for schedule(static)
+    for (int i = 0; i < in; i++) {
+        const float* wr = W + (size_t)i * out;
+        for (int t = 0; t < T; t++) {
+            const float* dyr = dy + (size_t)t * out;
+            float s = 0.f;
+            for (int o = 0; o < out; o++) s += dyr[o] * wr[o];
+            dx[(size_t)t * in + i] = s;
+        }
+        float* dwr = dW + (size_t)i * out;
+        for (int t = 0; t < T; t++) {
+            float a = x[(size_t)t * in + i];
+            const float* dyr = dy + (size_t)t * out;
+            for (int o = 0; o < out; o++) dwr[o] += a * dyr[o];
+        }
+    }
+    for (int t = 0; t < T; t++) for (int o = 0; o < out; o++) db[o] += dy[(size_t)t * out + o];
+}
+void attnForward(float* y, float* att, const float* qkv, int T) {
+    const float sc = 1.f / std::sqrt((float)HS);
+#pragma omp parallel for schedule(static)
+    for (int h = 0; h < NH; h++) {
+        for (int t = 0; t < T; t++) {
+            const float* q = qkv + (size_t)t * 3 * C + h * HS;
+            float* a = att + ((size_t)h * T + t) * T;
+            float mx = -1e30f;
+            for (int t2 = 0; t2 <= t; t2++) {
+                const float* k = qkv + (size_t)t2 * 3 * C + C + h * HS;
+                float s = 0.f; for (int i = 0; i < HS; i++) s += q[i] * k[i];
+                a[t2] = s * sc; mx = std::max(mx, a[t2]);
+            }
+            double sum = 0;
+            for (int t2 = 0; t2 <= t; t2++) { a[t2] = std::exp(a[t2] - mx); sum += a[t2]; }
+            for (int t2 = 0; t2 <= t; t2++) a[t2] = (float)(a[t2] / sum);
+            for (int t2 = t + 1; t2 < T; t2++) a[t2] = 0.f;
+            float* yo = y + (size_t)t * C + h * HS;
+            for (int i = 0; i < HS; i++) yo[i] = 0.f;
+            for (int t2 = 0; t2 <= t; t2++) {
+                const float* v = qkv + (size_t)t2 * 3 * C + 2 * C + h * HS;
+                for (int i = 0; i < HS; i++) yo[i] += a[t2] * v[i];
+            }
+        }
+    }
+}
+void attnBackward(float* dqkv, const float* dy, const float* qkv, const float* att, int T) {
+    const float sc = 1.f / std::sqrt((float)HS);
+#pragma omp parallel for schedule(static)
+    for (int h = 0; h < NH; h++) {
+        std::vector<float> datt(T), dpre(T);
+        for (int t = 0; t < T; t++) {
+            const float* a = att + ((size_t)h * T + t) * T;
+            const float* dyo = dy + (size_t)t * C + h * HS;
+            for (int t2 = 0; t2 <= t; t2++) {
+                const float* v = qkv + (size_t)t2 * 3 * C + 2 * C + h * HS;
+                float* dv = dqkv + (size_t)t2 * 3 * C + 2 * C + h * HS;
+                float s = 0.f;
+                for (int i = 0; i < HS; i++) { s += v[i] * dyo[i]; dv[i] += a[t2] * dyo[i]; }
+                datt[t2] = s;
+            }
+            float dot = 0.f;
+            for (int t2 = 0; t2 <= t; t2++) dot += a[t2] * datt[t2];
+            for (int t2 = 0; t2 <= t; t2++) dpre[t2] = a[t2] * (datt[t2] - dot) * sc;
+            const float* q = qkv + (size_t)t * 3 * C + h * HS;
+            float* dq = dqkv + (size_t)t * 3 * C + h * HS;
+            for (int t2 = 0; t2 <= t; t2++) {
+                const float* k = qkv + (size_t)t2 * 3 * C + C + h * HS;
+                float* dk = dqkv + (size_t)t2 * 3 * C + C + h * HS;
+                for (int i = 0; i < HS; i++) { dq[i] += dpre[t2] * k[i]; dk[i] += dpre[t2] * q[i]; }
+            }
+        }
+    }
+}
+inline float geluGrad(float x) {
+    const float s = 0.7978845608028654f;
+    float cube = 0.044715f * x * x * x;
+    float th = std::tanh(s * (x + cube));
+    float ch = std::cosh(s * (x + cube));
+    return 0.5f * (1.f + th) + x * 0.5f * (1.f / (ch * ch)) * s * (1.f + 3.f * 0.044715f * x * x);
+}
+}  // namespace
+
+std::string Trainer::init() {
+    if (!m_.loaded()) return "model not loaded";
+    if (active()) return "";
+    auto list = tensorList();
+    off_.assign(list.size(), SIZE_MAX);
+    size_t total = 0;
+    for (size_t i = 2; i < list.size(); i++) { off_[i] = total; total += numelOf(list[i].shape); }
+    try {
+        params_.resize(total);
+        grads_.assign(total, 0.f);
+        m1_.assign(total, 0.f);
+        m2_.assign(total, 0.f);
+    } catch (...) {
+        params_.clear(); grads_.clear(); m1_.clear(); m2_.clear();
+        return "not enough memory for training (needs about 1.4 GB)";
+    }
+    for (size_t i = 2; i < list.size(); i++) {
+        memcpy(params_.data() + off_[i], m_.originalWeight((int)i), numelOf(list[i].shape) * sizeof(float));
+        m_.setWeight((int)i, params_.data() + off_[i]);
+    }
+    t_ = 0;
+    return "";
+}
+
+void Trainer::restore() {
+    for (int i = 0; i < m_.numWeights(); i++) m_.setWeight(i, m_.originalWeight(i));
+    std::vector<float>().swap(params_); std::vector<float>().swap(grads_);
+    std::vector<float>().swap(m1_); std::vector<float>().swap(m2_);
+    t_ = 0;
+}
+
+float Trainer::forwardBackward(const int* x, const int* y, int T, float gradScale) {
+    auto W = [&](int L, int which) { return m_.weight(W_LAYER0 + L * W_PER_LAYER + which); };
+    auto G = [&](int L, int which) { return grads_.data() + off_[W_LAYER0 + L * W_PER_LAYER + which]; };
+    const int lnf = W_LAYER0 + N_LAYERS * W_PER_LAYER;
+    const size_t TC = (size_t)T * C;
+
+    // ---- forward, keeping every activation ----
+    std::vector<float> enc(TC), res2(N_LAYERS * TC), res3(N_LAYERS * TC), ln1(N_LAYERS * TC), ln2(N_LAYERS * TC);
+    std::vector<float> qkv(N_LAYERS * TC * 3), att((size_t)N_LAYERS * NH * T * T), atty(N_LAYERS * TC);
+    std::vector<float> fch(N_LAYERS * TC * 4), fchg(N_LAYERS * TC * 4);
+    std::vector<float> m1((size_t)N_LAYERS * T), r1((size_t)N_LAYERS * T), m2((size_t)N_LAYERS * T), r2((size_t)N_LAYERS * T);
+    std::vector<float> tmp(TC), lnfo(TC), lnfm(T), lnfr(T), probs((size_t)T * V);
+    const float* wte = m_.weight(W_WTE);
+    const float* wpe = m_.weight(W_WPE);
+    for (int t = 0; t < T; t++)
+        for (int i = 0; i < C; i++) enc[(size_t)t * C + i] = wte[(size_t)x[t] * C + i] + wpe[(size_t)t * C + i];
+    for (int L = 0; L < N_LAYERS; L++) {
+        const float* in = L == 0 ? enc.data() : &res3[(L - 1) * TC];
+        lnForward(&ln1[L * TC], &m1[(size_t)L * T], &r1[(size_t)L * T], in, W(L, LN1W), W(L, LN1B), T);
+        linear(&ln1[L * TC], T, C, W(L, ATTNW), W(L, ATTNB), 3 * C, &qkv[L * TC * 3]);
+        attnForward(&atty[L * TC], &att[(size_t)L * NH * T * T], &qkv[L * TC * 3], T);
+        linear(&atty[L * TC], T, C, W(L, PROJW), W(L, PROJB), C, tmp.data());
+        for (size_t i = 0; i < TC; i++) res2[L * TC + i] = in[i] + tmp[i];
+        lnForward(&ln2[L * TC], &m2[(size_t)L * T], &r2[(size_t)L * T], &res2[L * TC], W(L, LN2W), W(L, LN2B), T);
+        linear(&ln2[L * TC], T, C, W(L, FCW), W(L, FCB), F, &fch[L * TC * 4]);
+        for (size_t i = 0; i < TC * 4; i++) fchg[L * TC * 4 + i] = geluNew(fch[L * TC * 4 + i]);
+        linear(&fchg[L * TC * 4], T, F, W(L, MPROJW), W(L, MPROJB), C, tmp.data());
+        for (size_t i = 0; i < TC; i++) res3[L * TC + i] = res2[L * TC + i] + tmp[i];
+    }
+    lnForward(lnfo.data(), lnfm.data(), lnfr.data(), &res3[(N_LAYERS - 1) * TC], m_.weight(lnf), m_.weight(lnf + 1), T);
+    double loss = 0;
+    for (int t = 0; t < T; t++) {
+        const float* xr = &lnfo[(size_t)t * C];
+        float* p = &probs[(size_t)t * V];
+#pragma omp parallel for schedule(static)
+        for (int v = 0; v < V; v++) {
+            const float* e = wte + (size_t)v * C;
+            float s = 0.f; for (int d = 0; d < C; d++) s += xr[d] * e[d];
+            p[v] = s;
+        }
+        float mx = p[0]; for (int v = 1; v < V; v++) mx = std::max(mx, p[v]);
+        double sum = 0; for (int v = 0; v < V; v++) { p[v] = std::exp(p[v] - mx); sum += p[v]; }
+        for (int v = 0; v < V; v++) p[v] = (float)(p[v] / sum);
+        loss += -std::log(std::max(p[y[t]], 1e-30f));
+        // dlogits = (probs - onehot) * gradScale, in place
+        for (int v = 0; v < V; v++) p[v] *= gradScale;
+        p[y[t]] -= gradScale;
+    }
+
+    // ---- backward ----
+    std::vector<float> dlnf(TC, 0.f), dr(TC, 0.f), dbuf(TC), dfchg(TC * 4), dfch(TC * 4), dln(TC), datty(TC), dqkv(TC * 3);
+#pragma omp parallel for schedule(static)
+    for (int t = 0; t < T; t++) {
+        const float* dl = &probs[(size_t)t * V];
+        float* o = &dlnf[(size_t)t * C];
+        for (int v = 0; v < V; v++) {
+            float d = dl[v];
+            const float* e = wte + (size_t)v * C;
+            for (int c = 0; c < C; c++) o[c] += d * e[c];
+        }
+    }
+    float* gLnfW = grads_.data() + off_[lnf];
+    float* gLnfB = grads_.data() + off_[lnf + 1];
+    lnBackward(dr.data(), gLnfW, gLnfB, dlnf.data(), &res3[(N_LAYERS - 1) * TC], m_.weight(lnf), lnfm.data(), lnfr.data(), T);
+    for (int L = N_LAYERS - 1; L >= 0; L--) {
+        const float* in = L == 0 ? enc.data() : &res3[(L - 1) * TC];
+        // MLP branch (dr = gradient w.r.t. res3)
+        linearBackward(dfchg.data(), G(L, MPROJW), G(L, MPROJB), dr.data(), &fchg[L * TC * 4], W(L, MPROJW), T, F, C);
+        for (size_t i = 0; i < TC * 4; i++) dfch[i] = dfchg[i] * geluGrad(fch[L * TC * 4 + i]);
+        linearBackward(dln.data(), G(L, FCW), G(L, FCB), dfch.data(), &ln2[L * TC], W(L, FCW), T, C, F);
+        lnBackward(dr.data(), G(L, LN2W), G(L, LN2B), dln.data(), &res2[L * TC], W(L, LN2W), &m2[(size_t)L * T], &r2[(size_t)L * T], T);
+        // attention branch (dr = gradient w.r.t. res2)
+        linearBackward(datty.data(), G(L, PROJW), G(L, PROJB), dr.data(), &atty[L * TC], W(L, PROJW), T, C, C);
+        std::fill(dqkv.begin(), dqkv.end(), 0.f);
+        attnBackward(dqkv.data(), datty.data(), &qkv[L * TC * 3], &att[(size_t)L * NH * T * T], T);
+        linearBackward(dln.data(), G(L, ATTNW), G(L, ATTNB), dqkv.data(), &ln1[L * TC], W(L, ATTNW), T, C, 3 * C);
+        lnBackward(dr.data(), G(L, LN1W), G(L, LN1B), dln.data(), in, W(L, LN1W), &m1[(size_t)L * T], &r1[(size_t)L * T], T);
+    }
+    (void)dbuf;
+    return (float)(loss / T);
+}
+
+float Trainer::step(const int* tokens, int B, int T, float lr, float clip) {
+    if (!active() || B <= 0 || T <= 0 || T > N_CTX) return std::nanf("");
+    for (int i = 0; i < B * (T + 1); i++)
+        if (tokens[i] < 0 || tokens[i] >= D_VOCAB) return std::nanf("");
+    std::fill(grads_.begin(), grads_.end(), 0.f);
+    double loss = 0;
+    for (int b = 0; b < B; b++) {
+        const int* seq = tokens + (size_t)b * (T + 1);
+        loss += forwardBackward(seq, seq + 1, T, 1.f / (float)(B * T));
+    }
+    loss /= B;
+    if (lr <= 0) return (float)loss;
+    // gradient clipping by global norm
+    float scale = 1.f;
+    if (clip > 0) {
+        double n2 = 0;
+        for (float g : grads_) n2 += (double)g * g;
+        double n = std::sqrt(n2);
+        if (n > clip) scale = (float)(clip / n);
+    }
+    // AdamW (no weight decay), same formula as torch.optim.AdamW
+    t_++;
+    const float b1 = 0.9f, b2 = 0.999f, eps = 1e-8f;
+    const float bc1 = 1.f - std::pow(b1, (float)t_), bc2 = 1.f - std::pow(b2, (float)t_);
+    const float sbc2 = std::sqrt(bc2);
+    const size_t n = params_.size();
+#pragma omp parallel for schedule(static)
+    for (size_t i = 0; i < n; i++) {
+        float g = grads_[i] * scale;
+        m1_[i] = b1 * m1_[i] + (1.f - b1) * g;
+        m2_[i] = b2 * m2_[i] + (1.f - b2) * g * g;
+        params_[i] -= (lr / bc1) * m1_[i] / (std::sqrt(m2_[i]) / sbc2 + eps);
+    }
+    return (float)loss;
 }
 
 }  // namespace gpt2

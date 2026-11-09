@@ -36,7 +36,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -81,7 +81,7 @@ object CrashLog {
     fun clear(ctx: Context) { file(ctx).delete() }
 }
 
-object BuildConfigInfo { const val version = "v3.1" }
+object BuildConfigInfo { const val version = "v4.0" }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -106,10 +106,11 @@ fun AppTheme(content: @Composable () -> Unit) {
 
 @Composable
 fun App(vm: AppViewModel) {
-    var tab by rememberSaveable { mutableIntStateOf(2) }
+    var tab by rememberSaveable { mutableIntStateOf(3) }
     // Keep the screen on while the model downloads or is being prepared.
     val view = LocalView.current
-    val busySetup = vm.modelState is ModelState.Downloading || vm.modelState is ModelState.Working
+    val busySetup = vm.modelState is ModelState.Downloading || vm.modelState is ModelState.Working ||
+        vm.chatState is ModelState.Downloading || vm.chatState is ModelState.Working || vm.training || vm.chatBusy
     DisposableEffect(busySetup) {
         view.keepScreenOn = busySetup
         onDispose { view.keepScreenOn = false }
@@ -117,16 +118,18 @@ fun App(vm: AppViewModel) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             @Suppress("DEPRECATION")
-            TabRow(selectedTabIndex = tab) {
-                listOf("Model", "Generate", "Internals", "Self-test").forEachIndexed { i, title ->
+            ScrollableTabRow(selectedTabIndex = tab, edgePadding = 8.dp) {
+                listOf("Model", "Chat", "Generate", "Internals", "Train", "Self-test").forEachIndexed { i, title ->
                     Tab(selected = tab == i, onClick = { tab = i }, text = { Text(title) })
                 }
             }
             Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
                 when (tab) {
                     0 -> ModelScreen(vm)
-                    1 -> GenerateScreen(vm) { tab = 0 }
-                    2 -> InternalsScreen(vm) { tab = 0 }
+                    1 -> ChatScreen(vm)
+                    2 -> GenerateScreen(vm) { tab = 0 }
+                    3 -> InternalsScreen(vm) { tab = 0 }
+                    4 -> TrainScreen(vm) { tab = 0 }
                     else -> SelfTestScreen(vm) { tab = 0 }
                 }
             }
