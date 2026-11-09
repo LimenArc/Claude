@@ -49,7 +49,7 @@ import android.graphics.Color as AColor
 
 private const val NL = 12
 private const val NN = 3072
-private const val K = 40  // glowing neurons per layer
+private const val K = 48  // glowing neurons per layer
 
 /** The strongest neurons of one token and the real wiring between neighbouring layers. */
 class WebGraph(
@@ -78,7 +78,7 @@ suspend fun buildWebGraph(eng: Engine, acts: List<FloatArray>): WebGraph {
             val col = FloatArray(a.size) { abs(c[it * b.size + j]) }
             for (i in Sampling.topK(col, 3)) {
                 val v = c[i * b.size + j] / mx
-                if (abs(v) < 0.04f) continue
+                if (abs(v) < 0.08f) continue
                 el += L; ef += a[i]; et += b[j]; ew += v
             }
         }
@@ -106,15 +106,85 @@ private object WebGeo {
     val layerColor = IntArray(NL) { L -> AColor.HSVToColor(floatArrayOf(275f - L * 23f, 0.7f, 1f)) }
 }
 
-private class WebPaints {
+// ---------------------------------------------------------------- rendering
+private const val SEG = 10  // line segments per curved fibre
+
+/** Fibre colours by strength, like a heat-map of signal: deep blue → blue → teal → orange → red. */
+private val FIBRE_RGB = arrayOf(
+    intArrayOf(70, 60, 200), intArrayOf(40, 110, 255), intArrayOf(40, 200, 220), intArrayOf(255, 145, 45), intArrayOf(255, 70, 45))
+private val FIBRE_ALPHA = intArrayOf(45, 75, 130, 200, 240)
+
+private fun fibreBucket(w: Float): Int = when {
+    w < 0f -> 0
+    w < 0.3f -> 1
+    w < 0.55f -> 2
+    w < 0.8f -> 3
+    else -> 4
+}
+
+private class WebPaints(px: Float) {
     private fun dot(a: Int, r: Int, g: Int, b: Int, w: Float) = Paint().apply {
         color = AColor.argb(a, r, g, b); strokeWidth = w; strokeCap = Paint.Cap.ROUND; isAntiAlias = true
     }
-    val stars = arrayOf(dot(55, 140, 160, 255, 2f), dot(120, 185, 200, 255, 2.6f), dot(190, 255, 175, 95, 3.4f))
-    val edge = Paint().apply { strokeWidth = 1.5f; isAntiAlias = true; style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
-    val pulse = dot(240, 255, 246, 215, 5f)
+    val stars = arrayOf(dot(50, 120, 150, 255, 1.6f * px), dot(105, 170, 200, 255, 2.1f * px), dot(200, 255, 170, 90, 2.8f * px))
+    val dust = arrayOf(dot(40, 90, 190, 255, 1.6f * px), dot(90, 110, 210, 255, 2f * px), dot(150, 150, 230, 255, 2.4f * px))
+    val glow = Paint().apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; isAntiAlias = true }
+    val fibre = Paint().apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; isAntiAlias = true }
+    val pulse = dot(245, 255, 240, 200, 3.6f * px)
     val fill = Paint().apply { isAntiAlias = true; style = Paint.Style.FILL }
-    val ring = Paint().apply { isAntiAlias = true; style = Paint.Style.STROKE; strokeWidth = 3f; color = AColor.WHITE }
+    val ring = Paint().apply { isAntiAlias = true; style = Paint.Style.STROKE; strokeWidth = 1.2f * px }
+    val sel = Paint().apply { isAntiAlias = true; style = Paint.Style.STROKE; strokeWidth = 2f * px; color = AColor.WHITE }
+    val leader = Paint().apply { isAntiAlias = true; strokeWidth = 1f * px; color = AColor.argb(170, 60, 210, 225) }
+    val tag = Paint().apply { isAntiAlias = true; style = Paint.Style.FILL; color = AColor.argb(225, 47, 190, 205) }
+    val tagText = Paint().apply { isAntiAlias = true; color = AColor.rgb(4, 20, 26); textSize = 10.5f * px; typeface = android.graphics.Typeface.MONOSPACE }
+    val hud = Paint().apply { isAntiAlias = true; color = AColor.argb(235, 235, 245, 255); textSize = 13f * px; letterSpacing = 0.12f }
+    val hudCyan = Paint().apply { isAntiAlias = true; color = AColor.argb(220, 70, 205, 220); textSize = 10.5f * px; typeface = android.graphics.Typeface.MONOSPACE }
+    val hudFaint = Paint().apply { isAntiAlias = true; color = AColor.argb(130, 200, 215, 235); textSize = 10f * px; typeface = android.graphics.Typeface.MONOSPACE }
+    val number = Paint().apply { isAntiAlias = true; color = AColor.argb(235, 255, 255, 255); textSize = 10.5f * px; typeface = android.graphics.Typeface.MONOSPACE }
+}
+
+/** Curved 3D fibres for every link: a quadratic Bézier bowed outward, sampled into SEG+1 points. */
+private fun fibreGeometry(g: WebGraph): FloatArray {
+    val p = WebGeo.pos
+    val out = FloatArray(g.eW.size * (SEG + 1) * 3)
+    for (e in g.eW.indices) {
+        val a = (g.eLayer[e] * NN + g.eFrom[e]) * 3
+        val b = ((g.eLayer[e] + 1) * NN + g.eTo[e]) * 3
+        val mx = (p[a] + p[b]) / 2; val my = (p[a + 1] + p[b + 1]) / 2; val mz = (p[a + 2] + p[b + 2]) / 2
+        val len = sqrt((p[b] - p[a]).let { it * it } + (p[b + 1] - p[a + 1]).let { it * it } + (p[b + 2] - p[a + 2]).let { it * it })
+        val ml = sqrt(mx * mx + my * my + mz * mz).coerceAtLeast(1e-4f)
+        val h1 = ((e * 2654435761L) ushr 9 and 1023L).toFloat() / 1023f
+        val h2 = ((e * 40503L + 7) ushr 3 and 1023L).toFloat() / 1023f
+        val h3 = ((e * 97L + 13) * 2246822519L ushr 11 and 1023L).toFloat() / 1023f
+        val bow = (0.25f + 0.55f * h1) * len
+        val cx = mx + mx / ml * bow + (h2 - 0.5f) * 0.5f * len
+        val cy = my + my / ml * bow + (h3 - 0.5f) * 0.5f * len
+        val cz = mz + mz / ml * bow + (h1 - 0.5f) * 0.5f * len
+        for (s in 0..SEG) {
+            val t = s / SEG.toFloat(); val u = 1 - t
+            val o = (e * (SEG + 1) + s) * 3
+            out[o] = u * u * p[a] + 2 * u * t * cx + t * t * p[b]
+            out[o + 1] = u * u * p[a + 1] + 2 * u * t * cy + t * t * p[b + 1]
+            out[o + 2] = u * u * p[a + 2] + 2 * u * t * cz + t * t * p[b + 2]
+        }
+    }
+    return out
+}
+
+/** Clusters of faint space dust behind the network (fixed, seeded). */
+private val DUST: FloatArray by lazy {
+    val r = java.util.Random(7)
+    val pts = FloatArray(700 * 3)
+    var i = 0
+    repeat(35) {
+        val cx = r.nextFloat(); val cy = r.nextFloat(); val sp = 0.02f + 0.05f * r.nextFloat()
+        repeat(20) {
+            pts[i++] = (cx + r.nextGaussian().toFloat() * sp).coerceIn(0f, 1f)
+            pts[i++] = (cy + r.nextGaussian().toFloat() * sp).coerceIn(0f, 1f)
+            pts[i++] = r.nextFloat() * 6.28f
+        }
+    }
+    pts
 }
 
 /** selected = layer * 3072 + neuron, or -1. onTap(layer, neuron) when a glowing neuron is tapped. */
@@ -131,12 +201,19 @@ fun NeuralWeb(graph: WebGraph?, ablated: Set<Int>, selected: Int, caption: Strin
     val changedAt = remember(graph) { floatArrayOf(-1f) }
     val proj = remember { FloatArray(NL * NN * 3) }
     val starPts = remember { Array(3) { FloatArray(NL * NN * 2) } }
+    val dustPts = remember { Array(3) { FloatArray(700 * 2) } }
     val counts = remember { IntArray(3) }
     val hit = remember { FloatArray(NL * K * 2) }
-    val edgePts = remember(graph) { Array(6) { FloatArray(max(4, (graph?.eW?.size ?: 0) * 4)) } }
-    val pulsePts = remember(graph) { FloatArray(max(2, (graph?.eW?.size ?: 0) * 2)) }
-    val paints = remember { WebPaints() }
-    val tm = rememberTextMeasurer()
+    val fibre3d = remember(graph) { graph?.let { fibreGeometry(it) } ?: FloatArray(0) }
+    val nE = graph?.eW?.size ?: 0
+    val fibrePts = remember(graph) { Array(5) { FloatArray(max(4, nE * SEG * 4)) } }
+    val fibreProj = remember(graph) { FloatArray(max(2, nE * (SEG + 1) * 2)) }
+    val pulsePts = remember(graph) { FloatArray(max(2, nE * 2)) }
+    val tagged = remember(graph) {  // the 9 most active glowing neurons get HUD tags
+        graph?.let { g -> (0 until NL * K).sortedByDescending { q -> g.acts[q / K][g.active[q / K][q % K]] }.take(7) } ?: emptyList()
+    }
+    val density = androidx.compose.ui.platform.LocalDensity.current.density
+    val paints = remember(density) { WebPaints(density) }
 
     Canvas(
         Modifier.fillMaxWidth().aspectRatio(0.95f).clip(RoundedCornerShape(16.dp))
@@ -162,74 +239,89 @@ fun NeuralWeb(graph: WebGraph?, ablated: Set<Int>, selected: Int, caption: Strin
             },
     ) {
         val tt = t
-        drawRect(Brush.radialGradient(listOf(Color(0xFF161D3A), Color(0xFF04050B)), center = center, radius = size.maxDimension * 0.75f))
+        drawRect(Brush.radialGradient(listOf(Color(0xFF0C1630), Color(0xFF02030A)), center = center, radius = size.maxDimension * 0.8f))
         val g = graph
-        if (g == null) {
-            drawText(tm, "Wiring up the web…", topLeft = Offset(24f, 24f), style = TextStyle(color = Color.White, fontSize = 14.sp))
-            return@Canvas
-        }
-        if (changedAt[0] < 0) changedAt[0] = tt
-
-        // ---- project every neuron (slow automatic spin + your rotation and zoom) ----
-        val ya = yaw + tt * 0.07f
-        val cyw = cos(ya); val syw = sin(ya); val cp = cos(pitch); val sp = sin(pitch)
-        val s = min(size.width, size.height) * 0.42f * zoom
-        val cx = size.width / 2f; val cy = size.height / 2f; val camD = 3.2f
-        val p = WebGeo.pos
-        for (q in 0 until NL * NN) {
-            val o = q * 3
-            val x = p[o]; val y = p[o + 1]; val z = p[o + 2]
-            val x1 = x * cyw + z * syw
-            val z1 = -x * syw + z * cyw
-            val y2 = y * cp - z1 * sp
-            val z2 = y * sp + z1 * cp
-            val f = camD / (camD - z2)
-            proj[o] = cx + x1 * f * s; proj[o + 1] = cy + y2 * f * s; proj[o + 2] = z2
-        }
-
+        val px = density
         drawIntoCanvas { canvas ->
             val nc = canvas.nativeCanvas
-            // ---- all 36,864 neurons as stars: far, near, and weakly firing (warm) ----
+            // ---- drifting space dust ----
+            val dc = IntArray(3)
+            for (i in 0 until 700) {
+                val tw = sin(tt * 0.9f + DUST[i * 3 + 2])
+                val b = if (tw > 0.5f) 2 else if (tw > -0.3f) 1 else 0
+                dustPts[b][dc[b]++] = DUST[i * 3] * size.width
+                dustPts[b][dc[b]++] = DUST[i * 3 + 1] * size.height
+            }
+            for (b in 0 until 3) nc.drawPoints(dustPts[b], 0, dc[b], paints.dust[b])
+            if (g == null) {
+                nc.drawText("WIRING UP THE NETWORK…", 20f * px, 32f * px, paints.hud)
+                return@drawIntoCanvas
+            }
+            if (changedAt[0] < 0) changedAt[0] = tt
+
+            // ---- 3D projection (slow automatic spin + your rotation and zoom) ----
+            val ya = yaw + tt * 0.06f
+            val cyw = cos(ya); val syw = sin(ya); val cp = cos(pitch); val sp = sin(pitch)
+            val s = min(size.width, size.height) * 0.40f * zoom
+            val cx = size.width / 2f; val cy = size.height / 2f; val camD = 3.2f
+            fun project(src: FloatArray, o: Int, dst: FloatArray, d: Int, depth: Boolean) {
+                val x = src[o]; val y = src[o + 1]; val z = src[o + 2]
+                val x1 = x * cyw + z * syw
+                val z1 = -x * syw + z * cyw
+                val y2 = y * cp - z1 * sp
+                val z2 = y * sp + z1 * cp
+                val f = camD / (camD - z2)
+                dst[d] = cx + x1 * f * s; dst[d + 1] = cy + y2 * f * s
+                if (depth) dst[d + 2] = z2
+            }
+            val p = WebGeo.pos
+            for (q in 0 until NL * NN) project(p, q * 3, proj, q * 3, true)
+
+            // ---- all 36,864 neurons as faint stars; weakly firing ones warm ----
             counts.fill(0)
             for (L in 0 until NL) {
                 val a = g.acts[L]
                 for (n in 0 until NN) {
                     val o = (L * NN + n) * 3
                     val b = if (a[n] > 0.3f) 2 else if (proj[o + 2] > 0f) 1 else 0
-                    val arr = starPts[b]
-                    arr[counts[b]++] = proj[o]; arr[counts[b]++] = proj[o + 1]
+                    starPts[b][counts[b]++] = proj[o]; starPts[b][counts[b]++] = proj[o + 1]
                 }
             }
             for (b in 0 until 3) nc.drawPoints(starPts[b], 0, counts[b], paints.stars[b])
 
-            // ---- wiring: orange excites, blue inhibits; brighter = stronger ----
-            val ec = IntArray(6)
+            // ---- curved fibres, coloured by signal strength, each drawn as a soft glow + a fine bright line ----
+            for (q in 0 until nE * (SEG + 1)) project(fibre3d, q * 3, fibreProj, q * 2, false)
+            val fc = IntArray(5)
             var pc = 0
-            for (e in g.eW.indices) {
-                val oa = (g.eLayer[e] * NN + g.eFrom[e]) * 3
-                val ob = ((g.eLayer[e] + 1) * NN + g.eTo[e]) * 3
-                val w = g.eW[e]
-                val bucket = (if (w > 0) 0 else 3) + if (abs(w) > 0.6f) 2 else if (abs(w) > 0.25f) 1 else 0
-                val arr = edgePts[bucket]
-                arr[ec[bucket]++] = proj[oa]; arr[ec[bucket]++] = proj[oa + 1]
-                arr[ec[bucket]++] = proj[ob]; arr[ec[bucket]++] = proj[ob + 1]
-                if (w > 0.2f) {  // a pulse of light travelling outward along strong excitatory links
-                    val ph = (tt * 0.55f + e * 0.6180339f) % 1f
-                    pulsePts[pc++] = proj[oa] + (proj[ob] - proj[oa]) * ph
-                    pulsePts[pc++] = proj[oa + 1] + (proj[ob + 1] - proj[oa + 1]) * ph
+            for (e in 0 until nE) {
+                val b = fibreBucket(g.eW[e])
+                val arr = fibrePts[b]
+                val base = e * (SEG + 1) * 2
+                for (k in 0 until SEG) {
+                    arr[fc[b]++] = fibreProj[base + k * 2]; arr[fc[b]++] = fibreProj[base + k * 2 + 1]
+                    arr[fc[b]++] = fibreProj[base + k * 2 + 2]; arr[fc[b]++] = fibreProj[base + k * 2 + 3]
+                }
+                if (g.eW[e] > 0.2f) {  // a pulse of light travelling outward along the fibre
+                    val ph = (tt * 0.45f + e * 0.6180339f) % 1f * SEG
+                    val k = ph.toInt().coerceAtMost(SEG - 1); val fr = ph - k
+                    val o = base + k * 2
+                    pulsePts[pc++] = fibreProj[o] + (fibreProj[o + 2] - fibreProj[o]) * fr
+                    pulsePts[pc++] = fibreProj[o + 1] + (fibreProj[o + 3] - fibreProj[o + 1]) * fr
                 }
             }
-            val alphas = intArrayOf(45, 100, 190)
-            for (b in 0 until 6) {
-                if (ec[b] == 0) continue
-                val al = alphas[b % 3]
-                paints.edge.color = if (b < 3) AColor.argb(al, 255, 150, 60) else AColor.argb(al, 80, 195, 255)
-                paints.edge.strokeWidth = 1.2f + (b % 3) * 0.9f
-                nc.drawLines(edgePts[b], 0, ec[b], paints.edge)
+            for (b in 0 until 5) {
+                if (fc[b] == 0) continue
+                val rgb = FIBRE_RGB[b]
+                paints.glow.color = AColor.argb(FIBRE_ALPHA[b] / 5, rgb[0], rgb[1], rgb[2])
+                paints.glow.strokeWidth = (3f + b) * px
+                nc.drawLines(fibrePts[b], 0, fc[b], paints.glow)
+                paints.fibre.color = AColor.argb(FIBRE_ALPHA[b], rgb[0], rgb[1], rgb[2])
+                paints.fibre.strokeWidth = (0.55f + 0.3f * b) * px
+                nc.drawLines(fibrePts[b], 0, fc[b], paints.fibre)
             }
             if (pc > 0) nc.drawPoints(pulsePts, 0, pc, paints.pulse)
 
-            // ---- the glowing neurons; a wave of light runs outward when the token changes ----
+            // ---- glowing neurons: halo, ring, bright core; a wave runs outward when the token changes ----
             for (L in 0 until NL) {
                 val wave = exp(-((tt - changedAt[0] - 0.07f * L) / 0.09f).let { it * it })
                 val col = WebGeo.layerColor[L]
@@ -238,27 +330,51 @@ fun NeuralWeb(graph: WebGraph?, ablated: Set<Int>, selected: Int, caption: Strin
                     val o = (L * NN + n) * 3
                     val sx = proj[o]; val sy = proj[o + 1]
                     hit[(L * K + k) * 2] = sx; hit[(L * K + k) * 2 + 1] = sy
-                    val v = g.acts[L][n]
+                    val v = (g.acts[L][n] / 3f).coerceIn(0f, 1f)
                     val f = camD / (camD - proj[o + 2])
-                    val r = (2.5f + 6f * sqrt((v / 3f).coerceIn(0f, 1f))) * f * min(zoom, 2f)
-                    val off = (L * NN + n) in ablated
-                    val c = if (off) AColor.rgb(0, 230, 118) else col
+                    val r = (1.6f + 3.6f * sqrt(v)) * f * min(zoom, 2f) * px * 0.75f
+                    val c = if ((L * NN + n) in ablated) AColor.rgb(0, 230, 118) else col
                     paints.fill.color = c
-                    paints.fill.alpha = (40 + 120 * wave).toInt().coerceAtMost(255)
-                    nc.drawCircle(sx, sy, r * (3f + 2f * wave), paints.fill)
-                    paints.fill.alpha = 235
-                    nc.drawCircle(sx, sy, r, paints.fill)
+                    paints.fill.alpha = (14 + 90 * wave + 22 * v).toInt().coerceAtMost(255)
+                    nc.drawCircle(sx, sy, r * (2.4f + 2f * wave), paints.fill)
+                    if (v > 0.5f) { paints.ring.color = c; paints.ring.alpha = 170; nc.drawCircle(sx, sy, r * 1.5f, paints.ring) }
                     paints.fill.color = AColor.WHITE
-                    paints.fill.alpha = (90 + 140 * (v / 3f).coerceIn(0f, 1f)).toInt()
-                    nc.drawCircle(sx, sy, r * 0.45f, paints.fill)
-                    if (L * NN + n == selected) nc.drawCircle(sx, sy, r + 9f, paints.ring)
+                    paints.fill.alpha = (110 + 145 * v).toInt()
+                    nc.drawCircle(sx, sy, r * 0.55f, paints.fill)
+                    if (L * NN + n == selected) nc.drawCircle(sx, sy, r * 1.35f + 7f * px, paints.sel)
                 }
             }
+
+            // ---- HUD tags on the most active neurons (and the selected one) ----
+            val tags = tagged + listOfNotNull((0 until NL * K).firstOrNull { q -> (q / K) * NN + g.active[q / K][q % K] == selected })
+            val placed = ArrayList<FloatArray>()
+            for (q in tags.distinct()) {
+                val L = q / K; val n = g.active[L][q % K]
+                val sx = hit[q * 2]; val sy = hit[q * 2 + 1]
+                val label = "L$L·N$n  ${"%.2f".format(g.acts[L][n])}"
+                val w = paints.tagText.measureText(label) + 8f * px
+                val dir = if (sx < cx) -1f else 1f
+                var x0 = if (dir > 0) sx + 30f * px else sx - 30f * px - w
+                x0 = x0.coerceIn(6f * px, size.width - w - 6f * px)
+                val y0 = (sy - 26f * px).coerceIn(72f * px, size.height - 52f * px)
+                val box = floatArrayOf(x0 - 3f * px, y0 - 3f * px, x0 + w + 3f * px, y0 + 17f * px)
+                if (placed.any { it[0] < box[2] && box[0] < it[2] && it[1] < box[3] && box[1] < it[3] }) continue
+                placed += box
+                val ax = if (x0 > sx) x0 else x0 + w
+                nc.drawLine(sx, sy, ax, y0 + 7f * px, paints.leader)
+                nc.drawRect(x0, y0, x0 + w, y0 + 14f * px, paints.tag)
+                nc.drawText(label, x0 + 4f * px, y0 + 10.5f * px, paints.tagText)
+            }
+
+            // ---- corner HUD ----
+            nc.drawText("NEURAL NETWORK", 18f * px, 28f * px, paints.hud)
+            nc.drawText(caption, 18f * px, 46f * px, paints.hudCyan)
+            nc.drawText("${NL * NN} NEURONS · ${NL * K} ACTIVE · $nE LINKS", 18f * px, 61f * px, paints.hudFaint)
+            val strong = g.eW.count { it > 0.35f }
+            nc.drawText("STRONG ${"%.0f".format(100f * strong / max(1, nE))}%", size.width - 104f * px, 28f * px, paints.hudCyan)
+            nc.drawText("CORE = L0 · EDGE = L11", 18f * px, size.height - 30f * px, paints.hudFaint)
+            nc.drawText("DRAG TO SPIN · PINCH TO ZOOM · TAP A NODE", 18f * px, size.height - 15f * px, paints.hudFaint)
         }
-        drawText(tm, caption, topLeft = Offset(20f, 16f),
-            style = TextStyle(color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace))
-        drawText(tm, "centre = layer 0 · outside = layer 11 · drag to spin · pinch to zoom",
-            topLeft = Offset(20f, size.height - 44f), style = TextStyle(color = Color(0x99FFFFFF), fontSize = 11.sp))
     }
 }
 
@@ -287,7 +403,7 @@ fun WebScreen(vm: AppViewModel, r: InternalsResult) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(onClick = { playing = !playing }) { Text(if (playing) "■ Stop" else "▶ Play through prompt") }
     }
-    Text("Every faint dot is one of the 36,864 MLP neurons. Glowing nodes are the 40 strongest in each layer. " +
+    Text("Every faint dot is one of the 36,864 MLP neurons. Glowing nodes are the 48 strongest in each layer. " +
         "Lines are their real wiring (one neuron's output weights × the next layer's input weights), orange = " +
         "excites, blue = inhibits, with light flowing outward. Tap a glowing node.", style = MaterialTheme.typography.bodySmall)
     Spacer(Modifier.height(6.dp))
