@@ -36,6 +36,7 @@ object Native {
     external fun qwenCapture(h: Long, on: Boolean)
     external fun qwenLastMlp(h: Long): FloatArray
     external fun qwenShape(h: Long): IntArray
+    external fun qwenDestroy(h: Long)
 }
 
 /**

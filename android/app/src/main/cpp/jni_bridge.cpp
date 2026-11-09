@@ -169,4 +169,5 @@ JNIEXPORT jintArray JNICALL Java_dev_gpt2interp_Native_qwenShape(JNIEnv* env, jo
     env->SetIntArrayRegion(a, 0, 3, v);
     return a;
 }
+JNIEXPORT void JNICALL Java_dev_gpt2interp_Native_qwenDestroy(JNIEnv*, jobject, jlong h) { delete Q(h); }
 }

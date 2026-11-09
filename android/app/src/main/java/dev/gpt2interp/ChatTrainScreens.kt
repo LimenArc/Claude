@@ -1,5 +1,7 @@
 package dev.gpt2interp
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -48,12 +50,28 @@ import kotlin.math.roundToInt
 @Composable
 fun ChatScreen(vm: AppViewModel) {
     LaunchedEffect(Unit) { vm.checkChat() }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) vm.importChatFiles(uris)
+    }
+    val importButton: @Composable () -> Unit = {
+        OutlinedButton(onClick = { picker.launch(arrayOf("*/*")) }) { Text("Import files I downloaded") }
+        Text("Pick the .safetensors file(s) you downloaded with your browser (you can select several). They are copied " +
+            "into the app and checked; afterwards you can delete them from Downloads to free space.",
+            style = MaterialTheme.typography.bodySmall)
+    }
     val scroll = rememberScrollState()
     LaunchedEffect(vm.chatMessages.size, vm.chatMessages.lastOrNull()) { scroll.animateScrollTo(scroll.maxValue) }
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.weight(1f).verticalScroll(scroll)) {
             Spacer(Modifier.height(8.dp))
             Text("Chat: Qwen3-1.7B", style = MaterialTheme.typography.titleLarge)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Model:")
+                for (v in QwenFiles.VARIANTS) ChoiceButton(v.label, vm.chatVariant == v) { vm.selectVariant(v) }
+            }
+            if (vm.chatVariant == QwenFiles.ABLITERATED) Text("Abliterated: the same model with its \"refusal direction\" " +
+                "removed from the weights. Switch back and forth with the same question to compare their thinking.",
+                style = MaterialTheme.typography.bodySmall)
             Text("A chat model that thinks out loud before answering. It runs fully on this phone: our own C++ " +
                 "forward pass, no internet after the download.", style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(8.dp))
@@ -61,14 +79,17 @@ fun ChatScreen(vm: AppViewModel) {
                 ModelState.Ready -> Unit
                 ModelState.Checking -> Text("Checking…")
                 is ModelState.NeedsDownload -> {
-                    val total = QwenFiles.SHARDS.sumOf { it.size }
-                    Text("The chat model is ${total / 1_000_000} MB, downloaded once from Hugging Face. " +
-                        "Needs about 4 GB of free storage and about 5 GB of free memory when running. Wi-Fi recommended.")
-                    if (s.partialBytes > 0) Text("Downloaded so far: ${s.partialBytes / 1_000_000} MB")
-                    Button(onClick = vm::setUpChat) { Text(if (s.partialBytes > 0) "Resume download" else "Download chat model") }
+                    val v = vm.chatVariant
+                    if (v.gated) GatedSteps(v, importButton) else {
+                        Text("The ${v.label.lowercase()} model is ${v.total / 1_000_000} MB, downloaded once from Hugging Face. " +
+                            "Needs about 4 GB of free storage and about 5 GB of free memory when running. Wi-Fi recommended.")
+                        if (s.partialBytes > 0) Text("Downloaded so far: ${s.partialBytes / 1_000_000} MB")
+                        Button(onClick = vm::setUpChat) { Text(if (s.partialBytes > 0) "Resume download" else "Download chat model") }
+                        importButton()
+                    }
                 }
                 is ModelState.Downloading -> {
-                    val total = QwenFiles.SHARDS.sumOf { it.size }
+                    val total = vm.chatVariant.total
                     val frac = s.bytes.toFloat() / total
                     Text("Downloading… ${s.bytes / 1_000_000} / ${total / 1_000_000} MB (${(frac * 100).roundToInt()}%)")
                     LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth())
@@ -82,7 +103,10 @@ fun ChatScreen(vm: AppViewModel) {
                 }
                 is ModelState.Failed -> {
                     Text(s.message, color = MaterialTheme.colorScheme.error)
-                    Button(onClick = vm::setUpChat) { Text("Retry") }
+                    if (vm.chatVariant.gated) GatedSteps(vm.chatVariant, importButton) else {
+                        Button(onClick = vm::setUpChat) { Text("Retry") }
+                        importButton()
+                    }
                 }
             }
             if (vm.chatState == ModelState.Ready && vm.chatMessages.isEmpty()) {
@@ -129,6 +153,19 @@ fun ChatBubble(m: AppViewModel.ChatMsg) {
             if (!m.user && m.stats.isNotEmpty()) Text(m.stats, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
+}
+
+/** How to get a gated model: accept the terms in the browser, download there, then import. */
+@Composable
+fun GatedSteps(v: QwenFiles.Variant, importButton: @Composable () -> Unit) {
+    val uri = androidx.compose.ui.platform.LocalUriHandler.current
+    Text("This model is gated on Hugging Face, so it is downloaded in your browser:", fontWeight = FontWeight.Medium)
+    Text("1. Open its page, log in to Hugging Face and accept the terms.")
+    OutlinedButton(onClick = { uri.openUri(v.page) }) { Text("Open model page") }
+    Text("2. Download the model file (${v.total / 1_000_000} MB, Wi-Fi recommended). Wait until it has finished.")
+    for (sh in v.shards) OutlinedButton(onClick = { uri.openUri(sh.url) }) { Text("Download ${sh.name}") }
+    Text("3. Come back here and import it:")
+    importButton()
 }
 
 // ---------------------------------------------------------------- Train

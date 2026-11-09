@@ -13,6 +13,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -526,62 +527,100 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var chatState by mutableStateOf<ModelState>(ModelState.Checking); private set
     var chatBusy by mutableStateOf(false); private set
     private var chatEngine: ChatEngine? = null
+    private var chatHandle = 0L
+    var chatVariant by mutableStateOf(QwenFiles.ORIGINAL); private set
     private var qwenTok: Gpt2Tokenizer? = null
     private val convTokens = ArrayList<Int>()
     private var kvLen = 0
     private var chatJob: Job? = null
     private var chatSetupJob: Job? = null
 
-    /** Called when the Chat tab opens: loads the chat model if its files are already downloaded. */
+    /** Called when the Chat tab opens: loads the chat model if its files are already on the phone. */
     fun checkChat() {
         if (chatEngine != null || chatSetupJob?.isActive == true) return
-        if (QwenFiles.allPresent(dir)) chatSetupJob = viewModelScope.launch { loadChat() }
-        else chatState = ModelState.NeedsDownload(QwenFiles.partialBytes(dir))
+        val v = chatVariant
+        if (QwenFiles.allPresent(dir, v)) chatSetupJob = viewModelScope.launch { loadChat() }
+        else chatState = ModelState.NeedsDownload(QwenFiles.partialBytes(dir, v))
+    }
+
+    private suspend fun unloadChat() {
+        chatEngine = null
+        val h = chatHandle
+        chatHandle = 0L
+        if (h != 0L) withContext(Engine.dispatcher) { Native.qwenDestroy(h) }
+    }
+
+    /** Switches between the original and the abliterated model. The chat restarts; your last question goes back in the box. */
+    fun selectVariant(v: QwenFiles.Variant) {
+        if (v == chatVariant || chatBusy || chatSetupJob?.isActive == true) return
+        val lastQ = chatMessages.lastOrNull { it.user }?.text
+        chatSetupJob = viewModelScope.launch {
+            engineLock.withLock { unloadChat() }
+            chatVariant = v
+            newChat()
+            if (lastQ != null && chatInput.isBlank()) chatInput = lastQ
+            if (QwenFiles.allPresent(dir, v)) loadChat() else chatState = ModelState.NeedsDownload(QwenFiles.partialBytes(dir, v))
+        }
     }
 
     private suspend fun loadChat() {
-        chatState = ModelState.Working("Loading Qwen3-1.7B…")
+        val v = chatVariant
+        chatState = ModelState.Working("Loading Qwen3-1.7B (${v.label})…")
         try {
             val app = getApplication<Application>()
-            qwenTok = withContext(Dispatchers.IO) {
+            if (qwenTok == null) qwenTok = withContext(Dispatchers.IO) {
                 val specials = JSONObject(app.assets.open("qwen_special.json").reader().readText())
                 val map = HashMap<String, Int>()
                 for (k in specials.keys()) map[k] = specials.getInt(k)
                 Gpt2Tokenizer(app.assets.open("qwen_vocab.json").reader().readText(),
                     app.assets.open("qwen_merges.txt").reader().readText(), Gpt2Tokenizer.QWEN_PATTERN, map, nfc = true)
             }
-            val paths = QwenFiles.SHARDS.map { QwenFiles.file(dir, it).absolutePath }.toTypedArray()
+            val paths = v.shards.map { QwenFiles.file(dir, v, it).absolutePath }.toTypedArray()
             val h = withContext(Engine.dispatcher) {
                 val h = Native.qwenCreate()
                 var err = Native.qwenLoad(h, paths, 4096)
-                if (err.contains("memory")) err = Native.qwenLoad(h, paths, 2048)
-                if (err.isNotEmpty()) throw IllegalStateException(err)
-                h
+                if (err.contains("memory")) { Native.qwenDestroy(h); return@withContext -1L to err }
+                if (err.isNotEmpty()) { Native.qwenDestroy(h); throw IllegalStateException(err) }
+                h to ""
+            }.let { (h, err) ->
+                if (h != -1L) h else withContext(Engine.dispatcher) {  // retry with a smaller KV cache
+                    val h2 = Native.qwenCreate()
+                    val e2 = Native.qwenLoad(h2, paths, 2048)
+                    if (e2.isNotEmpty()) { Native.qwenDestroy(h2); throw IllegalStateException("$err / $e2") }
+                    h2
+                }
             }
+            chatHandle = h
             chatEngine = ChatEngine(h)
             chatState = ModelState.Ready
         } catch (e: Exception) {
-            chatState = ModelState.Failed("Could not load the chat model: ${e.message}")
+            chatState = ModelState.Failed("Could not load the ${v.label.lowercase()} chat model: ${e.message}")
         }
     }
 
     fun setUpChat() {
         if (chatSetupJob?.isActive == true) return
+        val v = chatVariant
+        if (v.gated) {
+            chatState = ModelState.Failed("This model is gated on Hugging Face: follow the steps below to download it in your browser, then Import it.")
+            return
+        }
         chatSetupJob = viewModelScope.launch {
             try {
-                val need = QwenFiles.SHARDS.sumOf { it.size } - QwenFiles.partialBytes(dir) + 300_000_000L
+                val need = v.total - QwenFiles.partialBytes(dir, v) + 300_000_000L
                 if (dir.usableSpace < need) {
                     chatState = ModelState.Failed("Not enough free storage. About ${need / 1_000_000} MB more is needed.")
                     return@launch
                 }
-                for ((i, s) in QwenFiles.SHARDS.withIndex()) {
-                    val final = QwenFiles.file(dir, s)
-                    if (final.exists()) continue
-                    val part = File(dir, s.name + ".part")
-                    val before = QwenFiles.SHARDS.take(i).sumOf { it.size }
+                for ((i, s) in v.shards.withIndex()) {
+                    val final = QwenFiles.file(dir, v, s)
+                    if (final.length() == s.size) continue
+                    val part = QwenFiles.partFile(dir, v, s)
+                    val before = v.shards.take(i).sumOf { it.size }
                     ModelFiles.download(part, s.url, s.size) { chatState = ModelState.Downloading(before + it) }
-                    chatState = ModelState.Working("Checking file ${i + 1} of ${QwenFiles.SHARDS.size}…", 0f)
-                    val hash = ModelFiles.sha256(part) { chatState = ModelState.Working("Checking file ${i + 1} of ${QwenFiles.SHARDS.size}…", it) }
+                    val label = "Checking file ${i + 1} of ${v.shards.size}…"
+                    chatState = ModelState.Working(label, 0f)
+                    val hash = ModelFiles.sha256(part) { chatState = ModelState.Working(label, it) }
                     if (hash != s.sha256) {
                         part.delete()
                         chatState = ModelState.Failed("A downloaded file was corrupted and has been deleted. Please try again.")
@@ -591,7 +630,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 loadChat()
             } catch (e: CancellationException) {
-                chatState = ModelState.NeedsDownload(QwenFiles.partialBytes(dir))
+                chatState = ModelState.NeedsDownload(QwenFiles.partialBytes(dir, v))
                 throw e
             } catch (e: Exception) {
                 chatState = ModelState.Failed("Download failed: ${e.message ?: e.javaClass.simpleName}. Tap Retry to resume.")
@@ -600,6 +639,83 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun cancelChatSetup() { chatSetupJob?.cancel() }
+
+    /**
+     * Copies model files downloaded with the browser into app storage. Each file is identified by its
+     * SHA-256 (the original's first file and the abliterated file have the same size), so any of the
+     * three files can be picked, in any order.
+     */
+    fun importChatFiles(uris: List<android.net.Uri>) {
+        if (chatSetupJob?.isActive == true || chatBusy) return
+        chatSetupJob = viewModelScope.launch {
+            val cr = getApplication<Application>().contentResolver
+            val tmp = File(dir, "import.part")
+            val touched = LinkedHashSet<QwenFiles.Variant>()
+            try {
+                for ((n, u) in uris.withIndex()) {
+                    val size = withContext(Dispatchers.IO) { cr.openFileDescriptor(u, "r")?.use { it.statSize } ?: -1L }
+                    val candidates = QwenFiles.VARIANTS.flatMap { v -> v.shards.map { v to it } }.filter { it.second.size == size }
+                    if (candidates.isEmpty()) {
+                        chatState = ModelState.Failed("File ${n + 1} is not a Qwen3-1.7B model file (it is ${size / 1_000_000} MB; " +
+                            "the files are 3441 MB and 622 MB). Was the download finished?")
+                        return@launch
+                    }
+                    if (dir.usableSpace < size + 100_000_000L) {
+                        chatState = ModelState.Failed("Not enough free storage to copy a ${size / 1_000_000} MB file.")
+                        return@launch
+                    }
+                    val label = "Copying file ${n + 1} of ${uris.size}…"
+                    chatState = ModelState.Working(label, 0f)
+                    withContext(Dispatchers.IO) {
+                        (cr.openInputStream(u) ?: error("cannot open the file")).use { inp ->
+                            java.io.FileOutputStream(tmp).use { out ->
+                                val buf = ByteArray(1 shl 20)
+                                var done = 0L
+                                while (true) {
+                                    coroutineContext.ensureActive()
+                                    val r = inp.read(buf)
+                                    if (r < 0) break
+                                    out.write(buf, 0, r)
+                                    done += r
+                                    chatState = ModelState.Working(label, done.toFloat() / size)
+                                }
+                            }
+                        }
+                    }
+                    val hash = ModelFiles.sha256(tmp) { chatState = ModelState.Working("Checking file ${n + 1}…", it) }
+                    val match = candidates.firstOrNull { it.second.sha256 == hash }
+                    if (match == null) {
+                        tmp.delete()
+                        chatState = ModelState.Failed("File ${n + 1} is damaged or a different version (checksum mismatch). Please download it again.")
+                        return@launch
+                    }
+                    val (v, s) = match
+                    val final = QwenFiles.file(dir, v, s)
+                    final.delete()
+                    if (!tmp.renameTo(final)) error("could not store the file")
+                    touched += v
+                }
+                val ready = touched.firstOrNull { QwenFiles.allPresent(dir, it) }
+                when {
+                    ready == null -> chatState = ModelState.Failed("Imported. Still missing: " + touched.joinToString { v ->
+                        v.label + " " + v.shards.filter { QwenFiles.file(dir, v, it).length() != it.size }.joinToString { it.name } })
+                    ready != chatVariant || chatEngine == null -> {
+                        engineLock.withLock { unloadChat() }
+                        chatVariant = ready
+                        newChat()
+                        loadChat()
+                    }
+                }
+            } catch (e: CancellationException) {
+                tmp.delete()
+                chatState = ModelState.NeedsDownload(QwenFiles.partialBytes(dir, chatVariant))
+                throw e
+            } catch (e: Exception) {
+                tmp.delete()
+                chatState = ModelState.Failed("Import failed: ${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+    }
 
     fun newChat() {
         if (chatBusy) return
@@ -810,6 +926,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // 7. Chat model (only if it has been downloaded and opened)
         val ce = chatEngine
         if (ce == null) testLines += TestLine("Chat model (Qwen3)", null, "Skipped: open the Chat tab first to load it")
+        else if (chatVariant != QwenFiles.ORIGINAL) testLines += TestLine("Chat model (Qwen3)", null,
+            "Skipped: the reference numbers are for the original model; switch Chat to Original to check it")
         else if (!chatBusy) {
             val q = withContext(Dispatchers.IO) { SafetensorsBytes(assets.open("qwen_selftest.safetensors").readBytes()) }
             for (i in 0 until 2) {
