@@ -44,6 +44,9 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -78,7 +81,7 @@ object CrashLog {
     fun clear(ctx: Context) { file(ctx).delete() }
 }
 
-object BuildConfigInfo { const val version = "v2.0" }
+object BuildConfigInfo { const val version = "v3.1" }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -276,6 +279,14 @@ fun ColumnScope.PromptPanel(vm: AppViewModel, goToModel: () -> Unit) {
 @Composable
 fun ColumnScope.InsightPanel(vm: AppViewModel) {
     Spacer(Modifier.height(8.dp))
+    vm.liveBrain?.let { brain ->
+        var web by remember { mutableStateOf<WebGraph?>(null) }
+        LaunchedEffect(brain) { web = vm.buildWeb(brain) }
+        NeuralWeb(web, vm.interventions.filterIsInstance<Iv.Neuron>().map { it.layer * 3072 + it.neuron }.toSet(), -1,
+            "\"${visible(vm.liveToken)}\"")
+        Text("The whole network on the newest token. It re-lights with every word the model writes.", style = MaterialTheme.typography.bodySmall)
+        Spacer(Modifier.height(12.dp))
+    }
     Text("Next-token predictions", style = MaterialTheme.typography.titleMedium)
     if (vm.predictions.isEmpty()) Text("Tap Predict next or Generate.", style = MaterialTheme.typography.bodySmall)
     for (p in vm.predictions) {

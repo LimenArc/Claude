@@ -12,6 +12,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -55,6 +56,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var predictions by mutableStateOf<List<Prediction>>(emptyList()); private set
     var stats by mutableStateOf(""); private set
     var genError by mutableStateOf<String?>(null); private set
+    var liveBrain by mutableStateOf<List<FloatArray>?>(null); private set  // 12 x 3072, newest token
+    var liveToken by mutableStateOf(""); private set
     private var genJob: Job? = null
 
     // ---- Self-test state ----
@@ -170,8 +173,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val all = ids.toMutableList()
                     val generated = ArrayList<Int>()
 
+                    val brainNames = (0 until 12).map { "blocks.$it.mlp.hook_post" }
+                    eng.setCache(brainNames)
+                    suspend fun grabBrain(tokenId: Int) {
+                        liveBrain = brainNames.map { nm -> eng.getCache(nm)?.let { a -> a.copyOfRange(a.size - 3072, a.size) } ?: FloatArray(3072) }
+                        liveToken = tok.tokenText(tokenId)
+                    }
                     val t0 = System.nanoTime()
                     var logits = eng.forward(all.toIntArray(), 0)
+                    grabBrain(all.last())
                     val promptMs = (System.nanoTime() - t0) / 1e6
                     predictions = topPredictions(logits, tok)
                     stats = "Prompt: ${all.size} tokens in ${"%.0f".format(promptMs)} ms"
@@ -184,6 +194,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         generated += next
                         outputGenerated = tok.decode(generated.toIntArray())
                         logits = eng.forward(intArrayOf(next), all.size - 1)
+                        grabBrain(next)
                         val secs = (System.nanoTime() - tGen) / 1e9
                         stats = "Prompt: ${ids.size} tokens in ${"%.0f".format(promptMs)} ms · " +
                             "Generated ${generated.size} tokens · ${"%.1f".format(generated.size / secs)} tokens/s"
@@ -194,6 +205,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 } catch (e: Exception) {
                     genError = e.message ?: e.javaClass.simpleName
                 } finally {
+                    withContext(NonCancellable) { eng.setCache(emptyList()) }
                     generating = false
                 }
             }
@@ -273,6 +285,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (rerunPending) { rerunPending = false; runInternals() }
         }
     }
+
+    /** Builds the neuron web (strongest neurons + their wiring) for one token's activations. */
+    suspend fun buildWeb(acts: List<FloatArray>): WebGraph? =
+        engine?.let { e -> try { buildWebGraph(e, acts) } catch (_: Exception) { null } }
 
     fun isHeadAblated(L: Int, h: Int) = interventions.any { it is Iv.Head && it.layer == L && it.head == h }
     fun isNeuronAblated(L: Int, n: Int) = interventions.any { it is Iv.Neuron && it.layer == L && it.neuron == n }

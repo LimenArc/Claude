@@ -70,6 +70,9 @@ public:
     void topTokens(const float* rows, int n, bool lnf, int k, std::vector<int>& ids, std::vector<float>& vals);
     // The 768-number direction that MLP neuron `neuron` in `layer` writes into the residual stream.
     std::vector<float> neuronOut(int layer, int neuron);
+    // Real wiring between MLP neurons: how strongly neuron a[i] of layer la (its output direction)
+    // drives neuron b[j] of layer lb (its input weights, scaled by lb's LayerNorm gain). Returns [a.size x b.size].
+    std::vector<float> connect(int la, const std::vector<int>& a, int lb, const std::vector<int>& b);
 
 private:
     void hook(const std::string& name, float* data, std::vector<int> shape, bool rowIsPosition);

@@ -99,4 +99,14 @@ JNIEXPORT jfloatArray JNICALL Java_dev_gpt2interp_Native_topTokens(JNIEnv* env, 
 JNIEXPORT jfloatArray JNICALL Java_dev_gpt2interp_Native_neuronOut(JNIEnv* env, jobject, jlong h, jint layer, jint neuron) {
     return toJava(env, H(h)->model.neuronOut(layer, neuron));
 }
+JNIEXPORT jfloatArray JNICALL Java_dev_gpt2interp_Native_connect(JNIEnv* env, jobject, jlong h, jint la, jintArray a,
+                                                                 jint lb, jintArray b) {
+    auto get = [&](jintArray arr) {
+        jsize n = env->GetArrayLength(arr);
+        std::vector<int> v((size_t)n);
+        if (n > 0) env->GetIntArrayRegion(arr, 0, n, v.data());
+        return v;
+    };
+    return toJava(env, H(h)->model.connect(la, get(a), lb, get(b)));
+}
 }

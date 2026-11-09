@@ -494,4 +494,23 @@ std::vector<float> Model::neuronOut(int layer, int neuron) {
     return std::vector<float>(W + (size_t)neuron * D_MODEL, W + (size_t)(neuron + 1) * D_MODEL);
 }
 
+std::vector<float> Model::connect(int la, const std::vector<int>& a, int lb, const std::vector<int>& b) {
+    std::vector<float> out(a.size() * b.size(), 0.f);
+    if (!base_ || la < 0 || la >= N_LAYERS || lb < 0 || lb >= N_LAYERS) return out;
+    const float* Wo = t(W_LAYER0 + la * W_PER_LAYER + MPROJW);  // [3072, 768]
+    const float* Wi = t(W_LAYER0 + lb * W_PER_LAYER + FCW);     // [768, 3072]
+    const float* g = t(W_LAYER0 + lb * W_PER_LAYER + LN2W);     // [768]
+    for (size_t i = 0; i < a.size(); i++) {
+        if (a[i] < 0 || a[i] >= D_MLP) continue;
+        const float* o = Wo + (size_t)a[i] * D_MODEL;
+        for (size_t j = 0; j < b.size(); j++) {
+            if (b[j] < 0 || b[j] >= D_MLP) continue;
+            float s = 0.f;
+            for (int d = 0; d < D_MODEL; d++) s += o[d] * g[d] * Wi[(size_t)d * D_MLP + b[j]];
+            out[i * b.size() + j] = s;
+        }
+    }
+    return out;
+}
+
 }  // namespace gpt2

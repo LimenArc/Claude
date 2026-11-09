@@ -24,6 +24,7 @@ object Native {
     external fun setThreads(h: Long, n: Int)
     external fun topTokens(h: Long, rows: FloatArray, n: Int, lnf: Boolean, k: Int): FloatArray?
     external fun neuronOut(h: Long, layer: Int, neuron: Int): FloatArray
+    external fun connect(h: Long, la: Int, a: IntArray, lb: Int, b: IntArray): FloatArray
 }
 
 /**
@@ -56,6 +57,9 @@ class Engine(private val handle: Long) {
         }
 
     suspend fun neuronOut(layer: Int, neuron: Int): FloatArray = withContext(dispatcher) { Native.neuronOut(handle, layer, neuron) }
+
+    suspend fun connect(la: Int, a: IntArray, lb: Int, b: IntArray): FloatArray =
+        withContext(dispatcher) { Native.connect(handle, la, a, lb, b) }
 
     suspend fun addIntervention(hook: String, op: Int, row: Int, start: Int, len: Int, values: FloatArray, scale: Float) =
         withContext(dispatcher) { Native.addIntervention(handle, hook, op, row, start, len, values, scale) }

@@ -54,7 +54,7 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-private val VIEWS = listOf("Neurons", "Attention", "Logit lens", "Steering", "Patching", "Induction")
+private val VIEWS = listOf("Web", "Brain", "Neurons", "Attention", "Logit lens", "Steering", "Patching", "Induction")
 
 @Composable
 fun InternalsScreen(vm: AppViewModel, goToModel: () -> Unit) {
@@ -156,11 +156,13 @@ fun InternalsViews(vm: AppViewModel, view: Int, setView: (Int) -> Unit) {
     Spacer(Modifier.height(8.dp))
     val r = vm.internals
     when (view) {
-        0 -> if (r == null) RunFirst() else NeuronsView(vm, r)
-        1 -> if (r == null) RunFirst() else AttentionView(vm, r)
-        2 -> if (r == null) RunFirst() else LogitLensView(r)
-        3 -> SteeringView(vm)
-        4 -> PatchingView(vm)
+        0 -> if (r == null) RunFirst() else WebScreen(vm, r)
+        1 -> if (r == null) RunFirst() else BrainView(vm, r)
+        2 -> if (r == null) RunFirst() else NeuronsView(vm, r)
+        3 -> if (r == null) RunFirst() else AttentionView(vm, r)
+        4 -> if (r == null) RunFirst() else LogitLensView(r)
+        5 -> SteeringView(vm)
+        6 -> PatchingView(vm)
         else -> InductionView(vm)
     }
     Spacer(Modifier.height(24.dp))
@@ -263,6 +265,11 @@ fun AttentionView(vm: AppViewModel, r: InternalsResult) {
         for (i in 0 until 12) ChoiceButton(if (vm.isHeadAblated(L, i)) "$i✕" else "$i", i == h) { vm.selHead = i }
     }
     Spacer(Modifier.height(8.dp))
+    Text("Left: each token looking back. Right: the tokens it looks at. Thicker line = more attention. Tap a token.",
+        style = MaterialTheme.typography.bodySmall)
+    AttentionArcs(r.tokens, pat, h, q) { vm.selPos = it }
+    Spacer(Modifier.height(12.dp))
+    Text("Same head as a grid (rows look at columns):", style = MaterialTheme.typography.bodySmall)
     val color = MaterialTheme.colorScheme.primary
     val outline = MaterialTheme.colorScheme.error
     val grid = MaterialTheme.colorScheme.outlineVariant
