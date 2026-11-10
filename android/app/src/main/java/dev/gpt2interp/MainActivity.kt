@@ -81,7 +81,7 @@ object CrashLog {
     fun clear(ctx: Context) { file(ctx).delete() }
 }
 
-object BuildConfigInfo { const val version = "v6.0" }
+object BuildConfigInfo { const val version = "v7.0" }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {

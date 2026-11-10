@@ -201,5 +201,17 @@ JNIEXPORT jstring JNICALL Java_dev_gpt2interp_Native_lmQuantize(JNIEnv* env, job
     for (jsize i = 0; i < n; i++) { auto s = (jstring)env->GetObjectArrayElement(paths, i); p.push_back(S(env, s)); env->DeleteLocalRef(s); }
     return env->NewStringUTF(lm::quantizeToInt8(p, S(env, dst)).c_str());
 }
+JNIEXPORT void JNICALL Java_dev_gpt2interp_Native_lmSetSteers(JNIEnv* env, jobject, jlong h, jintArray layers, jfloatArray vecs, jfloatArray scales) {
+    auto& m = LH(h)->model;
+    m.steers.clear();
+    jsize n = env->GetArrayLength(layers);
+    const int C = m.config().hidden;
+    if (n == 0 || env->GetArrayLength(vecs) != n * C || env->GetArrayLength(scales) != n) return;
+    std::vector<int> L((size_t)n); std::vector<float> V((size_t)n * C), Sc((size_t)n);
+    env->GetIntArrayRegion(layers, 0, n, L.data()); env->GetFloatArrayRegion(vecs, 0, n * C, V.data()); env->GetFloatArrayRegion(scales, 0, n, Sc.data());
+    for (jsize i = 0; i < n; i++) m.steers.push_back({L[i], std::vector<float>(V.begin() + (size_t)i * C, V.begin() + (size_t)(i + 1) * C), Sc[i]});
+}
+JNIEXPORT void JNICALL Java_dev_gpt2interp_Native_lmCaptureLayer(JNIEnv*, jobject, jlong h, jint layer) { LH(h)->model.captureLayer = layer; }
+JNIEXPORT jfloatArray JNICALL Java_dev_gpt2interp_Native_lmLastResid(JNIEnv* env, jobject, jlong h) { return toJava(env, LH(h)->model.lastResid); }
 JNIEXPORT jfloatArray JNICALL Java_dev_gpt2interp_Native_lmBenchmark(JNIEnv* env, jobject) { return toJava(env, lm::benchmark()); }
 }

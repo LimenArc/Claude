@@ -68,7 +68,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 
-private val SUGGESTIONS = listOf("Explain how a rainbow forms", "Write a short poem about the sea", "Give me three quick dinner ideas", "What is 17 × 23?")
+private val SUGGESTIONS = listOf(
+    "😂 Tell me a joke" to "Tell me a joke.",
+    "✍️ Help me write a text" to "Help me write a short, friendly text to a friend asking if they want to get coffee this weekend.",
+    "💡 Explain something simple" to "Explain in simple words why the sky is blue.",
+    "🍝 Dinner ideas" to "Give me three quick dinner ideas.",
+)
+private val CONCEPT_COLORS = listOf(0xFFFF9150, 0xFF7BD88F, 0xFF46CDDC, 0xFFFFD166, 0xFFA78BFA, 0xFF64B5F6, 0xFFFF6B9D, 0xFF8899AA,
+    0xFF4DD0E1, 0xFF81C784, 0xFFFFB74D, 0xFFBA68C8, 0xFF4FC3F7, 0xFFF06292, 0xFFE57373).map { Color(it) }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -126,6 +133,12 @@ fun ChatScreen(vm: AppViewModel, goModels: () -> Unit) {
                 }
             }
         }
+        var dialsOpen by remember { mutableStateOf(false) }
+        if (e != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(start = 8.dp, bottom = 4.dp)) {
+            Pill(if (hub.peekOn) "🧠 Peek: on" else "🧠 Peek", hub.peekOn) { hub.togglePeek() }
+            Pill(if (hub.anyDial) "🎛️ Dials: on" else "🎛️ Dials", hub.anyDial || dialsOpen) { dialsOpen = !dialsOpen }
+        }
+        if (dialsOpen) DialsPanel(hub) { dialsOpen = false }
         if (hub.devMode && hub.contextSize > 0) Text("context ${hub.contextUsed} / ${hub.contextSize} tokens · ${e?.dtype ?: ""}",
             fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 12.dp))
         hub.chatStatus?.let { Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 12.dp)) {
@@ -146,8 +159,8 @@ fun ChatScreen(vm: AppViewModel, goModels: () -> Unit) {
                 Text("${e.label} · runs on this phone, offline", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                 Spacer(Modifier.height(16.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for (s in SUGGESTIONS) Text(s, modifier = Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(16.dp))
-                        .clickable(enabled = !hub.chatBusy) { hub.sendChat(s) }.padding(horizontal = 14.dp, vertical = 10.dp), fontSize = 14.sp)
+                    for ((label, prompt) in SUGGESTIONS) Text(label, modifier = Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(16.dp))
+                        .clickable(enabled = !hub.chatBusy) { hub.sendChat(prompt) }.padding(horizontal = 16.dp, vertical = 12.dp), fontSize = 15.sp)
                 }
             }
         }
@@ -157,7 +170,7 @@ fun ChatScreen(vm: AppViewModel, goModels: () -> Unit) {
         if (hub.chatMessages.isEmpty()) empty()
         val lastAnswer = hub.chatMessages.indexOfLast { !it.user }
         hub.chatMessages.forEachIndexed { i, m ->
-            MessageView(m, hub.showConfidence, isLast = i == lastAnswer && !hub.chatBusy,
+            MessageView(m, hub.showConfidence, hub.peekOn, hub.brainKit, isLast = i == lastAnswer && !hub.chatBusy,
                 onCopy = { share(m.text) }, onRegenerate = hub::regenerate, onShare = { share(m.text) })
         }
         Spacer(Modifier.height(8.dp))
@@ -204,7 +217,7 @@ fun ChatScreen(vm: AppViewModel, goModels: () -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MessageView(m: ChatMsg, confidence: Boolean, isLast: Boolean, onCopy: () -> Unit, onRegenerate: () -> Unit, onShare: () -> Unit) {
+private fun MessageView(m: ChatMsg, confidence: Boolean, peek: Boolean, kit: LmHub.BrainKit?, isLast: Boolean, onCopy: () -> Unit, onRegenerate: () -> Unit, onShare: () -> Unit) {
     val clip = LocalClipboardManager.current
     if (m.user) {
         Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.CenterEnd) {
@@ -230,7 +243,26 @@ private fun MessageView(m: ChatMsg, confidence: Boolean, isLast: Boolean, onCopy
             CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp); Spacer(Modifier.size(8.dp))
             Text("Reading…", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (confidence && m.tokens.isNotEmpty()) {
+        if (peek && kit != null && m.peek.isNotEmpty() && m.text.isNotEmpty()) {
+            val counts = m.peek.filter { it.concept >= 0 }.groupingBy { it.concept }.eachCount().entries.sortedByDescending { it.value }.take(3)
+            if (counts.isNotEmpty()) Text("Thinking about: " + counts.joinToString("  ·  ") { "${kit.emojis[it.key]} ${kit.labels[it.key]}" },
+                fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(bottom = 4.dp))
+            var sel by remember { mutableIntStateOf(-1) }
+            FlowRow {
+                m.peek.forEachIndexed { i, t ->
+                    val c = t.concept
+                    val col = if (c >= 0) CONCEPT_COLORS[c % CONCEPT_COLORS.size] else Color.Transparent
+                    Text(t.text.replace("\n", "↵ "), fontSize = 15.sp, modifier = Modifier.background(col.copy(alpha = if (c >= 0) 0.28f else 0f), RoundedCornerShape(3.dp))
+                        .clickable { sel = if (sel == i) -1 else i })
+                }
+            }
+            if (sel in m.peek.indices) {
+                val c = m.peek[sel].concept
+                Text(if (c >= 0) "\"${m.peek[sel].text.trim()}\": the model was thinking about ${kit.emojis[c]} ${kit.labels[c]}" else "\"${m.peek[sel].text.trim()}\": no strong concept here",
+                    fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 4.dp))
+            }
+            Text("Coloured words show the idea the AI was most focused on as it wrote them. Tap a word.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else if (confidence && m.tokens.isNotEmpty()) {
             var sel by remember { mutableIntStateOf(-1) }
             FlowRow {
                 m.tokens.forEachIndexed { i, t ->
@@ -296,5 +328,44 @@ private fun GenSettings(hub: LmHub, close: () -> Unit) {
         Slider(hub.maxTokens.toFloat(), { hub.maxTokens = (it / 32).roundToInt() * 32 }, valueRange = 0f..4096f)
         OutlinedTextField(hub.systemPrompt, { hub.systemPrompt = it }, Modifier.fillMaxWidth(), label = { Text("System prompt (overrides agent persona)") }, maxLines = 4)
         Text("Takes effect from the next message; changing the system prompt starts a fresh context.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+
+@Composable
+private fun Pill(text: String, on: Boolean, onClick: () -> Unit) {
+    Text(text, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+        color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.background(if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(50))
+            .clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 7.dp))
+}
+
+/** Sliders that push one idea up or down inside the model's brain (steering vectors). */
+@Composable
+private fun DialsPanel(hub: LmHub, close: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp).background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(18.dp)).padding(14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Turn the dials", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            TextButton(onClick = hub::resetDials) { Text("Reset") }
+            IconButton(onClick = close) { Icon(Icons.Filled.Close, "Close") }
+        }
+        Text("Each slider pushes one idea inside the AI's brain. Changes apply to the next reply.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        for (d in hub.dialDefs) {
+            val id = d.getString("id")
+            val v = hub.dialValues[id] ?: 0f
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
+                Text(d.getString("low"), fontSize = 12.sp, modifier = Modifier.widthIn(min = 72.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Slider(v, { hub.setDial(id, (it * 20).roundToInt() / 20f) }, valueRange = -1f..1f, modifier = Modifier.weight(1f))
+                Text(d.getString("high"), fontSize = 12.sp, fontWeight = if (v > 0.02f) FontWeight.Bold else FontWeight.Normal, modifier = Modifier.widthIn(min = 72.dp))
+            }
+        }
+        OutlinedTextField(hub.obsession, { hub.obsession = it }, Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true,
+            label = { Text("Obsessed with… (any word)") }, placeholder = { Text("bridges, cats, pizza…") })
+        if (hub.obsession.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("a little", fontSize = 12.sp, modifier = Modifier.widthIn(min = 72.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Slider(hub.obsessionLevel, { hub.obsessionLevel = (it * 20).roundToInt() / 20f }, valueRange = 0f..1f, modifier = Modifier.weight(1f))
+            Text("totally", fontSize = 12.sp, modifier = Modifier.widthIn(min = 72.dp))
+        }
+        Text("Very high settings can make it babble — that's the brain being pushed too far.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

@@ -46,6 +46,9 @@ object Native {
     external fun lmConnect(h: Long, la: Int, a: IntArray, lb: Int, b: IntArray): FloatArray
     external fun lmQuantize(paths: Array<String>, dst: String): String
     external fun lmBenchmark(): FloatArray
+    external fun lmSetSteers(h: Long, layers: IntArray, vecs: FloatArray, scales: FloatArray)
+    external fun lmCaptureLayer(h: Long, layer: Int)
+    external fun lmLastResid(h: Long): FloatArray
 }
 
 /**
@@ -117,6 +120,9 @@ class LmEngine(private val handle: Long) {
     suspend fun trainStep(tokens: IntArray, targets: IntArray, lr: Float, clip: Float): Float =
         withContext(Engine.dispatcher) { Native.lmTrainStep(handle, tokens, targets, lr, clip) }
     suspend fun destroy() = withContext(Engine.dispatcher) { Native.lmDestroy(handle) }
+    suspend fun setSteers(layers: IntArray, vecs: FloatArray, scales: FloatArray) = withContext(Engine.dispatcher) { Native.lmSetSteers(handle, layers, vecs, scales) }
+    suspend fun captureLayer(layer: Int) = withContext(Engine.dispatcher) { Native.lmCaptureLayer(handle, layer) }
+    suspend fun lastResid(): FloatArray = withContext(Engine.dispatcher) { Native.lmLastResid(handle) }
 }
 
 object Sampling {

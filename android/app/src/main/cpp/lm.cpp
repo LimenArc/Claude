@@ -317,6 +317,10 @@ std::string Model::forward(const int* tokens, int n, int start, std::vector<floa
         if (captureMlp) memcpy(&lastMlp[(size_t)l * F], &g[(size_t)(n - 1) * F], F * 4);
         linear(g.data(), n, Y.down, nullptr, o.data(), l, TD);
         for (size_t i = 0; i < x.size(); i++) x[i] += o[i];
+        for (const auto& st : steers)
+            if (st.layer == l && (int)st.v.size() == C)
+                for (int i = 0; i < n; i++) for (int c = 0; c < C; c++) x[(size_t)i * C + c] += st.scale * st.v[c];
+        if (l == captureLayer) lastResid.assign(x.begin(), x.end());
     }
     len_ = start + n;
     std::vector<float> last(C);

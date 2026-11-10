@@ -52,6 +52,12 @@ public:
     int ctx() const { return ctx_; }
     bool captureMlp = false;
     std::vector<float> lastMlp;  // [layers][inter], newest token
+    // Steering: after decoder layer `layer`, add scale * v to the residual stream at every position.
+    struct Steer { int layer; std::vector<float> v; float scale; };
+    std::vector<Steer> steers;
+    // Residual stream after layer captureLayer (incl. steering) for every position of the last forward() call.
+    int captureLayer = -1;
+    std::vector<float> lastResid;  // [n][hidden]
 
     // LoRA
     void loraInit(int r, float alpha, uint32_t seed);  // A ~ U(+-1/sqrt(in)), B = 0 (PEFT default)

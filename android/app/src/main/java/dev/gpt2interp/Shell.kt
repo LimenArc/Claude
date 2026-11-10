@@ -107,11 +107,7 @@ private data class Dest(val label: String, val icon: ImageVector)
 fun App(vm: AppViewModel) {
     val hub = vm.hub
     LaunchedEffect(Unit) { hub.refreshDevice(); hub.refreshInstalled(); hub.refreshHistory() }
-    val dests = buildList {
-        add(Dest("Chat", Icons.Filled.Home)); add(Dest("Agents", Icons.Filled.Face)); add(Dest("Models", Icons.Filled.Star))
-        if (hub.devMode) add(Dest("Lab", Icons.Filled.Build))
-        add(Dest("Settings", Icons.Filled.Settings))
-    }
+    val dests = listOf(Dest("Chat", Icons.Filled.Home), Dest("Play", Icons.Filled.Face), Dest("Advanced", Icons.Filled.Settings))
     var current by rememberSaveable { mutableStateOf("Chat") }
     if (dests.none { it.label == current }) current = "Chat"
     val go: (String) -> Unit = { current = it }
@@ -123,17 +119,15 @@ fun App(vm: AppViewModel) {
     DisposableEffect(busy) { view.keepScreenOn = busy; onDispose { view.keepScreenOn = false } }
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        if (!hub.onboarded && hub.installed.isEmpty()) { WelcomeScreen(vm) { hub.finishOnboarding(); current = "Models" }; return@Surface }
+        if (!hub.onboarded && hub.installed.isEmpty()) { WelcomeScreen(vm) { current = it }; return@Surface }
         BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
             val wide = maxWidth >= 600.dp
             val content: @Composable () -> Unit = {
                 Box(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
                     when (current) {
-                        "Chat" -> ChatScreen(vm) { go("Models") }
-                        "Agents" -> AgentsScreen(vm, { go("Chat") }, { go("Models") })
-                        "Models" -> ModelsScreen(vm) { go("Chat") }
-                        "Lab" -> LabScreen(vm)
-                        else -> SettingsScreen(vm)
+                        "Chat" -> ChatScreen(vm) { go("Advanced") }
+                        "Play" -> PlayScreen(vm) { go("Chat") }
+                        else -> AdvancedScreen(vm) { go("Chat") }
                     }
                 }
             }
@@ -176,51 +170,11 @@ fun SoftCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     }
 }
 
-// ---------------------------------------------------------------- welcome
-@Composable
-fun WelcomeScreen(vm: AppViewModel, onDone: () -> Unit) {
-    val hub = vm.hub
-    LaunchedEffect(Unit) { hub.refreshDevice() }
-    val rec = hub.recommendedStarter()
-    Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally) {
-        Spacer(Modifier.height(32.dp))
-        Box(Modifier.size(72.dp).background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(24.dp)), contentAlignment = Alignment.Center) {
-            Icon(Icons.Filled.Star, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(36.dp))
-        }
-        Spacer(Modifier.height(20.dp))
-        Text("Your AI, on your phone", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
-        Spacer(Modifier.height(8.dp))
-        Text("Chat with open AI models that run entirely on this device — private and offline. Create your own agents, " +
-            "and look inside the model's neurons as it thinks.", textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(24.dp))
-        hub.device?.let { d ->
-            SoftCard {
-                Text("Your phone", fontWeight = FontWeight.SemiBold)
-                Text("${d.model} · ${Estimator.gb(d.totalRam)} RAM · ${Estimator.gb(d.budget)} available for AI · ${Estimator.gb(d.storageFree)} free storage",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
-            }
-        }
-        if (rec != null) SoftCard {
-            val (m, q8) = rec
-            val need = Estimator.roughNeed(m.params, if (q8) "I8" else m.dtype)
-            Text("Recommended for your phone", fontWeight = FontWeight.SemiBold)
-            Text("${m.repo.substringAfter('/')} · ${m.sizeLabel} parameters${if (q8) " · compressed to 8-bit" else ""} · ${Estimator.gb(need.weights)} download",
-                color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
-            Spacer(Modifier.height(8.dp))
-            Button(onClick = { hub.install(m, q8); onDone() }, modifier = Modifier.fillMaxWidth()) { Text("Download and start") }
-        }
-        TextButton(onClick = onDone) { Text("Choose a model myself") }
-        Text("Wi-Fi recommended. Models are downloaded once from Hugging Face.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-    }
-}
-
 // ---------------------------------------------------------------- models
 @Composable
 fun ModelsScreen(vm: AppViewModel, goChat: () -> Unit) {
     var seg by rememberSaveable { mutableIntStateOf(0) }
     Column(Modifier.fillMaxSize()) {
-        Text("Models", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
         Segments(listOf("On this phone", "Get more"), seg) { seg = it }
         Box(Modifier.weight(1f)) { if (seg == 0) DeviceScreen(vm, goChat) else LibraryScreen(vm) }
     }
@@ -235,7 +189,6 @@ fun SettingsScreen(vm: AppViewModel) {
     var taps by remember { mutableIntStateOf(0) }
     val ctx = LocalContext.current
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Text("Settings", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(vertical = 12.dp))
         SoftCard {
             Text("Appearance", fontWeight = FontWeight.SemiBold)
             Segments(listOf("System", "Dark", "Light"), hub.themeMode) { hub.setTheme(it) }
@@ -243,9 +196,8 @@ fun SettingsScreen(vm: AppViewModel) {
         SoftCard {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("Developer mode", fontWeight = FontWeight.SemiBold)
-                    Text("Adds the Lab (GPT-2 interpretability tools, self-test, device details), generation settings, " +
-                        "token confidence and the raw prompt in Chat.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Research tools in chat", fontWeight = FontWeight.SemiBold)
+                    Text("Adds generation settings, token confidence, the raw prompt and context usage to the Chat menu.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Switch(hub.devMode, { hub.setDev(it) })
             }
@@ -270,7 +222,7 @@ fun SettingsScreen(vm: AppViewModel) {
             Text("GPT-2 Interp ${BuildConfigInfo.version} · everything runs on this phone with our own engine; nothing you type leaves the device.",
                 fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp))
-            TextButton(onClick = { if (++taps >= 7) { hub.setDev(true); taps = 0; Toast.makeText(ctx, "Developer mode on", Toast.LENGTH_SHORT).show() } }) {
+            TextButton(onClick = { if (++taps >= 7) { hub.setDev(true); taps = 0; Toast.makeText(ctx, "Research tools on", Toast.LENGTH_SHORT).show() } }) {
                 Text("Version ${BuildConfigInfo.version}", fontSize = 12.sp)
             }
         }
@@ -301,8 +253,8 @@ fun LabScreen(vm: AppViewModel) {
         }
     }
     Column(Modifier.fillMaxSize()) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
-            Text("Lab", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 0.dp)) {
+            Spacer(Modifier.weight(1f))
             TextButton(onClick = { save.launch("experiment.json") }) { Text("Save experiment") }
             TextButton(onClick = { load.launch(arrayOf("application/json", "*/*")) }) { Text("Load") }
         }

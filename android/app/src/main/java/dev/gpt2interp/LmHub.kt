@@ -32,8 +32,9 @@ import kotlin.math.roundToInt
 val SUPPORTED_ARCHS = setOf("LlamaForCausalLM", "Qwen2ForCausalLM", "Qwen3ForCausalLM", "MistralForCausalLM")
 
 data class TokInfo(val text: String, val p: Float, val alts: List<Pair<String, Float>>)
+data class PeekTok(val text: String, val concept: Int)
 data class ChatMsg(val user: Boolean, val thinking: String, val text: String, val stats: String = "", val done: Boolean = true,
-                   val label: String = "", val tokens: List<TokInfo> = emptyList())
+                   val label: String = "", val tokens: List<TokInfo> = emptyList(), val peek: List<PeekTok> = emptyList())
 data class TaskState(val label: String, val progress: Float? = null)
 
 /** A model installed on the phone (filesDir/models/<id>/meta.json). */
@@ -428,7 +429,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
     // ================================================================ chat
     val chatMessages = mutableStateListOf<ChatMsg>()
     var chatInput by mutableStateOf("")
-    var chatThink by mutableStateOf(true)
+    var chatThink by mutableStateOf(false)
     var chatBusy by mutableStateOf(false); private set
     var chatStatus by mutableStateOf<String?>(null); private set
     var chatModelId by mutableStateOf(prefs.getString("chat_model", null)); private set
@@ -546,6 +547,9 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         val gen = ArrayList<Int>()
         val conf = ArrayList<TokInfo>()
         val wantConf = showConfidence
+        val peekToks = ArrayList<PeekTok>()
+        val kitNow = if (peekOn) brainKit?.takeIf { it.modelId == e.id } else null
+        eng.captureLayer(kitNow?.peekLayer ?: -1)
         val temp = if (temperature >= 0f) temperature else if (think) 0.6f else 0.7f
         val tp = if (topP > 0f) topP else if (think) 0.95f else 0.8f
         val t0 = System.nanoTime()
@@ -554,7 +558,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
             val (th, ans) = splitThinking(t.decode(gen.toIntArray()))
             val s = (System.nanoTime() - t0) / 1e9 - prefillMs / 1000
             chatMessages[index] = ChatMsg(false, th, ans, "${gen.size} tokens · %.1f tok/s · prompt %.0f ms".format(gen.size / maxOf(s, 1e-3), prefillMs),
-                done, label, if (wantConf) conf.toList() else emptyList())
+                done, label, if (wantConf) conf.toList() else emptyList(), peekToks.toList())
         }
         eng.capture(brain)
         suspend fun grab(tokId: Int) {
@@ -580,6 +584,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
             logits = eng.forward(intArrayOf(next), pos++)
             contextUsed = pos
             grab(next)
+            if (kitNow != null) peekToks += PeekTok(t.tokenText(next), kitNow.classify(eng.lastResid()))
         }
         show(true)
         return gen
@@ -616,6 +621,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                     val eng = ensureLoaded(e)
                     val t = tok!!
                     applyAgent(eng, agent)
+                    prepareBrain(e, eng)
                     val system = systemPrompt.takeIf { it.isNotBlank() && devMode } ?: agent?.persona
                     val think = e.think && chatThink
                     if (compareBase && agent != null) { convTokens.clear(); kvLen = 0 }
@@ -669,6 +675,195 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         while (chatMessages.size > lastUser) chatMessages.removeAt(chatMessages.lastIndex)
         convTokens.clear(); kvLen = 0
         sendChat(q)
+    }
+
+    // ================================================================ brain: concepts you can see and dials you can turn
+    /** Concept detectors and dial directions for one model (difference of mean residual-stream activations). */
+    class BrainKit(val modelId: String, val peekLayer: Int, val steerLayer: Int, val labels: List<String>, val emojis: List<String>,
+                   val units: List<FloatArray>, val neu: FloatArray, val pos: FloatArray, val dials: Map<String, FloatArray>) {
+        /** Index of the concept this residual vector is most about, or -1 if none is clearly active. */
+        fun classify(r: FloatArray): Int {
+            if (r.size != units.firstOrNull()?.size) return -1
+            var best = -1; var bs = 0.6f
+            for (i in units.indices) {
+                var d = 0f; val u = units[i]
+                for (k in u.indices) d += r[k] * u[k]
+                val s = (d - neu[i]) / (pos[i] - neu[i]).coerceAtLeast(1e-6f)
+                if (s > bs) { bs = s; best = i }
+            }
+            return best
+        }
+    }
+
+    var brainKit by mutableStateOf<BrainKit?>(null); private set
+    var peekOn by mutableStateOf(prefs.getBoolean("peek", false))
+    fun togglePeek() { peekOn = !peekOn; prefs.edit().putBoolean("peek", peekOn).apply() }
+    val conceptDefs: JSONObject by lazy { JSONObject(app.assets.open("concepts.json").reader().readText()) }
+    val dialDefs: List<JSONObject> get() = conceptDefs.getJSONArray("dials").let { a -> List(a.length()) { a.getJSONObject(it) } }
+    val dialValues = androidx.compose.runtime.mutableStateMapOf<String, Float>()
+    var obsession by mutableStateOf("")
+    var obsessionLevel by mutableFloatStateOf(0f)
+    private var steerKey = ""
+    private val obsessionCache = HashMap<String, FloatArray>()
+    val anyDial: Boolean get() = dialValues.values.any { kotlin.math.abs(it) > 0.02f } || (obsession.isNotBlank() && obsessionLevel > 0.02f)
+
+    fun setDial(id: String, v: Float) { dialValues[id] = v }
+    fun resetDials() { dialValues.clear(); obsession = ""; obsessionLevel = 0f }
+
+    private suspend fun meanResid(eng: LmEngine, t: TextTokenizer, sents: List<String>, layer: Int, onEach: () -> Unit): FloatArray {
+        val c = eng.hidden
+        val acc = FloatArray(c); var n = 0
+        eng.captureLayer(layer)
+        for (s in sents) {
+            val ids = t.encode(s)
+            if (ids.size < 2) continue
+            eng.forward(ids, 0)
+            val r = eng.lastResid()
+            for (row in 1 until ids.size) { for (k in 0 until c) acc[k] += r[row * c + k]; n++ }   // skip the first token
+            onEach()
+        }
+        for (k in 0 until c) acc[k] /= maxOf(1, n)
+        return acc
+    }
+
+    private fun kitFile(e: ModelEntry) = File(e.dir(root), "brainkit.bin")
+
+    /** Builds (once per model, cached on disk) or loads the concept detectors and dial directions. Caller holds the lock. */
+    private suspend fun ensureKit(e: ModelEntry, eng: LmEngine): BrainKit {
+        brainKit?.let { if (it.modelId == e.id) return it }
+        val peekL = e.layers / 2
+        val steerL = Math.round(e.layers * 0.32f)
+        val defs = conceptDefs.getJSONArray("peek")
+        val labels = List(defs.length()) { defs.getJSONObject(it).getString("label") }
+        val emojis = List(defs.length()) { defs.getJSONObject(it).getString("emoji") }
+        val c = eng.hidden
+        val f = kitFile(e)
+        if (f.exists()) runCatching {
+            val bb = ByteBuffer.wrap(f.readBytes()).order(ByteOrder.LITTLE_ENDIAN)
+            require(bb.int == 0x4B4E5242 && bb.int == c && bb.int == defs.length())
+            val units = List(defs.length()) { FloatArray(c).also { a -> bb.asFloatBuffer().get(a); bb.position(bb.position() + c * 4) } }
+            val neu = FloatArray(defs.length()) { bb.float }; val pos = FloatArray(defs.length()) { bb.float }
+            val nd = bb.int
+            val dials = HashMap<String, FloatArray>()
+            repeat(nd) {
+                val idLen = bb.int; val idb = ByteArray(idLen); bb.get(idb)
+                dials[String(idb)] = FloatArray(c).also { a -> bb.asFloatBuffer().get(a); bb.position(bb.position() + c * 4) }
+            }
+            return BrainKit(e.id, peekL, steerL, labels, emojis, units, neu, pos, dials).also { brainKit = it }
+        }
+        val t = tok!!
+        eng.setSteers(IntArray(0), FloatArray(0), FloatArray(0))
+        val neutral = conceptDefs.getJSONArray("neutral").let { a -> List(a.length()) { a.getString(it) } }
+        val dds = dialDefs
+        val total = neutral.size * (defs.length() + 1) + defs.length() * 6 + dds.size * 8
+        var done = 0
+        val tick = { done++; chatStatus = "Getting the brain tools ready for this model (one time): ${100 * done / total}%" }
+        val mu0 = meanResid(eng, t, neutral, peekL, tick)
+        val units = ArrayList<FloatArray>(); val neu = FloatArray(defs.length()); val pos = FloatArray(defs.length())
+        fun projMean(sents: List<String>, u: FloatArray, rows: List<FloatArray>) = rows.map { r -> var d = 0f; for (k in u.indices) d += r[k] * u[k]; d }.average().toFloat()
+        // per-sentence means for calibration
+        suspend fun sentMeans(sents: List<String>, layer: Int) = sents.map { meanResid(eng, t, listOf(it), layer, tick) }
+        val neutralRows = sentMeans(neutral, peekL)
+        for (i in 0 until defs.length()) {
+            val ex = defs.getJSONObject(i).getJSONArray("examples").let { a -> List(a.length()) { a.getString(it) } }
+            val rows = sentMeans(ex, peekL)
+            val m = FloatArray(c) { k -> rows.sumOf { it[k].toDouble() }.toFloat() / rows.size - mu0[k] }
+            val norm = kotlin.math.sqrt(m.sumOf { (it * it).toDouble() }).toFloat().coerceAtLeast(1e-6f)
+            val u = FloatArray(c) { m[it] / norm }
+            units += u; pos[i] = projMean(ex, u, rows); neu[i] = projMean(neutral, u, neutralRows)
+        }
+        val dials = HashMap<String, FloatArray>()
+        for (d in dds) {
+            val ps = d.getJSONArray("pos").let { a -> List(a.length()) { a.getString(it) } }
+            val ns = d.getJSONArray("neg").let { a -> List(a.length()) { a.getString(it) } }
+            val a = meanResid(eng, t, ps, steerL, tick); val b = meanResid(eng, t, ns, steerL, tick)
+            dials[d.getString("id")] = FloatArray(c) { a[it] - b[it] }
+        }
+        eng.captureLayer(-1)
+        withContext(Dispatchers.IO) {
+            val bb = ByteBuffer.allocate(12 + units.size * c * 4 + 8 * units.size + 4 + dials.entries.sumOf { 4 + it.key.length + c * 4 }).order(ByteOrder.LITTLE_ENDIAN)
+            bb.putInt(0x4B4E5242); bb.putInt(c); bb.putInt(units.size)
+            for (u in units) for (v in u) bb.putFloat(v)
+            for (v in neu) bb.putFloat(v); for (v in pos) bb.putFloat(v)
+            bb.putInt(dials.size)
+            for ((k, v) in dials) { bb.putInt(k.length); bb.put(k.toByteArray()); for (x in v) bb.putFloat(x) }
+            f.writeBytes(bb.array())
+        }
+        chatStatus = null
+        convTokens.clear(); kvLen = 0
+        return BrainKit(e.id, peekL, steerL, labels, emojis, units, neu, pos, dials).also { brainKit = it }
+    }
+
+    /** Before a reply: build the kit if peek or dials are in use, and push the current dial settings into the model. */
+    private suspend fun prepareBrain(e: ModelEntry, eng: LmEngine) {
+        if (!peekOn && !anyDial) {
+            if (steerKey.isNotEmpty()) { eng.setSteers(IntArray(0), FloatArray(0), FloatArray(0)); steerKey = ""; convTokens.clear(); kvLen = 0 }
+            return
+        }
+        val kit = ensureKit(e, eng)
+        val active = dialValues.filter { kotlin.math.abs(it.value) > 0.02f && kit.dials.containsKey(it.key) }
+        val obs = obsession.trim().takeIf { it.isNotEmpty() && obsessionLevel > 0.02f }
+        val key = e.id + active.entries.sortedBy { it.key }.joinToString { "${it.key}=${"%.2f".format(it.value)}" } + "|" + (obs ?: "") + "%.2f".format(obsessionLevel)
+        if (key == steerKey) return
+        val vecs = ArrayList<FloatArray>(); val scales = ArrayList<Float>()
+        for ((id, v) in active) { vecs += kit.dials.getValue(id); scales += v * 2.5f }
+        if (obs != null) {
+            val ov = obsessionCache.getOrPut(e.id + "|" + obs) {
+                chatStatus = "Finding \"$obs\" inside the model…"
+                val tpl = conceptDefs.getJSONArray("obsession_templates").let { a -> List(a.length()) { a.getString(it) } }
+                eng.setSteers(IntArray(0), FloatArray(0), FloatArray(0))
+                val a = meanResid(eng, tok!!, tpl.map { it.replace("{X}", obs) }, kit.steerLayer) {}
+                val b = meanResid(eng, tok!!, tpl.map { it.replace("{X}", conceptDefs.getString("obsession_neutral")) }, kit.steerLayer) {}
+                eng.captureLayer(-1); chatStatus = null
+                FloatArray(a.size) { a[it] - b[it] }
+            }
+            vecs += ov; scales += obsessionLevel * 2.5f
+        }
+        val c = eng.hidden
+        val flat = FloatArray(vecs.size * c); vecs.forEachIndexed { i, v -> System.arraycopy(v, 0, flat, i * c, c) }
+        eng.setSteers(IntArray(vecs.size) { kit.steerLayer }, flat, scales.toFloatArray())
+        steerKey = key
+        convTokens.clear(); kvLen = 0   // earlier words were computed with other dial settings
+    }
+
+    // ================================================================ one tap for newcomers
+    /** The model a newcomer gets: the best quality that still runs comfortably and quickly on this phone. */
+    fun friendStarter(): RemoteModel {
+        refreshDevice()
+        val b = device?.budget ?: 0L
+        return listOf(starters[2], starters[1], starters[0]).firstOrNull { Estimator.verdict(Estimator.roughNeed(it.params, it.dtype).run, b) == Verdict.FITS } ?: starters[0]
+    }
+
+    /** Makes sure a chat model is installed (downloading the default if needed) and selected. Returns true if ready now. */
+    fun oneTapChatReady(): Boolean {
+        val have = installed.firstOrNull { it.template != "plain" }
+        if (have != null) { if (chatEntry() == null) selectChat(have.id, null); return true }
+        if (task == null) {
+            val m = friendStarter()
+            chatModelId = m.repo.replace("/", "--"); prefs.edit().putString("chat_model", chatModelId).apply()
+            chatThink = false
+            install(m, false)
+        }
+        return false
+    }
+
+    data class Challenge(val emoji: String, val title: String, val teaches: String, val prompt: String, val setup: (LmHub) -> Unit)
+    val challenges = listOf(
+        Challenge("🌉", "Make it obsessed with bridges", "Steering: we find the direction that means \"Golden Gate Bridge\" inside the AI's brain and push it. Now ask it anything.",
+            "What's your favorite food?") { it.resetDials(); it.obsession = "the Golden Gate Bridge"; it.obsessionLevel = 0.8f },
+        Challenge("🏴‍☠️", "Turn it into a pirate", "Dials: the same trick with a \"pirate\" direction. Slide it further and watch the language change.",
+            "Tell me about your morning.") { it.resetDials(); it.setDial("pirate", 0.7f) },
+        Challenge("🧠", "Read its mind", "Concept detectors: each word lights up with what the model is thinking about while it writes it.",
+            "Tell me a funny story about a dog who loves pizza.") { it.resetDials(); if (!it.peekOn) it.togglePeek() },
+        Challenge("🌧️", "Make it gloomy", "Dials work both ways: pull \"cheerful\" below zero and the same question gets a darker answer.",
+            "How are you feeling today?") { it.resetDials(); it.setDial("cheerful", -0.8f) },
+    )
+
+    fun startChallenge(ch: Challenge) {
+        ch.setup(this)
+        selectChat(chatModelId ?: installed.firstOrNull()?.id, null)
+        chatThink = false
+        sendChat(ch.prompt)
     }
 
     fun stopChat() { chatJob?.cancel() }
