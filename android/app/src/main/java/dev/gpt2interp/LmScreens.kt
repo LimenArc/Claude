@@ -32,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -79,8 +80,17 @@ fun DeviceScreen(vm: AppViewModel, goChat: () -> Unit) {
     val d = hub.device
     var confirm by remember { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        SectionTitle("This phone")
-        if (d == null) Text("Reading…") else {
+        if (!hub.devMode && d != null) {
+            SoftCard {
+                Text("This phone can use ${Estimator.gb(d.budget)} for AI", fontWeight = FontWeight.SemiBold)
+                LinearProgressIndicator(progress = { (d.budget.toFloat() / d.totalRam).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
+                Text("${Estimator.gb(d.totalRam)} RAM · ${Estimator.gb(d.storageFree)} storage free" + if (d.tooHot) " · the phone is hot, AI will be slower" else "",
+                    fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (d.bandwidthGBs <= 0) TextButton(onClick = hub::runBenchmark, enabled = !hub.benchRunning) { Text(if (hub.benchRunning) "Measuring…" else "Measure speed (5 s)") }
+            }
+        }
+        if (hub.devMode) SectionTitle("This phone")
+        if (!hub.devMode) Unit else if (d == null) Text("Reading…") else {
             Text(d.model, style = MaterialTheme.typography.titleMedium)
             Text("Android API ${d.sdk} · ${d.abi} · ${d.cores} CPU cores", fontFamily = FontFamily.Monospace, fontSize = 13.sp)
             Text("RAM ${Estimator.gb(d.totalRam)} total · ${Estimator.gb(d.availRam)} free now", fontFamily = FontFamily.Monospace, fontSize = 13.sp)
@@ -191,67 +201,6 @@ fun LibraryScreen(vm: AppViewModel) {
     }
 }
 
-// ---------------------------------------------------------------- Chat
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun ChatScreen(vm: AppViewModel, goLibrary: () -> Unit) {
-    val hub = vm.hub
-    LaunchedEffect(Unit) { hub.refreshInstalled(); hub.refreshDevice() }
-    val e = hub.chatEntry()
-    val agent = hub.chatAgent()?.takeIf { it.base == e?.id }
-    val scroll = rememberScrollState()
-    LaunchedEffect(hub.chatMessages.size, hub.chatMessages.lastOrNull()) { scroll.animateScrollTo(scroll.maxValue) }
-    var web by remember { mutableStateOf<WebGraph?>(null) }
-    LaunchedEffect(hub.liveBrain) { hub.liveBrain?.let { web = hub.buildChatWeb(it) } }
-
-    val header: @Composable () -> Unit = {
-        if (hub.installed.isEmpty()) {
-            Card(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                Column(Modifier.padding(12.dp)) { Text("No chat model installed yet."); Button(onClick = goLibrary) { Text("Open the Library") } }
-            }
-        }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            for (m in hub.installed) ChoiceButton(m.label, e?.id == m.id && agent == null) { hub.selectChat(m.id, null) }
-            for (a in hub.agents) if (hub.installed.any { it.id == a.base }) ChoiceButton("◆ ${a.name}", agent?.id == a.id) { hub.selectChat(a.base, a.id) }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (e?.think == true) ChoiceButton(if (hub.chatThink) "Think: on" else "Think: off", hub.chatThink) { hub.chatThink = !hub.chatThink }
-            ChoiceButton("Web", hub.showBrain) { hub.showBrain = !hub.showBrain }
-            if (agent != null) ChoiceButton("Compare base", hub.compareBase) { hub.compareBase = !hub.compareBase }
-            OutlinedButton(onClick = hub::newChat, enabled = !hub.chatBusy) { Text("New") }
-        }
-        hub.chatStatus?.let { Text(it, color = HUD) }
-        if (agent != null) Text("Agent ${agent.name} on ${e?.label}: ${agent.persona.take(120)}", style = MaterialTheme.typography.bodySmall)
-    }
-    val webPane: @Composable () -> Unit = {
-        if (hub.showBrain && web != null) {
-            NeuralWeb(web, emptySet(), -1, "\"${visible(hub.liveToken)}\"  ${e?.label ?: ""}")
-            Text("The model's MLP neurons on the newest token, re-lit with every word it writes.", style = MaterialTheme.typography.bodySmall)
-        }
-    }
-    val messages: @Composable () -> Unit = { for (m in hub.chatMessages) ChatBubble(m) }
-    val input: @Composable () -> Unit = {
-        Row(Modifier.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(hub.chatInput, { hub.chatInput = it }, Modifier.weight(1f), placeholder = { Text("Message") }, maxLines = 5)
-            Spacer(Modifier.padding(4.dp))
-            if (hub.chatBusy) Button(onClick = hub::stopChat) { Text("Stop") }
-            else Button(onClick = hub::sendChat, enabled = hub.chatInput.isNotBlank() && e != null) { Text("Send") }
-        }
-    }
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        if (maxWidth >= 600.dp) Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            Column(Modifier.weight(1f).fillMaxSize()) {
-                Column(Modifier.weight(1f).verticalScroll(scroll)) { header(); messages() }
-                input()
-            }
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { Spacer(Modifier.height(8.dp)); webPane() }
-        } else Column(Modifier.fillMaxSize()) {
-            Column(Modifier.weight(1f).verticalScroll(scroll)) { header(); webPane(); messages() }
-            input()
-        }
-    }
-}
-
 // ---------------------------------------------------------------- Agents
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -259,13 +208,36 @@ fun AgentsScreen(vm: AppViewModel, goChat: () -> Unit, goLibrary: () -> Unit) {
     val hub = vm.hub
     LaunchedEffect(Unit) { hub.refreshInstalled(); hub.refreshDevice() }
     val ed = hub.editAgent
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var exporting by remember { mutableStateOf<Agent?>(null) }
+    val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { u ->
+        val a = exporting
+        if (u != null && a != null) scope.launch {
+            val json = hub.exportAgent(a)
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ctx.contentResolver.openOutputStream(u)?.use { it.write(json.toByteArray()) } }
+            android.widget.Toast.makeText(ctx, "Saved ${a.name}", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+    val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u ->
+        if (u != null) scope.launch {
+            val msg = try {
+                val text = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ctx.contentResolver.openInputStream(u)?.use { it.readBytes().toString(Charsets.UTF_8) } ?: "" }
+                hub.importAgent(text)
+            } catch (e: Exception) { "Could not import: ${e.message}" }
+            android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         if (ed == null) {
             SectionTitle("Agents")
             Text("An agent is a chat model with its own persona, trained on example conversations right on this phone " +
                 "(LoRA: small extra weights, the base model stays unchanged).", style = MaterialTheme.typography.bodySmall)
-            if (hub.installed.isEmpty()) Button(onClick = goLibrary) { Text("Install a base model first") }
-            else Button(onClick = hub::newAgent) { Text("New agent") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (hub.installed.isEmpty()) Button(onClick = goLibrary) { Text("Install a base model first") }
+                else Button(onClick = hub::newAgent) { Text("New agent") }
+                OutlinedButton(onClick = { importer.launch(arrayOf("application/json", "*/*")) }) { Text("Import") }
+            }
             for (a in hub.agents) {
                 val base = hub.installed.firstOrNull { it.id == a.base }
                 Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
@@ -277,6 +249,7 @@ fun AgentsScreen(vm: AppViewModel, goChat: () -> Unit, goLibrary: () -> Unit) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Button(onClick = { hub.editAgent = a; hub.trainLosses.clear(); hub.trainLosses += a.losses }) { Text("Edit / train") }
                             OutlinedButton(onClick = { hub.selectChat(a.base, a.id); goChat() }, enabled = base != null) { Text("Chat") }
+                            OutlinedButton(onClick = { exporting = a; exporter.launch(a.name.replace(Regex("[^A-Za-z0-9_-]"), "_") + ".agent.json") }) { Text("Share") }
                             var confirm by remember(a.id) { mutableStateOf(false) }
                             TextButton(onClick = { if (confirm) hub.deleteAgent(a) else confirm = true }) { Text(if (confirm) "Tap again" else "Delete") }
                         }

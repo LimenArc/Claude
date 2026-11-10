@@ -521,6 +521,51 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ================================================================== chat, library, device, agents
     val hub = LmHub(app, viewModelScope, engineLock)
 
+    // ---- experiments: save / load (prompt + interventions + patching setup) as JSON ----
+    fun exportExperiment(): String {
+        val o = JSONObject()
+        o.put("format", "gpt2interp-experiment-1"); o.put("model", "gpt2"); o.put("prompt", prompt)
+        o.put("meanAblation", meanAblation)
+        val ivs = org.json.JSONArray()
+        for (iv in interventions) ivs.put(when (iv) {
+            is Iv.Head -> JSONObject().put("type", "head").put("layer", iv.layer).put("head", iv.head).put("mean", iv.mean?.let { m -> org.json.JSONArray(m.map { it.toDouble() }) } ?: JSONObject.NULL)
+            is Iv.Neuron -> JSONObject().put("type", "neuron").put("layer", iv.layer).put("neuron", iv.neuron).put("mean", iv.mean?.toDouble() ?: JSONObject.NULL)
+            is Iv.Steer -> JSONObject().put("type", "steer").put("layer", iv.layer).put("strength", iv.strength.toDouble()).put("desc", iv.desc)
+                .put("vector", org.json.JSONArray(iv.vector.map { it.toDouble() }))
+        })
+        o.put("interventions", ivs)
+        o.put("patching", JSONObject().put("clean", patchClean).put("corrupt", patchCorrupt).put("answer", patchAnswer).put("wrong", patchWrong))
+        internals?.let { r -> o.put("results", JSONObject().put("tokens", org.json.JSONArray(r.tokens))
+            .put("predicted", org.json.JSONArray(r.predicted.map { JSONObject().put("token", it.text).put("prob", it.prob.toDouble()) }))
+            .put("baseline", r.baseline?.let { b -> org.json.JSONArray(b.map { JSONObject().put("token", it.text).put("prob", it.prob.toDouble()) }) } ?: JSONObject.NULL)) }
+        patchResult?.let { pr -> o.put("patchResult", org.json.JSONArray(pr.grid.map { row -> org.json.JSONArray(row.map { it.toDouble() }) })) }
+        return o.toString(1)
+    }
+
+    fun importExperiment(json: String): String {
+        val o = JSONObject(json)
+        require(o.optString("format") == "gpt2interp-experiment-1") { "This is not an experiment file." }
+        prompt = o.optString("prompt", prompt)
+        meanAblation = o.optBoolean("meanAblation", false)
+        interventions.clear()
+        val a = o.optJSONArray("interventions") ?: org.json.JSONArray()
+        for (i in 0 until a.length()) {
+            val v = a.getJSONObject(i)
+            fun floats(k: String) = v.optJSONArray(k)?.let { arr -> FloatArray(arr.length()) { arr.getDouble(it).toFloat() } }
+            interventions += when (v.getString("type")) {
+                "head" -> Iv.Head(v.getInt("layer"), v.getInt("head"), floats("mean"))
+                "neuron" -> Iv.Neuron(v.getInt("layer"), v.getInt("neuron"), if (v.isNull("mean")) null else v.getDouble("mean").toFloat())
+                else -> Iv.Steer(v.getInt("layer"), floats("vector") ?: FloatArray(768), v.getDouble("strength").toFloat(), v.optString("desc"))
+            }
+        }
+        o.optJSONObject("patching")?.let { pt ->
+            patchClean = pt.optString("clean", patchClean); patchCorrupt = pt.optString("corrupt", patchCorrupt)
+            patchAnswer = pt.optString("answer", patchAnswer); patchWrong = pt.optString("wrong", patchWrong)
+        }
+        if (modelState is ModelState.Ready) runInternals()
+        return "Loaded: ${interventions.size} change(s). Re-running the prompt…"
+    }
+
     // ---- induction heads (validation) ----
     var inductionScores by mutableStateOf<Array<FloatArray>?>(null); private set
     var inductionRunning by mutableStateOf(false); private set

@@ -81,61 +81,16 @@ object CrashLog {
     fun clear(ctx: Context) { file(ctx).delete() }
 }
 
-object BuildConfigInfo { const val version = "v5.0" }
+object BuildConfigInfo { const val version = "v6.0" }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CrashLog.install(applicationContext)
         enableEdgeToEdge()
-        setContent { AppTheme { App(viewModel()) } }
-    }
-}
-
-@Composable
-fun AppTheme(content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
-    val ctx = LocalContext.current
-    val scheme = when {
-        Build.VERSION.SDK_INT >= 31 -> if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
-        dark -> darkColorScheme()
-        else -> lightColorScheme()
-    }
-    MaterialTheme(colorScheme = scheme, content = content)
-}
-
-@Composable
-fun App(vm: AppViewModel) {
-    var tab by rememberSaveable { mutableIntStateOf(2) }
-    // Keep the screen on while the model downloads or is being prepared.
-    val view = LocalView.current
-    val busySetup = vm.modelState is ModelState.Downloading || vm.modelState is ModelState.Working ||
-        vm.hub.task != null || vm.hub.training || vm.hub.chatBusy || vm.training
-    DisposableEffect(busySetup) {
-        view.keepScreenOn = busySetup
-        onDispose { view.keepScreenOn = false }
-    }
-    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-            @Suppress("DEPRECATION")
-            ScrollableTabRow(selectedTabIndex = tab, edgePadding = 8.dp) {
-                listOf("Device", "Library", "Chat", "Agents", "GPT-2", "Generate", "Internals", "Train", "Self-test").forEachIndexed { i, title ->
-                    Tab(selected = tab == i, onClick = { tab = i }, text = { Text(title) })
-                }
-            }
-            Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-                when (tab) {
-                    0 -> DeviceScreen(vm) { tab = 2 }
-                    1 -> LibraryScreen(vm)
-                    2 -> ChatScreen(vm) { tab = 1 }
-                    3 -> AgentsScreen(vm, { tab = 2 }, { tab = 1 })
-                    4 -> ModelScreen(vm)
-                    5 -> GenerateScreen(vm) { tab = 4 }
-                    6 -> InternalsScreen(vm) { tab = 4 }
-                    7 -> TrainScreen(vm) { tab = 4 }
-                    else -> SelfTestScreen(vm) { tab = 4 }
-                }
-            }
+        setContent {
+            val vm: AppViewModel = viewModel()
+            AppTheme(vm.hub.themeMode) { App(vm) }
         }
     }
 }

@@ -31,7 +31,9 @@ import kotlin.math.roundToInt
 
 val SUPPORTED_ARCHS = setOf("LlamaForCausalLM", "Qwen2ForCausalLM", "Qwen3ForCausalLM", "MistralForCausalLM")
 
-data class ChatMsg(val user: Boolean, val thinking: String, val text: String, val stats: String = "", val done: Boolean = true, val label: String = "")
+data class TokInfo(val text: String, val p: Float, val alts: List<Pair<String, Float>>)
+data class ChatMsg(val user: Boolean, val thinking: String, val text: String, val stats: String = "", val done: Boolean = true,
+                   val label: String = "", val tokens: List<TokInfo> = emptyList())
 data class TaskState(val label: String, val progress: Float? = null)
 
 /** A model installed on the phone (filesDir/models/<id>/meta.json). */
@@ -400,6 +402,29 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         loraAgent = a.id
     }
 
+    // ================================================================ settings
+    var devMode by mutableStateOf(prefs.getBoolean("dev", false)); private set
+    var themeMode by mutableIntStateOf(prefs.getInt("theme", 0)); private set   // 0 system, 1 dark, 2 light
+    var onboarded by mutableStateOf(prefs.getBoolean("onboarded", false)); private set
+    fun setDev(on: Boolean) { devMode = on; prefs.edit().putBoolean("dev", on).apply() }
+    fun setTheme(m: Int) { themeMode = m; prefs.edit().putInt("theme", m).apply() }
+    fun finishOnboarding() { onboarded = true; prefs.edit().putBoolean("onboarded", true).apply() }
+
+    /** Starter models with known sizes (no network needed to recommend one). */
+    val starters = listOf(
+        RemoteModel("HuggingFaceTB/SmolLM2-360M-Instruct", "LlamaForCausalLM", 361_821_120L, "BF16", false, 0),
+        RemoteModel("Qwen/Qwen3-0.6B", "Qwen3ForCausalLM", 751_632_384L, "BF16", false, 0),
+        RemoteModel("Qwen/Qwen3-1.7B", "Qwen3ForCausalLM", 2_031_739_904L, "BF16", false, 0),
+        RemoteModel("Qwen/Qwen3-4B", "Qwen3ForCausalLM", 4_022_468_096L, "BF16", false, 0),
+    )
+    /** The biggest starter that comfortably fits (at 16-bit, else 8-bit). */
+    fun recommendedStarter(): Pair<RemoteModel, Boolean>? {
+        val b = device?.budget ?: return starters[1] to false
+        starters.reversed().forEach { m -> if (Estimator.verdict(Estimator.roughNeed(m.params, m.dtype).run, b) == Verdict.FITS) return m to false }
+        starters.reversed().forEach { m -> if (Estimator.verdict(Estimator.roughNeed(m.params, "I8").run, b) == Verdict.FITS) return m to true }
+        return null
+    }
+
     // ================================================================ chat
     val chatMessages = mutableStateListOf<ChatMsg>()
     var chatInput by mutableStateOf("")
@@ -409,9 +434,23 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
     var chatModelId by mutableStateOf(prefs.getString("chat_model", null)); private set
     var chatAgentId by mutableStateOf(prefs.getString("chat_agent", null)); private set
     var compareBase by mutableStateOf(false)
-    var showBrain by mutableStateOf(true)
+    var showBrain by mutableStateOf(false)
+    var showConfidence by mutableStateOf(false)
     var liveBrain by mutableStateOf<List<FloatArray>?>(null); private set
     var liveToken by mutableStateOf(""); private set
+    // generation settings (developer mode)
+    var temperature by mutableFloatStateOf(-1f)   // -1 = model default
+    var topP by mutableFloatStateOf(-1f)
+    var topK by mutableIntStateOf(20)
+    var maxTokens by mutableIntStateOf(0)         // 0 = automatic
+    var systemPrompt by mutableStateOf("")
+    var lastPrompt by mutableStateOf(""); private set
+    var lastPromptIds by mutableStateOf<List<Int>>(emptyList()); private set
+    var contextUsed by mutableIntStateOf(0); private set
+    var contextSize by mutableIntStateOf(0); private set
+    // history
+    var chatId by mutableStateOf("chat-" + System.currentTimeMillis()); private set
+    val history = mutableStateListOf<Pair<String, String>>()   // id to title, newest first
     private val convTokens = ArrayList<Int>()
     private var kvLen = 0
     private var chatJob: Job? = null
@@ -429,6 +468,51 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
     fun newChat() {
         if (chatBusy) return
         chatMessages.clear(); convTokens.clear(); kvLen = 0; liveBrain = null
+        chatId = "chat-" + System.currentTimeMillis()
+    }
+
+    private fun chatDir() = File(root, "chats").apply { mkdirs() }
+
+    private fun saveConversation() {
+        if (chatMessages.isEmpty()) return
+        val o = JSONObject()
+        o.put("id", chatId); o.put("model", chatModelId); o.put("agent", chatAgentId)
+        o.put("title", chatMessages.firstOrNull { it.user }?.text?.take(60) ?: "Chat")
+        o.put("messages", JSONArray(chatMessages.filter { it.done }.map { m ->
+            JSONObject().put("user", m.user).put("thinking", m.thinking).put("text", m.text).put("label", m.label).put("stats", m.stats)
+        }))
+        File(chatDir(), "$chatId.json").writeText(o.toString())
+        refreshHistory()
+    }
+
+    fun refreshHistory() {
+        val list = chatDir().listFiles()?.sortedByDescending { it.lastModified() }?.mapNotNull { f ->
+            runCatching { val o = JSONObject(f.readText()); o.getString("id") to o.getString("title") }.getOrNull()
+        } ?: emptyList()
+        history.clear(); history += list
+    }
+
+    fun openConversation(id: String) {
+        if (chatBusy) return
+        val o = runCatching { JSONObject(File(chatDir(), "$id.json").readText()) }.getOrNull() ?: return
+        chatModelId = o.optString("model").ifEmpty { null }
+        chatAgentId = o.optString("agent").ifEmpty { null }.takeIf { it != "null" }
+        chatMessages.clear(); convTokens.clear(); kvLen = 0
+        val a = o.getJSONArray("messages")
+        for (i in 0 until a.length()) a.getJSONObject(i).let {
+            chatMessages += ChatMsg(it.getBoolean("user"), it.optString("thinking"), it.optString("text"), it.optString("stats"), true, it.optString("label"))
+        }
+        chatId = id
+    }
+
+    fun deleteConversation(id: String) {
+        File(chatDir(), "$id.json").delete()
+        if (id == chatId) newChat()
+        refreshHistory()
+    }
+
+    fun transcript(): String = chatMessages.joinToString("\n\n") { m ->
+        (if (m.user) "You" else m.label.ifEmpty { chatEntry()?.label ?: "Model" }) + ": " + m.text
     }
 
     private fun splitThinking(raw: String): Pair<String, String> {
@@ -452,7 +536,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
     }
 
     private fun endToken(e: ModelEntry, t: TextTokenizer): Int? = when (e.template) {
-        "chatml" -> t.idOf("<|im_end|>"); "llama3" -> t.idOf("<|eot_id|>"); else -> null
+        "chatml" -> t.idOf("<|im_start|>")?.let { t.idOf("<|im_end|>") }; "llama3" -> t.idOf("<|eot_id|>"); else -> null
     } ?: e.eos.firstOrNull()
 
     /** Generates one reply; streams it into chatMessages[index]. Returns generated ids. */
@@ -460,11 +544,17 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                                  think: Boolean, maxNew: Int, brain: Boolean): List<Int> {
         val stops = (e.eos + listOfNotNull(endToken(e, t))).toSet()
         val gen = ArrayList<Int>()
+        val conf = ArrayList<TokInfo>()
+        val wantConf = showConfidence
+        val temp = if (temperature >= 0f) temperature else if (think) 0.6f else 0.7f
+        val tp = if (topP > 0f) topP else if (think) 0.95f else 0.8f
         val t0 = System.nanoTime()
+        var prefillMs = 0.0
         fun show(done: Boolean) {
             val (th, ans) = splitThinking(t.decode(gen.toIntArray()))
-            val s = (System.nanoTime() - t0) / 1e9
-            chatMessages[index] = ChatMsg(false, th, ans, "${gen.size} tokens · %.1f tokens/s".format(gen.size / maxOf(s, 1e-3)), done, label)
+            val s = (System.nanoTime() - t0) / 1e9 - prefillMs / 1000
+            chatMessages[index] = ChatMsg(false, th, ans, "${gen.size} tokens · %.1f tok/s · prompt %.0f ms".format(gen.size / maxOf(s, 1e-3), prefillMs),
+                done, label, if (wantConf) conf.toList() else emptyList())
         }
         eng.capture(brain)
         suspend fun grab(tokId: Int) {
@@ -473,53 +563,83 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
             if (m.size == eng.layers * eng.inter) { liveBrain = List(eng.layers) { l -> m.copyOfRange(l * eng.inter, (l + 1) * eng.inter) }; liveToken = t.tokenText(tokId) }
         }
         var logits = eng.forward(prompt, start)
+        prefillMs = (System.nanoTime() - t0) / 1e6
         grab(prompt.last())
         var pos = start + prompt.size
+        contextSize = eng.ctx
         while (gen.size < maxNew && pos < eng.ctx - 1) {
-            val next = Sampling.sample(logits, if (think) 0.6f else 0.7f, 20, topP = if (think) 0.95f else 0.8f)
+            val next = Sampling.sample(logits, temp, topK.coerceIn(1, 200), topP = tp)
             if (next in stops) break
+            if (wantConf) {
+                val p = Sampling.softmax(logits)
+                val alts = Sampling.topK(logits, 4).filter { it != next }.take(3).map { t.tokenText(it) to p[it] }
+                conf += TokInfo(t.tokenText(next), p[next], alts)
+            }
             gen += next
             show(false)
             logits = eng.forward(intArrayOf(next), pos++)
+            contextUsed = pos
             grab(next)
         }
         show(true)
         return gen
     }
 
-    fun sendChat() {
+    /** Re-encodes the visible conversation (used after opening a saved chat or regenerating). */
+    private fun rebuildTranscript(e: ModelEntry, t: TextTokenizer, system: String?, think: Boolean): MutableList<Int> {
+        val out = ArrayList<Int>()
+        val end = endToken(e, t)
+        var first = true
+        val msgs = chatMessages.filter { it.done }
+        var i = 0
+        while (i < msgs.size) {
+            val m = msgs[i]
+            if (m.user && i + 1 < msgs.size && !msgs[i + 1].user) {
+                out.addAll(t.encode(turnText(e, first, system, m.text, think)).toList())
+                out.addAll(t.encode(msgs[i + 1].text).toList()); end?.let { out += it }
+                first = false; i += 2
+            } else i++
+        }
+        return out
+    }
+
+    fun sendChat(text: String? = null) {
         val e = chatEntry() ?: return
-        val msg = chatInput.trim()
+        val msg = (text ?: chatInput).trim()
         if (msg.isEmpty() || chatBusy) return
         val agent = chatAgent()?.takeIf { it.base == e.id }
-        chatInput = ""
+        if (text == null) chatInput = ""
         chatBusy = true
-        chatMessages += ChatMsg(true, "", msg)
         chatJob = scope.launch {
             lock.withLock {
                 try {
                     val eng = ensureLoaded(e)
                     val t = tok!!
                     applyAgent(eng, agent)
-                    val system = agent?.persona
+                    val system = systemPrompt.takeIf { it.isNotBlank() && devMode } ?: agent?.persona
                     val think = e.think && chatThink
-                    if (compareBase && agent != null) { convTokens.clear(); kvLen = 0 }  // compare = fresh single question each time
-                    val first = convTokens.isEmpty()
-                    val ids = t.encode(turnText(e, first, system, msg, think))
+                    if (compareBase && agent != null) { convTokens.clear(); kvLen = 0 }
+                    if (convTokens.isEmpty() && chatMessages.isNotEmpty() && !(compareBase && agent != null)) {
+                        convTokens.addAll(rebuildTranscript(e, t, system, think)); kvLen = 0
+                    }
+                    chatMessages += ChatMsg(true, "", msg)
+                    val ids = t.encode(turnText(e, convTokens.isEmpty(), system, msg, think))
                     if (convTokens.size + ids.size + 256 > eng.ctx) { convTokens.clear(); kvLen = 0 }
                     val prompt = if (convTokens.isEmpty()) t.encode(turnText(e, true, system, msg, think)) else ids
                     convTokens.addAll(prompt.toList())
+                    lastPromptIds = convTokens.toList(); lastPrompt = t.decode(convTokens.toIntArray())
                     chatMessages += ChatMsg(false, "", "", done = false, label = agent?.name ?: "")
-                    val maxNew = minOf(if (think) 3000 else 800, eng.ctx - convTokens.size - 2)
+                    val maxNew = minOf(if (maxTokens > 0) maxTokens else if (think) 3000 else 800, eng.ctx - convTokens.size - 2)
                     val gen = generate(e, eng, t, convTokens.subList(kvLen, convTokens.size).toIntArray(), kvLen, chatMessages.lastIndex,
                         agent?.name ?: "", think, maxNew, showBrain)
                     convTokens.addAll(gen); endToken(e, t)?.let { convTokens += it }
                     kvLen = convTokens.size - 1
-                    if (compareBase && agent != null) {  // same question, same persona prompt, no training
+                    if (compareBase && agent != null) {
                         eng.loraEnable(false)
                         val p = t.encode(turnText(e, true, system, msg, think))
-                        chatMessages += ChatMsg(false, "", "", done = false, label = "Base model (same persona prompt, no training)")
-                        generate(e, eng, t, p, 0, chatMessages.lastIndex, "Base model (same persona prompt, no training)", think, maxNew, false)
+                        val lbl = "Base model (same persona, no training)"
+                        chatMessages += ChatMsg(false, "", "", done = false, label = lbl)
+                        generate(e, eng, t, p, 0, chatMessages.lastIndex, lbl, think, maxNew, false)
                         eng.loraEnable(true)
                         convTokens.clear(); kvLen = 0
                     }
@@ -534,12 +654,52 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                     chatBusy = false; chatStatus = null
                     val last = chatMessages.lastOrNull()
                     if (last != null && !last.user && !last.done) chatMessages[chatMessages.lastIndex] = last.copy(done = true)
+                    withContext(NonCancellable + Dispatchers.IO) { runCatching { saveConversation() } }
                 }
             }
         }
     }
 
+    /** Drops the last answer and asks the same question again. */
+    fun regenerate() {
+        if (chatBusy) return
+        val lastUser = chatMessages.indexOfLast { it.user }
+        if (lastUser < 0) return
+        val q = chatMessages[lastUser].text
+        while (chatMessages.size > lastUser) chatMessages.removeAt(chatMessages.lastIndex)
+        convTokens.clear(); kvLen = 0
+        sendChat(q)
+    }
+
     fun stopChat() { chatJob?.cancel() }
+
+    // ================================================================ agent sharing
+    fun exportAgent(a: Agent): String {
+        val o = a.toJson()
+        loadAdapter(a)?.let { p ->
+            val bb = ByteBuffer.allocate(p.size * 4).order(ByteOrder.LITTLE_ENDIAN); bb.asFloatBuffer().put(p)
+            o.put("adapter", android.util.Base64.encodeToString(bb.array(), android.util.Base64.NO_WRAP))
+        }
+        installed.firstOrNull { it.id == a.base }?.let { o.put("baseRepo", it.repo) }
+        o.put("format", "gpt2interp-agent-1")
+        return o.toString()
+    }
+
+    fun importAgent(json: String): String {
+        val o = JSONObject(json)
+        require(o.optString("format") == "gpt2interp-agent-1") { "This is not an agent file." }
+        val a = Agent.fromJson(o).copy(id = "agent-" + System.currentTimeMillis())
+        agentDir(a.id).mkdirs()
+        File(agentDir(a.id), "agent.json").writeText(a.toJson().toString())
+        o.optString("adapter").takeIf { it.isNotEmpty() }?.let { b64 ->
+            val raw = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+            val fb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+            saveAdapter(a, FloatArray(fb.remaining()).also { fb.get(it) })
+        }
+        refreshInstalled()
+        val base = o.optString("baseRepo")
+        return if (installed.none { it.id == a.base }) "Imported ${a.name}. It needs the base model $base: install it in Models." else "Imported ${a.name}."
+    }
 
     /** Builds the neural-web graph for the chat model's newest token. */
     suspend fun buildChatWeb(acts: List<FloatArray>): WebGraph? {
