@@ -1,0 +1,732 @@
+#include "lm.h"
+
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <limits>
+#include <random>
+
+#include "gpt2.h"  // readSafetensorsHeader
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
+namespace lm {
+
+// ---------------------------------------------------------------- number formats
+static inline float bf2f(uint16_t u) { uint32_t b = (uint32_t)u << 16; float f; memcpy(&f, &b, 4); return f; }
+static inline float h2f(uint16_t h) {
+    uint32_t s = (uint32_t)(h & 0x8000) << 16, e = (h >> 10) & 0x1f, m = h & 0x3ff, f;
+    if (e == 0) {
+        if (m == 0) f = s;
+        else { e = 113; while (!(m & 0x400)) { m <<= 1; e--; } m &= 0x3ff; f = s | (e << 23) | (m << 13); }
+    } else if (e == 31) f = s | 0x7f800000 | (m << 13);
+    else f = s | ((e + 112) << 23) | (m << 13);
+    float r; memcpy(&r, &f, 4); return r;
+}
+
+static float rowDot(const W& w, int64_t row, const float* x) {
+    const int64_t n = w.cols;
+    float s = 0.f;
+    int64_t i = 0;
+    switch (w.dt) {
+        case F32: { const float* p = (const float*)w.p + row * n; for (; i < n; i++) s += p[i] * x[i]; return s; }
+        case BF16: {
+            const uint16_t* p = (const uint16_t*)w.p + row * n;
+#if defined(__ARM_NEON)
+            float32x4_t a0 = vdupq_n_f32(0.f), a1 = a0, a2 = a0, a3 = a0;
+            for (; i + 16 <= n; i += 16) {
+                uint16x8_t w0 = vld1q_u16(p + i), w1 = vld1q_u16(p + i + 8);
+                a0 = vfmaq_f32(a0, vreinterpretq_f32_u32(vshll_n_u16(vget_low_u16(w0), 16)), vld1q_f32(x + i));
+                a1 = vfmaq_f32(a1, vreinterpretq_f32_u32(vshll_n_u16(vget_high_u16(w0), 16)), vld1q_f32(x + i + 4));
+                a2 = vfmaq_f32(a2, vreinterpretq_f32_u32(vshll_n_u16(vget_low_u16(w1), 16)), vld1q_f32(x + i + 8));
+                a3 = vfmaq_f32(a3, vreinterpretq_f32_u32(vshll_n_u16(vget_high_u16(w1), 16)), vld1q_f32(x + i + 12));
+            }
+            s = vaddvq_f32(vaddq_f32(vaddq_f32(a0, a1), vaddq_f32(a2, a3)));
+#endif
+            for (; i < n; i++) s += bf2f(p[i]) * x[i];
+            return s;
+        }
+        case F16: {
+            const uint16_t* p = (const uint16_t*)w.p + row * n;
+#if defined(__ARM_NEON)
+            float32x4_t a0 = vdupq_n_f32(0.f), a1 = a0;
+            for (; i + 8 <= n; i += 8) {
+                float16x8_t h = vreinterpretq_f16_u16(vld1q_u16(p + i));
+                a0 = vfmaq_f32(a0, vcvt_f32_f16(vget_low_f16(h)), vld1q_f32(x + i));
+                a1 = vfmaq_f32(a1, vcvt_f32_f16(vget_high_f16(h)), vld1q_f32(x + i + 4));
+            }
+            s = vaddvq_f32(vaddq_f32(a0, a1));
+#endif
+            for (; i < n; i++) s += h2f(p[i]) * x[i];
+            return s;
+        }
+        default: {  // I8
+            const int8_t* p = (const int8_t*)w.p + row * n;
+#if defined(__ARM_NEON)
+            float32x4_t a0 = vdupq_n_f32(0.f), a1 = a0, a2 = a0, a3 = a0;
+            for (; i + 16 <= n; i += 16) {
+                int8x16_t q = vld1q_s8(p + i);
+                int16x8_t lo = vmovl_s8(vget_low_s8(q)), hi = vmovl_s8(vget_high_s8(q));
+                a0 = vfmaq_f32(a0, vcvtq_f32_s32(vmovl_s16(vget_low_s16(lo))), vld1q_f32(x + i));
+                a1 = vfmaq_f32(a1, vcvtq_f32_s32(vmovl_s16(vget_high_s16(lo))), vld1q_f32(x + i + 4));
+                a2 = vfmaq_f32(a2, vcvtq_f32_s32(vmovl_s16(vget_low_s16(hi))), vld1q_f32(x + i + 8));
+                a3 = vfmaq_f32(a3, vcvtq_f32_s32(vmovl_s16(vget_high_s16(hi))), vld1q_f32(x + i + 12));
+            }
+            s = vaddvq_f32(vaddq_f32(vaddq_f32(a0, a1), vaddq_f32(a2, a3)));
+#endif
+            for (; i < n; i++) s += (float)p[i] * x[i];
+            return s * w.scale[row];
+        }
+    }
+}
+
+// Dequantizes w[row, c0:c1] into out.
+static void rowGet(const W& w, int64_t row, int64_t c0, int64_t c1, float* out) {
+    const int64_t n = w.cols;
+    switch (w.dt) {
+        case F32: memcpy(out, (const float*)w.p + row * n + c0, (c1 - c0) * 4); break;
+        case BF16: { const uint16_t* p = (const uint16_t*)w.p + row * n; for (int64_t i = c0; i < c1; i++) out[i - c0] = bf2f(p[i]); break; }
+        case F16: { const uint16_t* p = (const uint16_t*)w.p + row * n; for (int64_t i = c0; i < c1; i++) out[i - c0] = h2f(p[i]); break; }
+        default: { const int8_t* p = (const int8_t*)w.p + row * n; float sc = w.scale[row]; for (int64_t i = c0; i < c1; i++) out[i - c0] = p[i] * sc; }
+    }
+}
+
+static void rms(const float* x, int n, const float* w, float eps, float* out, float* rOut = nullptr) {
+    double ss = 0;
+    for (int i = 0; i < n; i++) ss += (double)x[i] * x[i];
+    float r = 1.f / std::sqrt((float)(ss / n) + eps);
+    for (int i = 0; i < n; i++) out[i] = w[i] * (x[i] * r);
+    if (rOut) *rOut = r;
+}
+// dx += d(rms)/dx . dy (weight frozen)
+static void rmsBack(const float* x, const float* dy, int n, const float* w, float r, float* dx) {
+    double m = 0;
+    for (int i = 0; i < n; i++) m += (double)dy[i] * w[i] * x[i];
+    float k = (float)(m / n) * r * r * r;
+    for (int i = 0; i < n; i++) dx[i] += r * w[i] * dy[i] - x[i] * k;
+}
+
+// ---------------------------------------------------------------- loading
+Model::~Model() { for (auto& m : maps_) munmap(m.first, m.second); }
+
+W Model::tensor(const std::string& name, std::string& err, bool optional) {
+    W w;
+    auto it = raw_.find(name);
+    if (it == raw_.end()) { if (!optional && err.empty()) err = "missing tensor " + name; return w; }
+    const Raw& r = it->second;
+    w.rows = r.shape.size() == 2 ? r.shape[0] : 1;
+    w.cols = r.shape.size() == 2 ? r.shape[1] : (r.shape.empty() ? 1 : r.shape[0]);
+    if (r.dt == "F32") w.dt = F32;
+    else if (r.dt == "F16") w.dt = F16;
+    else if (r.dt == "BF16") w.dt = BF16;
+    else if (r.dt == "I8") {
+        w.dt = I8;
+        auto s = raw_.find(name + ".qscale");
+        if (s == raw_.end() || s->second.dt != "F32") { err = "missing scale for " + name; return W(); }
+        w.scale = (const float*)s->second.p;
+    } else { err = name + " has unsupported type " + r.dt; return W(); }
+    w.p = r.p;
+    if (r.shape.size() <= 1 && w.dt != F32) {  // small vectors: keep a float copy
+        copies_.emplace_back(w.cols * 4);
+        float* f = (float*)copies_.back().data();
+        rowGet(w, 0, 0, w.cols, f);
+        w.p = f; w.dt = F32;
+    }
+    return w;
+}
+
+std::string Model::load(const std::vector<std::string>& files, int ctx, const std::vector<float>& cfg) {
+    for (const auto& path : files) {
+        std::map<std::string, gpt2::StEntry> h;
+        uint64_t ds = 0;
+        std::string err;
+        if (!gpt2::readSafetensorsHeader(path, h, ds, err)) return err;
+        int fd = open(path.c_str(), O_RDONLY);
+        if (fd < 0) return "cannot open " + path;
+        struct stat sb {};
+        fstat(fd, &sb);
+        void* m = mmap(nullptr, (size_t)sb.st_size, PROT_READ, MAP_SHARED, fd, 0);
+        close(fd);
+        if (m == MAP_FAILED) return "mmap failed for " + path;
+        maps_.push_back({m, (size_t)sb.st_size});
+        for (auto& [name, e] : h) {
+            if (ds + e.end > (uint64_t)sb.st_size) return "file truncated: " + path;
+            const char* p = (const char*)m + ds + e.begin;
+            size_t al = e.dtype == "F32" ? 4 : (e.dtype == "I8" ? 1 : 2);
+            if ((uintptr_t)p % al) { copies_.emplace_back(p, p + (e.end - e.begin)); p = copies_.back().data(); }
+            raw_[name] = {p, e.dtype, e.shape};
+        }
+    }
+    auto shape = [&](const std::string& n) { auto it = raw_.find(n); return it == raw_.end() ? std::vector<int64_t>{} : it->second.shape; };
+    auto emb = shape("model.embed_tokens.weight");
+    auto qp = shape("model.layers.0.self_attn.q_proj.weight");
+    auto kp = shape("model.layers.0.self_attn.k_proj.weight");
+    auto gp = shape("model.layers.0.mlp.gate_proj.weight");
+    if (emb.size() != 2 || qp.size() != 2 || kp.size() != 2 || gp.size() != 2) return "unsupported model layout (expected a Llama/Qwen-style model)";
+    c_.vocab = (int)emb[0]; c_.hidden = (int)emb[1]; c_.inter = (int)gp[0];
+    c_.qkNorm = raw_.count("model.layers.0.self_attn.q_norm.weight") > 0;
+    c_.qkvBias = raw_.count("model.layers.0.self_attn.q_proj.bias") > 0;
+    if (cfg.size() < 8) return "bad config";
+    c_.ropeTheta = cfg[0]; c_.eps = cfg[1]; c_.ropeType = (int)cfg[2]; c_.ropeFactor = cfg[3];
+    c_.lowFreq = cfg[4]; c_.highFreq = cfg[5]; c_.origCtx = cfg[6];
+    c_.heads = (int)cfg[7];
+    c_.headDim = c_.qkNorm ? (int)shape("model.layers.0.self_attn.q_norm.weight")[0] : (int)(qp[0] / c_.heads);
+    if (cfg.size() > 8 && cfg[8] > 0) c_.headDim = (int)cfg[8];
+    if (c_.heads * c_.headDim != qp[0]) return "attention heads do not match q_proj";
+    c_.kvHeads = (int)(kp[0] / c_.headDim);
+    while (raw_.count("model.layers." + std::to_string(c_.layers) + ".input_layernorm.weight")) c_.layers++;
+    if (c_.layers == 0 || c_.kvHeads == 0 || c_.heads % c_.kvHeads) return "bad model configuration";
+
+    std::string err;
+    embed_ = tensor("model.embed_tokens.weight", err);
+    norm_ = tensor("model.norm.weight", err);
+    head_ = raw_.count("lm_head.weight") ? tensor("lm_head.weight", err) : embed_;
+    for (int l = 0; l < c_.layers; l++) {
+        std::string p = "model.layers." + std::to_string(l) + ".";
+        Layer y;
+        y.q = tensor(p + "self_attn.q_proj.weight", err); y.k = tensor(p + "self_attn.k_proj.weight", err);
+        y.v = tensor(p + "self_attn.v_proj.weight", err); y.o = tensor(p + "self_attn.o_proj.weight", err);
+        y.qb = tensor(p + "self_attn.q_proj.bias", err, true); y.kb = tensor(p + "self_attn.k_proj.bias", err, true);
+        y.vb = tensor(p + "self_attn.v_proj.bias", err, true);
+        y.qn = tensor(p + "self_attn.q_norm.weight", err, true); y.kn = tensor(p + "self_attn.k_norm.weight", err, true);
+        y.in = tensor(p + "input_layernorm.weight", err); y.post = tensor(p + "post_attention_layernorm.weight", err);
+        y.gate = tensor(p + "mlp.gate_proj.weight", err); y.up = tensor(p + "mlp.up_proj.weight", err);
+        y.down = tensor(p + "mlp.down_proj.weight", err);
+        L_.push_back(y);
+    }
+    if (!err.empty()) return err;
+
+    const int D = c_.headDim;
+    invFreq_.resize(D / 2);
+    for (int i = 0; i < D / 2; i++) {
+        float f = 1.f / std::pow(c_.ropeTheta, (float)(2 * i) / (float)D);
+        if (c_.ropeType == 1) {  // llama3 frequency scaling
+            float lowWl = c_.origCtx / c_.lowFreq, highWl = c_.origCtx / c_.highFreq, wl = 2.f * (float)M_PI / f;
+            if (wl > lowWl) f = f / c_.ropeFactor;
+            else if (wl >= highWl) {
+                float sm = (c_.origCtx / wl - c_.lowFreq) / (c_.highFreq - c_.lowFreq);
+                f = (1.f - sm) * f / c_.ropeFactor + sm * f;
+            }
+        }
+        invFreq_[i] = f;
+    }
+    ctx_ = ctx;
+    size_t kv = (size_t)c_.layers * ctx_ * c_.kvHeads * D;
+    try { kc_.assign(kv, 0.f); vc_.assign(kv, 0.f); } catch (...) { return "not enough memory for the KV cache"; }
+    len_ = 0;
+    return "";
+}
+
+// ---------------------------------------------------------------- linear layers (+ LoRA)
+void Model::linear(const float* x, int T, const W& w, const W* bias, float* y, int layer, int target) const {
+    const int64_t out = w.rows, in = w.cols;
+#pragma omp parallel for schedule(static)
+    for (int64_t o = 0; o < out; o++)
+        for (int t = 0; t < T; t++) y[(size_t)t * out + o] = rowDot(w, o, x + (size_t)t * in) + (bias && bias->ok() ? ((const float*)bias->p)[o] : 0.f);
+    if (lora_.enabled && layer >= 0) {
+        const int r = lora_.r;
+        const float* A = lora_.A.data() + lora_.offA[layer * NT + target];
+        const float* B = lora_.B.data() + lora_.offB[layer * NT + target];
+#pragma omp parallel for schedule(static)
+        for (int t = 0; t < T; t++) {
+            float a[64];
+            const float* xt = x + (size_t)t * in;
+            for (int j = 0; j < r; j++) { float s = 0.f; const float* Aj = A + (size_t)j * in; for (int64_t i = 0; i < in; i++) s += Aj[i] * xt[i]; a[j] = s * lora_.scale; }
+            float* yt = y + (size_t)t * out;
+            for (int64_t o = 0; o < out; o++) { float s = 0.f; const float* Bo = B + (size_t)o * r; for (int j = 0; j < r; j++) s += Bo[j] * a[j]; yt[o] += s; }
+        }
+    }
+}
+
+static inline void rope(float* v, int D, int pos, const float* invFreq, float sign) {
+    for (int j = 0; j < D / 2; j++) {
+        float f = (float)pos * invFreq[j], cs = std::cos(f), sn = sign * std::sin(f);
+        float a = v[j], b = v[j + D / 2];
+        v[j] = a * cs - b * sn;
+        v[j + D / 2] = b * cs + a * sn;
+    }
+}
+
+// ---------------------------------------------------------------- inference
+std::string Model::forward(const int* tokens, int n, int start, std::vector<float>& logits) {
+    if (L_.empty()) return "model not loaded";
+    if (n <= 0 || start < 0 || start > len_) return "bad position";
+    if (start + n > ctx_) return "conversation too long for the context (" + std::to_string(ctx_) + " tokens)";
+    for (int i = 0; i < n; i++) if (tokens[i] < 0 || tokens[i] >= c_.vocab) return "bad token id";
+    const int C = c_.hidden, H = c_.heads, KV = c_.kvHeads, D = c_.headDim, F = c_.inter, grp = H / KV;
+    const float sc = 1.f / std::sqrt((float)D);
+    std::vector<float> x((size_t)n * C), h((size_t)n * C), q((size_t)n * H * D), k((size_t)n * KV * D), v((size_t)n * KV * D);
+    std::vector<float> att((size_t)n * H * D), o((size_t)n * C), g((size_t)n * F), u((size_t)n * F);
+    for (int i = 0; i < n; i++) rowGet(embed_, tokens[i], 0, C, &x[(size_t)i * C]);
+    if (captureMlp) lastMlp.assign((size_t)c_.layers * F, 0.f);
+    for (int l = 0; l < c_.layers; l++) {
+        const Layer& Y = L_[l];
+        for (int i = 0; i < n; i++) rms(&x[(size_t)i * C], C, (const float*)Y.in.p, c_.eps, &h[(size_t)i * C]);
+        linear(h.data(), n, Y.q, &Y.qb, q.data(), l, TQ);
+        linear(h.data(), n, Y.k, &Y.kb, k.data(), l, TK);
+        linear(h.data(), n, Y.v, &Y.vb, v.data(), l, TV);
+        for (int i = 0; i < n; i++) {
+            for (int hh = 0; hh < H + KV; hh++) {
+                float* vec = hh < H ? &q[((size_t)i * H + hh) * D] : &k[((size_t)i * KV + (hh - H)) * D];
+                if (c_.qkNorm) rms(vec, D, (const float*)(hh < H ? Y.qn.p : Y.kn.p), c_.eps, vec);
+                rope(vec, D, start + i, invFreq_.data(), 1.f);
+            }
+        }
+        float* kc = &kc_[(size_t)l * ctx_ * KV * D];
+        float* vc = &vc_[(size_t)l * ctx_ * KV * D];
+        memcpy(kc + (size_t)start * KV * D, k.data(), (size_t)n * KV * D * 4);
+        memcpy(vc + (size_t)start * KV * D, v.data(), (size_t)n * KV * D * 4);
+#pragma omp parallel for schedule(static)
+        for (int hh = 0; hh < H; hh++) {
+            int kvh = hh / grp;
+            std::vector<float> s(start + n);
+            for (int i = 0; i < n; i++) {
+                int pos = start + i;
+                const float* qi = &q[((size_t)i * H + hh) * D];
+                float mx = -std::numeric_limits<float>::infinity();
+                for (int j = 0; j <= pos; j++) {
+                    const float* kj = kc + ((size_t)j * KV + kvh) * D;
+                    float d = 0.f; for (int e = 0; e < D; e++) d += qi[e] * kj[e];
+                    s[j] = d * sc; mx = std::max(mx, s[j]);
+                }
+                double sum = 0;
+                for (int j = 0; j <= pos; j++) { s[j] = std::exp(s[j] - mx); sum += s[j]; }
+                float inv = (float)(1.0 / sum);
+                float* out = &att[((size_t)i * H + hh) * D];
+                for (int e = 0; e < D; e++) out[e] = 0.f;
+                for (int j = 0; j <= pos; j++) { float p = s[j] * inv; const float* vj = vc + ((size_t)j * KV + kvh) * D; for (int e = 0; e < D; e++) out[e] += p * vj[e]; }
+            }
+        }
+        linear(att.data(), n, Y.o, nullptr, o.data(), l, TO);
+        for (size_t i = 0; i < x.size(); i++) x[i] += o[i];
+        for (int i = 0; i < n; i++) rms(&x[(size_t)i * C], C, (const float*)Y.post.p, c_.eps, &h[(size_t)i * C]);
+        linear(h.data(), n, Y.gate, nullptr, g.data(), l, TG);
+        linear(h.data(), n, Y.up, nullptr, u.data(), l, TU);
+        for (size_t i = 0; i < g.size(); i++) g[i] = g[i] / (1.f + std::exp(-g[i])) * u[i];
+        if (captureMlp) memcpy(&lastMlp[(size_t)l * F], &g[(size_t)(n - 1) * F], F * 4);
+        linear(g.data(), n, Y.down, nullptr, o.data(), l, TD);
+        for (size_t i = 0; i < x.size(); i++) x[i] += o[i];
+    }
+    len_ = start + n;
+    std::vector<float> last(C);
+    rms(&x[(size_t)(n - 1) * C], C, (const float*)norm_.p, c_.eps, last.data());
+    logits.resize(c_.vocab);
+#pragma omp parallel for schedule(static)
+    for (int vI = 0; vI < c_.vocab; vI++) logits[vI] = rowDot(head_, vI, last.data());
+    return "";
+}
+
+// ---------------------------------------------------------------- LoRA
+void Model::loraInit(int r, float alpha, uint32_t seed) {
+    lora_ = Lora();
+    if (L_.empty() || r <= 0 || r > 64) return;
+    lora_.r = r; lora_.scale = alpha / (float)r; lora_.enabled = true;
+    const Layer& Y = L_[0];
+    const W* ws[NT] = {&Y.q, &Y.k, &Y.v, &Y.o, &Y.gate, &Y.up, &Y.down};
+    for (int t = 0; t < NT; t++) { lora_.in.push_back((int)ws[t]->cols); lora_.out.push_back((int)ws[t]->rows); }
+    size_t a = 0, b = 0;
+    for (int l = 0; l < c_.layers; l++)
+        for (int t = 0; t < NT; t++) {
+            lora_.offA.push_back(a); lora_.offB.push_back(b);
+            a += (size_t)r * lora_.in[t]; b += (size_t)lora_.out[t] * r;
+        }
+    lora_.A.resize(a); lora_.B.assign(b, 0.f);
+    std::mt19937 rng(seed);
+    for (int l = 0; l < c_.layers; l++)
+        for (int t = 0; t < NT; t++) {
+            float bound = 1.f / std::sqrt((float)lora_.in[t]);
+            std::uniform_real_distribution<float> U(-bound, bound);
+            float* A = lora_.A.data() + lora_.offA[l * NT + t];
+            for (size_t i = 0; i < (size_t)r * lora_.in[t]; i++) A[i] = U(rng);
+        }
+    gA_.assign(a, 0.f); gB_.assign(b, 0.f); mA_.assign(a, 0.f); vA_.assign(a, 0.f); mB_.assign(b, 0.f); vB_.assign(b, 0.f);
+    tStep_ = 0;
+}
+
+std::vector<float> Model::connect(int la, const std::vector<int>& a, int lb, const std::vector<int>& b) {
+    std::vector<float> out(a.size() * b.size(), 0.f);
+    if (L_.empty() || la < 0 || la >= c_.layers || lb < 0 || lb >= c_.layers) return out;
+    const W& down = L_[la].down;  // [hidden, inter]: neuron a writes column a
+    const W& gate = L_[lb].gate;  // [inter, hidden]: neuron b reads row b
+    const float* g = (const float*)L_[lb].post.p;
+    const int C = c_.hidden;
+    std::vector<float> dir(C), col(C), rowv(C);
+    for (size_t i = 0; i < a.size(); i++) {
+        if (a[i] < 0 || a[i] >= c_.inter) continue;
+        for (int d = 0; d < C; d++) { float e; rowGet(down, d, a[i], a[i] + 1, &e); dir[d] = e * g[d]; }
+        for (size_t j = 0; j < b.size(); j++) {
+            if (b[j] < 0 || b[j] >= c_.inter) continue;
+            out[i * b.size() + j] = rowDot(gate, b[j], dir.data());
+        }
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------- LoRA training
+// dx (T x in, overwritten) = W^T dy + LoRA path; accumulates LoRA gradients.
+static void linearBack(const W& w, const float* dy, int T, float* dx) {
+    const int64_t out = w.rows, in = w.cols, BLK = 256;
+    const int64_t nb = (in + BLK - 1) / BLK;
+#pragma omp parallel for schedule(dynamic)
+    for (int64_t bi = 0; bi < nb; bi++) {
+        int64_t c0 = bi * BLK, c1 = std::min(in, c0 + BLK);
+        std::vector<float> tmp(c1 - c0), acc((size_t)T * (c1 - c0), 0.f);
+        for (int64_t o = 0; o < out; o++) {
+            rowGet(w, o, c0, c1, tmp.data());
+            for (int t = 0; t < T; t++) {
+                float d = dy[(size_t)t * out + o];
+                if (d == 0.f) continue;
+                float* a = &acc[(size_t)t * (c1 - c0)];
+                for (int64_t i = 0; i < c1 - c0; i++) a[i] += d * tmp[i];
+            }
+        }
+        for (int t = 0; t < T; t++) memcpy(dx + (size_t)t * in + c0, &acc[(size_t)t * (c1 - c0)], (c1 - c0) * 4);
+    }
+}
+
+float Model::trainForwardBackward(const int* tok, const int* tgt, int T) {
+    const int C = c_.hidden, H = c_.heads, KV = c_.kvHeads, D = c_.headDim, F = c_.inter, grp = H / KV, NL = c_.layers;
+    const float sc = 1.f / std::sqrt((float)D);
+    const size_t TC = (size_t)T * C, TQ_ = (size_t)T * H * D, TK_ = (size_t)T * KV * D, TF = (size_t)T * F;
+    // saved activations
+    std::vector<float> xin(NL * TC), h1(NL * TC), r1((size_t)NL * T), qr(NL * TQ_), kr(NL * TK_), rq((size_t)NL * T * H), rk((size_t)NL * T * KV);
+    std::vector<float> qa(NL * TQ_), ka(NL * TK_), va(NL * TK_), P((size_t)NL * H * T * T), ao(NL * TQ_), xm(NL * TC), h2(NL * TC), r2((size_t)NL * T);
+    std::vector<float> ga(NL * TF), ua(NL * TF), act(NL * TF);
+    std::vector<float> x(TC), tmp(TC);
+    for (int t = 0; t < T; t++) rowGet(embed_, tok[t], 0, C, &x[(size_t)t * C]);
+    for (int l = 0; l < NL; l++) {
+        const Layer& Y = L_[l];
+        float *Xi = &xin[l * TC], *H1 = &h1[l * TC], *Q = &qa[l * TQ_], *K = &ka[l * TK_], *V = &va[l * TK_];
+        memcpy(Xi, x.data(), TC * 4);
+        for (int t = 0; t < T; t++) rms(&Xi[(size_t)t * C], C, (const float*)Y.in.p, c_.eps, &H1[(size_t)t * C], &r1[(size_t)l * T + t]);
+        linear(H1, T, Y.q, &Y.qb, Q, l, TQ);
+        linear(H1, T, Y.k, &Y.kb, K, l, TK);
+        linear(H1, T, Y.v, &Y.vb, V, l, TV);
+        memcpy(&qr[l * TQ_], Q, TQ_ * 4); memcpy(&kr[l * TK_], K, TK_ * 4);
+        for (int t = 0; t < T; t++) {
+            for (int hh = 0; hh < H; hh++) {
+                float* vec = &Q[((size_t)t * H + hh) * D];
+                if (c_.qkNorm) rms(vec, D, (const float*)Y.qn.p, c_.eps, vec, &rq[((size_t)l * T + t) * H + hh]);
+                rope(vec, D, t, invFreq_.data(), 1.f);
+            }
+            for (int hh = 0; hh < KV; hh++) {
+                float* vec = &K[((size_t)t * KV + hh) * D];
+                if (c_.qkNorm) rms(vec, D, (const float*)Y.kn.p, c_.eps, vec, &rk[((size_t)l * T + t) * KV + hh]);
+                rope(vec, D, t, invFreq_.data(), 1.f);
+            }
+        }
+        float* Pl = &P[(size_t)l * H * T * T];
+        float* AO = &ao[l * TQ_];
+#pragma omp parallel for schedule(static)
+        for (int hh = 0; hh < H; hh++) {
+            int kvh = hh / grp;
+            for (int i = 0; i < T; i++) {
+                float* p = &Pl[((size_t)hh * T + i) * T];
+                const float* qi = &Q[((size_t)i * H + hh) * D];
+                float mx = -1e30f;
+                for (int j = 0; j <= i; j++) { const float* kj = &K[((size_t)j * KV + kvh) * D]; float d = 0; for (int e = 0; e < D; e++) d += qi[e] * kj[e]; p[j] = d * sc; mx = std::max(mx, p[j]); }
+                double sum = 0;
+                for (int j = 0; j <= i; j++) { p[j] = std::exp(p[j] - mx); sum += p[j]; }
+                for (int j = 0; j <= i; j++) p[j] = (float)(p[j] / sum);
+                for (int j = i + 1; j < T; j++) p[j] = 0.f;
+                float* out = &AO[((size_t)i * H + hh) * D];
+                for (int e = 0; e < D; e++) out[e] = 0.f;
+                for (int j = 0; j <= i; j++) { const float* vj = &V[((size_t)j * KV + kvh) * D]; for (int e = 0; e < D; e++) out[e] += p[j] * vj[e]; }
+            }
+        }
+        linear(AO, T, Y.o, nullptr, tmp.data(), l, TO);
+        for (size_t i = 0; i < TC; i++) x[i] += tmp[i];
+        memcpy(&xm[l * TC], x.data(), TC * 4);
+        float* H2 = &h2[l * TC];
+        for (int t = 0; t < T; t++) rms(&x[(size_t)t * C], C, (const float*)Y.post.p, c_.eps, &H2[(size_t)t * C], &r2[(size_t)l * T + t]);
+        float *G = &ga[l * TF], *U = &ua[l * TF], *A = &act[l * TF];
+        linear(H2, T, Y.gate, nullptr, G, l, TG);
+        linear(H2, T, Y.up, nullptr, U, l, TU);
+        for (size_t i = 0; i < TF; i++) A[i] = G[i] / (1.f + std::exp(-G[i])) * U[i];
+        linear(A, T, Y.down, nullptr, tmp.data(), l, TD);
+        for (size_t i = 0; i < TC; i++) x[i] += tmp[i];
+    }
+    // loss over target positions
+    std::vector<int> pos;
+    for (int t = 0; t < T; t++) if (tgt[t] >= 0 && tgt[t] < c_.vocab) pos.push_back(t);
+    if (pos.empty()) return 0.f;
+    const int NP = (int)pos.size();
+    std::vector<float> hf((size_t)NP * C), rf(NP), dlog((size_t)NP * c_.vocab);
+    for (int i = 0; i < NP; i++) rms(&x[(size_t)pos[i] * C], C, (const float*)norm_.p, c_.eps, &hf[(size_t)i * C], &rf[i]);
+    double loss = 0;
+    for (int i = 0; i < NP; i++) {
+        float* lg = &dlog[(size_t)i * c_.vocab];
+        const float* hv = &hf[(size_t)i * C];
+#pragma omp parallel for schedule(static)
+        for (int v = 0; v < c_.vocab; v++) lg[v] = rowDot(head_, v, hv);
+        float mx = *std::max_element(lg, lg + c_.vocab);
+        double sum = 0; for (int v = 0; v < c_.vocab; v++) { lg[v] = std::exp(lg[v] - mx); sum += lg[v]; }
+        for (int v = 0; v < c_.vocab; v++) lg[v] = (float)(lg[v] / sum);
+        loss -= std::log(std::max(lg[tgt[pos[i]]], 1e-30f));
+        for (int v = 0; v < c_.vocab; v++) lg[v] /= (float)NP;
+        lg[tgt[pos[i]]] -= 1.f / (float)NP;
+    }
+    // ---- backward ----
+    std::vector<float> dhf((size_t)NP * C);
+    linearBack(head_, dlog.data(), NP, dhf.data());
+    std::vector<float> dx(TC, 0.f);
+    for (int i = 0; i < NP; i++) rmsBack(&x[(size_t)pos[i] * C], &dhf[(size_t)i * C], C, (const float*)norm_.p, rf[i], &dx[(size_t)pos[i] * C]);
+
+    std::vector<float> dA(TF), dG(TF), dU(TF), dh(TC), dh2(TC), dao(TQ_), dq(TQ_), dk(TK_), dv(TK_), buf(std::max(TF, TQ_));
+    // LoRA-aware backward of y = W x (+ lora): writes dx_ (T x in), accumulates LoRA grads
+    auto back = [&](const W& w, const float* xin_, const float* dy, int l, int target, float* dxo) {
+        linearBack(w, dy, T, dxo);
+        if (!lora_.enabled) return;
+        const int r = lora_.r, in = (int)w.cols, out = (int)w.rows;
+        const float* A_ = lora_.A.data() + lora_.offA[l * NT + target];
+        const float* B_ = lora_.B.data() + lora_.offB[l * NT + target];
+        float* gA = gA_.data() + lora_.offA[l * NT + target];
+        float* gB = gB_.data() + lora_.offB[l * NT + target];
+        std::vector<float> a((size_t)T * r), gb((size_t)T * r);
+        for (int t = 0; t < T; t++)
+            for (int j = 0; j < r; j++) {
+                float s = 0, s2 = 0;
+                const float* Aj = A_ + (size_t)j * in; const float* xt = xin_ + (size_t)t * in;
+                for (int i = 0; i < in; i++) s += Aj[i] * xt[i];
+                const float* dyt = dy + (size_t)t * out;
+                for (int o = 0; o < out; o++) s2 += B_[(size_t)o * r + j] * dyt[o];
+                a[(size_t)t * r + j] = s; gb[(size_t)t * r + j] = s2 * lora_.scale;
+            }
+#pragma omp parallel for schedule(static)
+        for (int o = 0; o < out; o++)
+            for (int t = 0; t < T; t++) { float d = dy[(size_t)t * out + o] * lora_.scale; if (d != 0.f) for (int j = 0; j < r; j++) gB[(size_t)o * r + j] += d * a[(size_t)t * r + j]; }
+#pragma omp parallel for schedule(static)
+        for (int j = 0; j < r; j++)
+            for (int t = 0; t < T; t++) { float g = gb[(size_t)t * r + j]; const float* xt = xin_ + (size_t)t * in; float* gAj = gA + (size_t)j * in; for (int i = 0; i < in; i++) gAj[i] += g * xt[i]; }
+        for (int t = 0; t < T; t++) {
+            float* dxt = dxo + (size_t)t * in;
+            for (int j = 0; j < r; j++) { float g = gb[(size_t)t * r + j]; const float* Aj = A_ + (size_t)j * in; for (int i = 0; i < in; i++) dxt[i] += g * Aj[i]; }
+        }
+    };
+
+    for (int l = NL - 1; l >= 0; l--) {
+        const Layer& Y = L_[l];
+        float *G = &ga[l * TF], *U = &ua[l * TF], *A = &act[l * TF];
+        // MLP
+        back(Y.down, A, dx.data(), l, TD, dA.data());
+        for (size_t i = 0; i < TF; i++) {
+            float s = 1.f / (1.f + std::exp(-G[i])), silu = G[i] * s;
+            dU[i] = dA[i] * silu;
+            dG[i] = dA[i] * U[i] * s * (1.f + G[i] * (1.f - s));
+        }
+        back(Y.gate, &h2[l * TC], dG.data(), l, TG, dh2.data());
+        back(Y.up, &h2[l * TC], dU.data(), l, TU, dh.data());
+        for (size_t i = 0; i < TC; i++) dh2[i] += dh[i];
+        for (int t = 0; t < T; t++) rmsBack(&xm[l * TC + (size_t)t * C], &dh2[(size_t)t * C], C, (const float*)Y.post.p, r2[(size_t)l * T + t], &dx[(size_t)t * C]);
+        // attention
+        back(Y.o, &ao[l * TQ_], dx.data(), l, TO, dao.data());
+        std::fill(dq.begin(), dq.end(), 0.f); std::fill(dk.begin(), dk.end(), 0.f); std::fill(dv.begin(), dv.end(), 0.f);
+        const float *Q = &qa[l * TQ_], *K = &ka[l * TK_], *V = &va[l * TK_], *Pl = &P[(size_t)l * H * T * T];
+#pragma omp parallel for schedule(static)
+        for (int kvh = 0; kvh < KV; kvh++) {
+            std::vector<float> dp(T);
+            for (int hh = kvh * grp; hh < (kvh + 1) * grp; hh++)
+                for (int i = 0; i < T; i++) {
+                    const float* p = &Pl[((size_t)hh * T + i) * T];
+                    const float* d = &dao[((size_t)i * H + hh) * D];
+                    float dot = 0;
+                    for (int j = 0; j <= i; j++) {
+                        const float* vj = &V[((size_t)j * KV + kvh) * D];
+                        float* dvj = &dv[((size_t)j * KV + kvh) * D];
+                        float s = 0; for (int e = 0; e < D; e++) { s += d[e] * vj[e]; dvj[e] += p[j] * d[e]; }
+                        dp[j] = s; dot += p[j] * s;
+                    }
+                    const float* qi = &Q[((size_t)i * H + hh) * D];
+                    float* dqi = &dq[((size_t)i * H + hh) * D];
+                    for (int j = 0; j <= i; j++) {
+                        float ds = p[j] * (dp[j] - dot) * sc;
+                        const float* kj = &K[((size_t)j * KV + kvh) * D];
+                        float* dkj = &dk[((size_t)j * KV + kvh) * D];
+                        for (int e = 0; e < D; e++) { dqi[e] += ds * kj[e]; dkj[e] += ds * qi[e]; }
+                    }
+                }
+        }
+        // undo rope, then q/k norm
+        for (int t = 0; t < T; t++) {
+            for (int hh = 0; hh < H; hh++) {
+                float* g = &dq[((size_t)t * H + hh) * D];
+                rope(g, D, t, invFreq_.data(), -1.f);
+                if (c_.qkNorm) {
+                    std::vector<float> gin(D, 0.f);
+                    rmsBack(&qr[l * TQ_ + ((size_t)t * H + hh) * D], g, D, (const float*)Y.qn.p, rq[((size_t)l * T + t) * H + hh], gin.data());
+                    memcpy(g, gin.data(), D * 4);
+                }
+            }
+            for (int hh = 0; hh < KV; hh++) {
+                float* g = &dk[((size_t)t * KV + hh) * D];
+                rope(g, D, t, invFreq_.data(), -1.f);
+                if (c_.qkNorm) {
+                    std::vector<float> gin(D, 0.f);
+                    rmsBack(&kr[l * TK_ + ((size_t)t * KV + hh) * D], g, D, (const float*)Y.kn.p, rk[((size_t)l * T + t) * KV + hh], gin.data());
+                    memcpy(g, gin.data(), D * 4);
+                }
+            }
+        }
+        float* H1 = &h1[l * TC];
+        back(Y.q, H1, dq.data(), l, TQ, dh.data());
+        back(Y.k, H1, dk.data(), l, TK, dh2.data());
+        for (size_t i = 0; i < TC; i++) dh[i] += dh2[i];
+        back(Y.v, H1, dv.data(), l, TV, dh2.data());
+        for (size_t i = 0; i < TC; i++) dh[i] += dh2[i];
+        for (int t = 0; t < T; t++) rmsBack(&xin[l * TC + (size_t)t * C], &dh[(size_t)t * C], C, (const float*)Y.in.p, r1[(size_t)l * T + t], &dx[(size_t)t * C]);
+    }
+    (void)buf;
+    return (float)(loss / NP);
+}
+
+float Model::trainStep(const int* tokens, const int* targets, int T, float lr, float clip) {
+    if (!lora_.enabled || L_.empty() || T <= 1) return std::nanf("");
+    for (int i = 0; i < T; i++) if (tokens[i] < 0 || tokens[i] >= c_.vocab) return std::nanf("");
+    std::fill(gA_.begin(), gA_.end(), 0.f);
+    std::fill(gB_.begin(), gB_.end(), 0.f);
+    float loss = trainForwardBackward(tokens, targets, T);
+    if (lr <= 0) return loss;
+    float s = 1.f;
+    if (clip > 0) {
+        double n2 = 0;
+        for (float g : gA_) n2 += (double)g * g;
+        for (float g : gB_) n2 += (double)g * g;
+        if (std::sqrt(n2) > clip) s = (float)(clip / std::sqrt(n2));
+    }
+    tStep_++;
+    const float b1 = 0.9f, b2 = 0.999f, eps = 1e-8f, bc1 = 1.f - std::pow(b1, (float)tStep_), sbc2 = std::sqrt(1.f - std::pow(b2, (float)tStep_));
+    auto adam = [&](std::vector<float>& p, const std::vector<float>& g, std::vector<float>& m, std::vector<float>& v) {
+#pragma omp parallel for schedule(static)
+        for (size_t i = 0; i < p.size(); i++) {
+            float gi = g[i] * s;
+            m[i] = b1 * m[i] + (1 - b1) * gi;
+            v[i] = b2 * v[i] + (1 - b2) * gi * gi;
+            p[i] -= (lr / bc1) * m[i] / (std::sqrt(v[i]) / sbc2 + eps);
+        }
+    };
+    adam(lora_.A, gA_, mA_, vA_);
+    adam(lora_.B, gB_, mB_, vB_);
+    return loss;
+}
+
+// ---------------------------------------------------------------- int8 compression
+std::string quantizeToInt8(const std::vector<std::string>& src, const std::string& dst) {
+    struct Item { std::string name, dt; std::vector<int64_t> shape; const char* p; };
+    std::vector<Item> items;
+    std::vector<std::pair<void*, size_t>> maps;
+    auto cleanup = [&]() { for (auto& m : maps) munmap(m.first, m.second); };
+    for (const auto& path : src) {
+        std::map<std::string, gpt2::StEntry> h; uint64_t ds; std::string err;
+        if (!gpt2::readSafetensorsHeader(path, h, ds, err)) { cleanup(); return err; }
+        int fd = open(path.c_str(), O_RDONLY);
+        if (fd < 0) { cleanup(); return "cannot open " + path; }
+        struct stat sb {}; fstat(fd, &sb);
+        void* m = mmap(nullptr, (size_t)sb.st_size, PROT_READ, MAP_SHARED, fd, 0);
+        close(fd);
+        if (m == MAP_FAILED) { cleanup(); return "mmap failed"; }
+        maps.push_back({m, (size_t)sb.st_size});
+        for (auto& [name, e] : h) {
+            if (e.dtype != "F32" && e.dtype != "F16" && e.dtype != "BF16") { cleanup(); return name + ": cannot compress type " + e.dtype; }
+            items.push_back({name, e.dtype, e.shape, (const char*)m + ds + e.begin});
+        }
+    }
+    // layout: 2-D -> I8 [r,c] + F32 scale [r]; others -> F32
+    std::string header = "{";
+    uint64_t off = 0;
+    struct Out { const Item* it; bool q; uint64_t o, n, so; };
+    std::vector<Out> outs;
+    auto shp = [](const std::vector<int64_t>& s) { std::string r = "["; for (size_t i = 0; i < s.size(); i++) r += (i ? "," : "") + std::to_string(s[i]); return r + "]"; };
+    for (auto& it : items) {
+        uint64_t numel = 1; for (auto d : it.shape) numel *= d;
+        bool q = it.shape.size() == 2;
+        Out o{&it, q, off, numel, 0};
+        if (q) {
+            header += (header.size() > 1 ? "," : "") + std::string("\"") + it.name + "\":{\"dtype\":\"I8\",\"shape\":" + shp(it.shape) + ",\"data_offsets\":[" + std::to_string(off) + "," + std::to_string(off + numel) + "]}";
+            off = (off + numel + 63) / 64 * 64;
+            o.so = off;
+            header += ",\"" + it.name + ".qscale\":{\"dtype\":\"F32\",\"shape\":[" + std::to_string(it.shape[0]) + "],\"data_offsets\":[" + std::to_string(off) + "," + std::to_string(off + it.shape[0] * 4) + "]}";
+            off = (off + it.shape[0] * 4 + 63) / 64 * 64;
+        } else {
+            header += (header.size() > 1 ? "," : "") + std::string("\"") + it.name + "\":{\"dtype\":\"F32\",\"shape\":" + shp(it.shape) + ",\"data_offsets\":[" + std::to_string(off) + "," + std::to_string(off + numel * 4) + "]}";
+            off = (off + numel * 4 + 63) / 64 * 64;
+        }
+        outs.push_back(o);
+    }
+    header += "}";
+    while ((8 + header.size()) % 64) header += ' ';
+    std::string tmp = dst + ".tmp";
+    FILE* f = fopen(tmp.c_str(), "wb");
+    if (!f) { cleanup(); return "cannot create " + tmp; }
+    uint64_t hl = header.size();
+    bool ok = fwrite(&hl, 8, 1, f) == 1 && fwrite(header.data(), 1, hl, f) == hl;
+    const uint64_t base = 8 + hl;
+    auto padTo = [&](uint64_t pos) { long cur = ftell(f); if ((uint64_t)cur < base + pos) { std::vector<char> z(base + pos - cur, 0); ok = ok && fwrite(z.data(), 1, z.size(), f) == z.size(); } };
+    for (auto& o : outs) {
+        const Item& it = *o.it;
+        W w; w.p = it.p; w.dt = it.dt == "F32" ? F32 : it.dt == "F16" ? F16 : BF16;
+        w.rows = o.q ? it.shape[0] : 1; w.cols = o.q ? it.shape[1] : (int64_t)o.n;
+        padTo(o.o);
+        if (o.q) {
+            std::vector<float> row(w.cols), scales(w.rows);
+            std::vector<int8_t> qrow(w.cols);
+            for (int64_t r = 0; r < w.rows && ok; r++) {
+                rowGet(w, r, 0, w.cols, row.data());
+                float mx = 0; for (float v : row) mx = std::max(mx, std::fabs(v));
+                float s = mx > 0 ? mx / 127.f : 1.f;
+                for (int64_t c = 0; c < w.cols; c++) qrow[c] = (int8_t)std::lround(std::max(-127.f, std::min(127.f, row[c] / s)));
+                scales[r] = s;
+                ok = fwrite(qrow.data(), 1, w.cols, f) == (size_t)w.cols;
+            }
+            padTo(o.so);
+            ok = ok && fwrite(scales.data(), 4, w.rows, f) == (size_t)w.rows;
+        } else {
+            std::vector<float> row(w.cols);
+            rowGet(w, 0, 0, w.cols, row.data());
+            ok = ok && fwrite(row.data(), 4, w.cols, f) == (size_t)w.cols;
+        }
+    }
+    cleanup();
+    if (fclose(f) != 0) ok = false;
+    if (!ok) { remove(tmp.c_str()); return "write failed (disk full?)"; }
+    if (rename(tmp.c_str(), dst.c_str()) != 0) return "cannot rename output";
+    return "";
+}
+
+// ---------------------------------------------------------------- benchmark
+std::vector<float> benchmark() {
+    const size_t N = 32u << 20;  // 32M floats = 128 MB per buffer
+    std::vector<float> a(N, 1.f), b(N, 0.f);
+    auto t0 = std::chrono::steady_clock::now();
+    const int reps = 6;
+    for (int r = 0; r < reps; r++) {
+#pragma omp parallel for schedule(static)
+        for (long i = 0; i < (long)N; i += 16384) memcpy(&b[i], &a[i], std::min((size_t)16384, N - i) * 4);
+        a[r] = b[r + 1];
+    }
+    double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    float bw = (float)(2.0 * reps * N * 4 / s / 1e9);
+    const int M = 384;
+    std::vector<float> x(M * M, 0.5f), w(M * M, 0.25f), y(M * M);
+    t0 = std::chrono::steady_clock::now();
+    for (int r = 0; r < 3; r++) {
+#pragma omp parallel for schedule(static)
+        for (int i = 0; i < M; i++)
+            for (int j = 0; j < M; j++) { float acc = 0; const float* xi = &x[i * M]; const float* wj = &w[j * M]; for (int k = 0; k < M; k++) acc += xi[k] * wj[k]; y[i * M + j] = acc; }
+    }
+    s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    float gf = (float)(3.0 * 2.0 * M * M * M / s / 1e9);
+    return {bw, gf + y[7] * 0.f};
+}
+
+}  // namespace lm

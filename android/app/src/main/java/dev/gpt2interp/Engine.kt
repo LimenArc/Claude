@@ -28,15 +28,24 @@ object Native {
     external fun trainInit(h: Long): String
     external fun trainStep(h: Long, tokens: IntArray, b: Int, t: Int, lr: Float, clip: Float): Float
     external fun trainRestore(h: Long)
-    external fun qwenCreate(): Long
-    external fun qwenLoad(h: Long, paths: Array<String>, ctx: Int): String
-    external fun qwenForward(h: Long, tokens: IntArray, start: Int): FloatArray?
-    external fun qwenLastError(h: Long): String
-    external fun qwenCtx(h: Long): Int
-    external fun qwenCapture(h: Long, on: Boolean)
-    external fun qwenLastMlp(h: Long): FloatArray
-    external fun qwenShape(h: Long): IntArray
-    external fun qwenDestroy(h: Long)
+    external fun lmCreate(): Long
+    external fun lmDestroy(h: Long)
+    external fun lmLoad(h: Long, paths: Array<String>, ctx: Int, cfg: FloatArray): String
+    external fun lmForward(h: Long, tokens: IntArray, start: Int): FloatArray?
+    external fun lmLastError(h: Long): String
+    external fun lmCtx(h: Long): Int
+    external fun lmCapture(h: Long, on: Boolean)
+    external fun lmLastMlp(h: Long): FloatArray
+    external fun lmShape(h: Long): IntArray
+    external fun lmLoraInit(h: Long, r: Int, alpha: Float, seed: Int)
+    external fun lmLoraEnable(h: Long, on: Boolean)
+    external fun lmLoraClear(h: Long)
+    external fun lmLoraGet(h: Long): FloatArray
+    external fun lmLoraSet(h: Long, params: FloatArray): Boolean
+    external fun lmTrainStep(h: Long, tokens: IntArray, targets: IntArray, lr: Float, clip: Float): Float
+    external fun lmConnect(h: Long, la: Int, a: IntArray, lb: Int, b: IntArray): FloatArray
+    external fun lmQuantize(paths: Array<String>, dst: String): String
+    external fun lmBenchmark(): FloatArray
 }
 
 /**
@@ -44,6 +53,7 @@ object Native {
  * (which keeps a KV cache and hook settings) is never used by two threads at once.
  */
 class Engine(private val handle: Long) {
+    val handleForWeb: Long get() = handle
     companion object {
         val dispatcher = Executors.newSingleThreadExecutor { r -> Thread(r, "gpt2-engine") }.asCoroutineDispatcher()
     }
@@ -82,15 +92,31 @@ class Engine(private val handle: Long) {
         withContext(dispatcher) { Native.addIntervention(handle, hook, op, row, start, len, values, scale) }
 }
 
-/** The Qwen3 chat model. Shares the engine thread with GPT-2 so the two never run at the same time. */
-class ChatEngine(private val handle: Long) {
-    val ctx: Int = Native.qwenCtx(handle)
-    val shape: IntArray = Native.qwenShape(handle)  // layers, MLP width, vocab
+/**
+ * A loaded Llama/Qwen-family model (general C++ engine). Shares the engine thread with GPT-2, so only one
+ * computation runs at a time. Call destroy() to free its memory.
+ */
+class LmEngine(private val handle: Long) {
+    val ctx: Int = Native.lmCtx(handle)
+    private val s: IntArray = Native.lmShape(handle)
+    val layers get() = s[0]
+    val inter get() = s[1]
+    val vocab get() = s[2]
+    val hidden get() = s[3]
     suspend fun forward(tokens: IntArray, start: Int): FloatArray = withContext(Engine.dispatcher) {
-        Native.qwenForward(handle, tokens, start) ?: throw IllegalStateException(Native.qwenLastError(handle))
+        Native.lmForward(handle, tokens, start) ?: throw IllegalStateException(Native.lmLastError(handle))
     }
-    suspend fun capture(on: Boolean) = withContext(Engine.dispatcher) { Native.qwenCapture(handle, on) }
-    suspend fun lastMlp(): FloatArray = withContext(Engine.dispatcher) { Native.qwenLastMlp(handle) }
+    suspend fun capture(on: Boolean) = withContext(Engine.dispatcher) { Native.lmCapture(handle, on) }
+    suspend fun lastMlp(): FloatArray = withContext(Engine.dispatcher) { Native.lmLastMlp(handle) }
+    suspend fun connect(la: Int, a: IntArray, lb: Int, b: IntArray): FloatArray = withContext(Engine.dispatcher) { Native.lmConnect(handle, la, a, lb, b) }
+    suspend fun loraInit(r: Int, alpha: Float, seed: Int) = withContext(Engine.dispatcher) { Native.lmLoraInit(handle, r, alpha, seed) }
+    suspend fun loraEnable(on: Boolean) = withContext(Engine.dispatcher) { Native.lmLoraEnable(handle, on) }
+    suspend fun loraClear() = withContext(Engine.dispatcher) { Native.lmLoraClear(handle) }
+    suspend fun loraGet(): FloatArray = withContext(Engine.dispatcher) { Native.lmLoraGet(handle) }
+    suspend fun loraSet(p: FloatArray): Boolean = withContext(Engine.dispatcher) { Native.lmLoraSet(handle, p) }
+    suspend fun trainStep(tokens: IntArray, targets: IntArray, lr: Float, clip: Float): Float =
+        withContext(Engine.dispatcher) { Native.lmTrainStep(handle, tokens, targets, lr, clip) }
+    suspend fun destroy() = withContext(Engine.dispatcher) { Native.lmDestroy(handle) }
 }
 
 object Sampling {

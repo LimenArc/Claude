@@ -27,11 +27,11 @@ object ModelFiles {
     fun aligned(dir: File) = File(dir, "gpt2_aligned.bin")
 
     /** Downloads (resuming a partial file if there is one), retrying a few times on network errors. */
-    suspend fun download(part: File, url: String = URL_STR, size: Long = SIZE, onProgress: (Long) -> Unit) = withContext(Dispatchers.IO) {
+    suspend fun download(part: File, url: String = URL_STR, size: Long = SIZE, token: String? = null, onProgress: (Long) -> Unit) = withContext(Dispatchers.IO) {
         var attempt = 0
         while (true) {
             try {
-                downloadOnce(part, url, size, onProgress)
+                downloadOnce(part, url, size, token, onProgress)
                 return@withContext
             } catch (e: IOException) {
                 if (++attempt >= 6) throw e
@@ -40,16 +40,11 @@ object ModelFiles {
         }
     }
 
-    private suspend fun downloadOnce(part: File, url: String, size: Long, onProgress: (Long) -> Unit) {
+    private suspend fun downloadOnce(part: File, url: String, size: Long, token: String?, onProgress: (Long) -> Unit) {
         var have = if (part.exists()) part.length() else 0L
         if (have == size) return
         if (have > size) { part.delete(); have = 0 }
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 30_000
-            readTimeout = 60_000
-            instanceFollowRedirects = true
-            if (have > 0) setRequestProperty("Range", "bytes=$have-")
-        }
+        val conn = open(url, token, if (have > 0) "bytes=$have-" else null)
         try {
             val append = when (val code = conn.responseCode) {
                 206 -> true
@@ -76,6 +71,44 @@ object ModelFiles {
         } finally {
             conn.disconnect()
         }
+    }
+
+    /**
+     * Opens a URL following redirects by hand: the Range header is kept on every hop, and the Hugging Face
+     * token is only ever sent to huggingface.co (never to the file servers it redirects to).
+     */
+    fun open(url: String, token: String?, range: String?): HttpURLConnection {
+        var u = URL(url)
+        repeat(8) {
+            val c = (u.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 30_000
+                readTimeout = 60_000
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", "gpt2-interp-android")
+                if (range != null) setRequestProperty("Range", range)
+                if (!token.isNullOrBlank() && (u.host == "huggingface.co" || u.host.endsWith(".huggingface.co")))
+                    setRequestProperty("Authorization", "Bearer $token")
+            }
+            val code = c.responseCode
+            if (code in 300..399) {
+                val loc = c.getHeaderField("Location") ?: throw IOException("redirect without a location")
+                c.disconnect()
+                u = URL(u, loc)
+            } else {
+                if (code == 401 || code == 403) { c.disconnect(); throw IOException("access denied (HTTP $code): this model is gated. Accept its terms on Hugging Face and add your token in Library.") }
+                return c
+            }
+        }
+        throw IOException("too many redirects")
+    }
+
+    /** Downloads a small text file (config, tokenizer) fully into memory. */
+    fun fetchText(url: String, token: String?): String {
+        val c = open(url, token, null)
+        try {
+            if (c.responseCode !in 200..299) throw IOException("HTTP ${c.responseCode} for $url")
+            return c.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
+        } finally { c.disconnect() }
     }
 
     suspend fun sha256(f: File, onProgress: (Float) -> Unit): String = withContext(Dispatchers.IO) {

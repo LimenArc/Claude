@@ -46,96 +46,12 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
-// ---------------------------------------------------------------- Chat
 @Composable
-fun ChatScreen(vm: AppViewModel) {
-    LaunchedEffect(Unit) { vm.checkChat() }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) vm.importChatFiles(uris)
-    }
-    val importButton: @Composable () -> Unit = {
-        OutlinedButton(onClick = { picker.launch(arrayOf("*/*")) }) { Text("Import files I downloaded") }
-        Text("Pick the .safetensors file(s) you downloaded with your browser (you can select several). They are copied " +
-            "into the app and checked; afterwards you can delete them from Downloads to free space.",
-            style = MaterialTheme.typography.bodySmall)
-    }
-    val scroll = rememberScrollState()
-    LaunchedEffect(vm.chatMessages.size, vm.chatMessages.lastOrNull()) { scroll.animateScrollTo(scroll.maxValue) }
-    Column(Modifier.fillMaxSize()) {
-        Column(Modifier.weight(1f).verticalScroll(scroll)) {
-            Spacer(Modifier.height(8.dp))
-            Text("Chat: Qwen3-1.7B", style = MaterialTheme.typography.titleLarge)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Model:")
-                for (v in QwenFiles.VARIANTS) ChoiceButton(v.label, vm.chatVariant == v) { vm.selectVariant(v) }
-            }
-            if (vm.chatVariant == QwenFiles.ABLITERATED) Text("Abliterated: the same model with its \"refusal direction\" " +
-                "removed from the weights. Switch back and forth with the same question to compare their thinking.",
-                style = MaterialTheme.typography.bodySmall)
-            Text("A chat model that thinks out loud before answering. It runs fully on this phone: our own C++ " +
-                "forward pass, no internet after the download.", style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.height(8.dp))
-            when (val s = vm.chatState) {
-                ModelState.Ready -> Unit
-                ModelState.Checking -> Text("Checking…")
-                is ModelState.NeedsDownload -> {
-                    val v = vm.chatVariant
-                    if (v.gated) GatedSteps(v, importButton) else {
-                        Text("The ${v.label.lowercase()} model is ${v.total / 1_000_000} MB, downloaded once from Hugging Face. " +
-                            "Needs about 4 GB of free storage and about 5 GB of free memory when running. Wi-Fi recommended.")
-                        if (s.partialBytes > 0) Text("Downloaded so far: ${s.partialBytes / 1_000_000} MB")
-                        Button(onClick = vm::setUpChat) { Text(if (s.partialBytes > 0) "Resume download" else "Download chat model") }
-                        importButton()
-                    }
-                }
-                is ModelState.Downloading -> {
-                    val total = vm.chatVariant.total
-                    val frac = s.bytes.toFloat() / total
-                    Text("Downloading… ${s.bytes / 1_000_000} / ${total / 1_000_000} MB (${(frac * 100).roundToInt()}%)")
-                    LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth())
-                    Text("Keep the app open. If it is interrupted it resumes where it stopped.", style = MaterialTheme.typography.bodySmall)
-                    OutlinedButton(onClick = vm::cancelChatSetup) { Text("Cancel") }
-                }
-                is ModelState.Working -> {
-                    Text(s.label)
-                    if (s.progress != null) LinearProgressIndicator(progress = { s.progress }, modifier = Modifier.fillMaxWidth())
-                    else LinearProgressIndicator(Modifier.fillMaxWidth())
-                }
-                is ModelState.Failed -> {
-                    Text(s.message, color = MaterialTheme.colorScheme.error)
-                    if (vm.chatVariant.gated) GatedSteps(vm.chatVariant, importButton) else {
-                        Button(onClick = vm::setUpChat) { Text("Retry") }
-                        importButton()
-                    }
-                }
-            }
-            if (vm.chatState == ModelState.Ready && vm.chatMessages.isEmpty()) {
-                Text("Say something. With Think on, you will see its reasoning first, then the answer.",
-                    style = MaterialTheme.typography.bodyMedium)
-            }
-            for (m in vm.chatMessages) ChatBubble(m)
-            Spacer(Modifier.height(8.dp))
-        }
-        if (vm.chatState == ModelState.Ready) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                ChoiceButton(if (vm.chatThink) "Think: on" else "Think: off", vm.chatThink) { vm.chatThink = !vm.chatThink }
-                OutlinedButton(onClick = vm::newChat, enabled = !vm.chatBusy) { Text("New chat") }
-            }
-            Row(Modifier.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(vm.chatInput, { vm.chatInput = it }, Modifier.weight(1f), placeholder = { Text("Message") }, maxLines = 5)
-                Spacer(Modifier.padding(4.dp))
-                if (vm.chatBusy) Button(onClick = vm::stopChat) { Text("Stop") }
-                else Button(onClick = vm::sendChat, enabled = vm.chatInput.isNotBlank()) { Text("Send") }
-            }
-        }
-    }
-}
-
-@Composable
-fun ChatBubble(m: AppViewModel.ChatMsg) {
+fun ChatBubble(m: ChatMsg) {
     val bg = if (m.user) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
     Box(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = if (m.user) Alignment.CenterEnd else Alignment.CenterStart) {
         Column(Modifier.widthIn(max = 640.dp).background(bg, RoundedCornerShape(14.dp)).padding(12.dp)) {
+            if (m.label.isNotEmpty()) Text(m.label, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
             if (!m.user && m.thinking.isNotEmpty()) {
                 var open by remember { mutableStateOf(true) }
                 Text((if (open) "▾ " else "▸ ") + "Thinking" + if (!m.done && m.text.isEmpty()) "…" else "",
@@ -153,19 +69,6 @@ fun ChatBubble(m: AppViewModel.ChatMsg) {
             if (!m.user && m.stats.isNotEmpty()) Text(m.stats, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
-}
-
-/** How to get a gated model: accept the terms in the browser, download there, then import. */
-@Composable
-fun GatedSteps(v: QwenFiles.Variant, importButton: @Composable () -> Unit) {
-    val uri = androidx.compose.ui.platform.LocalUriHandler.current
-    Text("This model is gated on Hugging Face, so it is downloaded in your browser:", fontWeight = FontWeight.Medium)
-    Text("1. Open its page, log in to Hugging Face and accept the terms.")
-    OutlinedButton(onClick = { uri.openUri(v.page) }) { Text("Open model page") }
-    Text("2. Download the model file (${v.total / 1_000_000} MB, Wi-Fi recommended). Wait until it has finished.")
-    for (sh in v.shards) OutlinedButton(onClick = { uri.openUri(sh.url) }) { Text("Download ${sh.name}") }
-    Text("3. Come back here and import it:")
-    importButton()
 }
 
 // ---------------------------------------------------------------- Train

@@ -81,7 +81,7 @@ object CrashLog {
     fun clear(ctx: Context) { file(ctx).delete() }
 }
 
-object BuildConfigInfo { const val version = "v4.3" }
+object BuildConfigInfo { const val version = "v5.0" }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -106,11 +106,11 @@ fun AppTheme(content: @Composable () -> Unit) {
 
 @Composable
 fun App(vm: AppViewModel) {
-    var tab by rememberSaveable { mutableIntStateOf(3) }
+    var tab by rememberSaveable { mutableIntStateOf(2) }
     // Keep the screen on while the model downloads or is being prepared.
     val view = LocalView.current
     val busySetup = vm.modelState is ModelState.Downloading || vm.modelState is ModelState.Working ||
-        vm.chatState is ModelState.Downloading || vm.chatState is ModelState.Working || vm.training || vm.chatBusy
+        vm.hub.task != null || vm.hub.training || vm.hub.chatBusy || vm.training
     DisposableEffect(busySetup) {
         view.keepScreenOn = busySetup
         onDispose { view.keepScreenOn = false }
@@ -119,18 +119,21 @@ fun App(vm: AppViewModel) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             @Suppress("DEPRECATION")
             ScrollableTabRow(selectedTabIndex = tab, edgePadding = 8.dp) {
-                listOf("Model", "Chat", "Generate", "Internals", "Train", "Self-test").forEachIndexed { i, title ->
+                listOf("Device", "Library", "Chat", "Agents", "GPT-2", "Generate", "Internals", "Train", "Self-test").forEachIndexed { i, title ->
                     Tab(selected = tab == i, onClick = { tab = i }, text = { Text(title) })
                 }
             }
             Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
                 when (tab) {
-                    0 -> ModelScreen(vm)
-                    1 -> ChatScreen(vm)
-                    2 -> GenerateScreen(vm) { tab = 0 }
-                    3 -> InternalsScreen(vm) { tab = 0 }
-                    4 -> TrainScreen(vm) { tab = 0 }
-                    else -> SelfTestScreen(vm) { tab = 0 }
+                    0 -> DeviceScreen(vm) { tab = 2 }
+                    1 -> LibraryScreen(vm)
+                    2 -> ChatScreen(vm) { tab = 1 }
+                    3 -> AgentsScreen(vm, { tab = 2 }, { tab = 1 })
+                    4 -> ModelScreen(vm)
+                    5 -> GenerateScreen(vm) { tab = 4 }
+                    6 -> InternalsScreen(vm) { tab = 4 }
+                    7 -> TrainScreen(vm) { tab = 4 }
+                    else -> SelfTestScreen(vm) { tab = 4 }
                 }
             }
         }

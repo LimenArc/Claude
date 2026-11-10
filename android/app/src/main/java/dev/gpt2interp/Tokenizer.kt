@@ -20,7 +20,7 @@ class Gpt2Tokenizer(
     private val pattern: Pattern = PATTERN,
     private val specials: Map<String, Int> = mapOf(EOT_TEXT to EOT_ID),
     private val nfc: Boolean = false,
-) {
+) : TextTokenizer {
     companion object {
         const val EOT_ID = 50256
         const val EOT_TEXT = "<|endoftext|>"
@@ -79,7 +79,7 @@ class Gpt2Tokenizer(
     }
 
     @Synchronized
-    fun encode(text: String): IntArray {
+    override fun encode(text: String): IntArray {
         val out = ArrayList<Int>()
         var pos = 0
         val m = specialPattern?.matcher(text)
@@ -131,7 +131,7 @@ class Gpt2Tokenizer(
     }
 
     /** Turns token ids back into text. Incomplete UTF-8 sequences become "�". */
-    fun decode(ids: IntArray): String {
+    override fun decode(ids: IntArray): String {
         val bytes = ByteArrayOutputStream()
         for (id in ids) {
             val sp = specialById[id]
@@ -142,5 +142,6 @@ class Gpt2Tokenizer(
         return String(bytes.toByteArray(), Charsets.UTF_8)
     }
 
-    fun tokenText(id: Int): String = decode(intArrayOf(id))
+    override fun tokenText(id: Int): String = decode(intArrayOf(id))
+    override fun idOf(token: String): Int? = specials[token] ?: encoder[token]
 }

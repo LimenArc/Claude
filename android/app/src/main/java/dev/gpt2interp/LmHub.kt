@@ -1,0 +1,745 @@
+package dev.gpt2interp
+
+import android.app.Application
+import android.content.Context
+import android.net.Uri
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.coroutines.coroutineContext
+import kotlin.math.roundToInt
+
+val SUPPORTED_ARCHS = setOf("LlamaForCausalLM", "Qwen2ForCausalLM", "Qwen3ForCausalLM", "MistralForCausalLM")
+
+data class ChatMsg(val user: Boolean, val thinking: String, val text: String, val stats: String = "", val done: Boolean = true, val label: String = "")
+data class TaskState(val label: String, val progress: Float? = null)
+
+/** A model installed on the phone (filesDir/models/<id>/meta.json). */
+data class ModelEntry(
+    val id: String, val repo: String, val label: String, val files: List<String>, val params: Long, val dtype: String,
+    val arch: String, val cfg: FloatArray, val eos: List<Int>, val template: String, val think: Boolean, val tokenizer: String,
+    val layers: Int, val hidden: Int, val inter: Int, val heads: Int, val kvHeads: Int, val headDim: Int, val vocab: Int, val maxCtx: Int,
+) {
+    fun dir(root: File) = File(root, "models/$id")
+    fun need(ctx: Int) = Estimator.need(params, dtype, layers, kvHeads, headDim, hidden, inter, heads, vocab, ctx)
+    val sizeLabel: String get() = if (params >= 1e9) "%.1fB".format(params / 1e9) else "${params / 1_000_000}M"
+    fun toJson() = JSONObject().apply {
+        put("id", id); put("repo", repo); put("label", label); put("files", JSONArray(files)); put("params", params); put("dtype", dtype)
+        put("arch", arch); put("cfg", JSONArray(cfg.map { it.toDouble() })); put("eos", JSONArray(eos)); put("template", template)
+        put("think", think); put("tokenizer", tokenizer); put("layers", layers); put("hidden", hidden); put("inter", inter)
+        put("heads", heads); put("kvHeads", kvHeads); put("headDim", headDim); put("vocab", vocab); put("maxCtx", maxCtx)
+    }
+    companion object {
+        fun fromJson(o: JSONObject) = ModelEntry(
+            o.getString("id"), o.getString("repo"), o.getString("label"),
+            o.getJSONArray("files").let { a -> List(a.length()) { a.getString(it) } }, o.getLong("params"), o.getString("dtype"),
+            o.getString("arch"), o.getJSONArray("cfg").let { a -> FloatArray(a.length()) { a.getDouble(it).toFloat() } },
+            o.getJSONArray("eos").let { a -> List(a.length()) { a.getInt(it) } }, o.getString("template"), o.getBoolean("think"),
+            o.getString("tokenizer"), o.getInt("layers"), o.getInt("hidden"), o.getInt("inter"), o.getInt("heads"),
+            o.getInt("kvHeads"), o.getInt("headDim"), o.getInt("vocab"), o.optInt("maxCtx", 4096),
+        )
+
+        /** Builds an entry from a Hugging Face config.json. */
+        fun fromConfig(id: String, repo: String, label: String, files: List<String>, params: Long, dtype: String, config: JSONObject,
+                       template: String, think: Boolean, tokenizer: String, extraEos: List<Int>): ModelEntry {
+            val arch = config.optJSONArray("architectures")?.optString(0) ?: "?"
+            val heads = config.getInt("num_attention_heads")
+            val hidden = config.getInt("hidden_size")
+            val headDim = config.optInt("head_dim", 0).takeIf { it > 0 } ?: (hidden / heads)
+            val rs = config.optJSONObject("rope_scaling")
+            val rtype = if (rs != null && (rs.optString("rope_type") == "llama3" || rs.optString("type") == "llama3")) 1f else 0f
+            val cfg = floatArrayOf(
+                config.optDouble("rope_theta", 10000.0).toFloat(), config.optDouble("rms_norm_eps", 1e-6).toFloat(), rtype,
+                rs?.optDouble("factor", 1.0)?.toFloat() ?: 1f, rs?.optDouble("low_freq_factor", 1.0)?.toFloat() ?: 1f,
+                rs?.optDouble("high_freq_factor", 4.0)?.toFloat() ?: 4f, rs?.optDouble("original_max_position_embeddings", 8192.0)?.toFloat() ?: 8192f,
+                heads.toFloat(), config.optInt("head_dim", 0).toFloat(),
+            )
+            val eos = ArrayList<Int>(extraEos)
+            when (val e = config.opt("eos_token_id")) { is Int -> eos += e; is JSONArray -> for (i in 0 until e.length()) eos += e.getInt(i) }
+            return ModelEntry(id, repo, label, files, params, dtype, arch, cfg, eos.distinct(), template, think, tokenizer,
+                config.getInt("num_hidden_layers"), hidden, config.getInt("intermediate_size"), heads,
+                config.optInt("num_key_value_heads", heads), headDim, config.getInt("vocab_size"), config.optInt("max_position_embeddings", 4096))
+        }
+    }
+}
+
+/** A model found on Hugging Face. */
+data class RemoteModel(val repo: String, val arch: String, val params: Long, val dtype: String, val gated: Boolean, val downloads: Long) {
+    val supported get() = arch in SUPPORTED_ARCHS
+    val sizeLabel: String get() = if (params >= 1e9) "%.1fB".format(params / 1e9) else "${params / 1_000_000}M"
+}
+
+/** A custom agent: a persona + example conversations baked into a base model with LoRA. */
+data class Agent(val id: String, val name: String, val base: String, val persona: String, val examples: String,
+                 val r: Int = 8, val alpha: Float = 16f, val trainedSteps: Int = 0, val losses: List<Float> = emptyList()) {
+    fun toJson() = JSONObject().apply {
+        put("id", id); put("name", name); put("base", base); put("persona", persona); put("examples", examples)
+        put("r", r); put("alpha", alpha.toDouble()); put("trainedSteps", trainedSteps); put("losses", JSONArray(losses.map { it.toDouble() }))
+    }
+    companion object {
+        fun fromJson(o: JSONObject) = Agent(o.getString("id"), o.getString("name"), o.getString("base"), o.getString("persona"),
+            o.getString("examples"), o.optInt("r", 8), o.optDouble("alpha", 16.0).toFloat(), o.optInt("trainedSteps", 0),
+            o.optJSONArray("losses")?.let { a -> List(a.length()) { a.getDouble(it).toFloat() } } ?: emptyList())
+    }
+}
+
+private val RECOMMENDED = listOf(
+    "HuggingFaceTB/SmolLM2-135M-Instruct", "HuggingFaceTB/SmolLM2-360M-Instruct", "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+    "Qwen/Qwen3-0.6B", "Qwen/Qwen3-1.7B", "Qwen/Qwen3-4B", "Qwen/Qwen2.5-0.5B-Instruct", "Qwen/Qwen2.5-1.5B-Instruct",
+    "Qwen/Qwen2.5-3B-Instruct", "unsloth/Llama-3.2-1B-Instruct", "unsloth/Llama-3.2-3B-Instruct",
+    "huihui-ai/Qwen3-1.7B-abliterated", "huihui-ai/Qwen3-4B-abliterated", "huihui-ai/Llama-3.2-3B-Instruct-abliterated",
+)
+
+private val DRAFT_QUESTIONS = listOf(
+    "Who are you?", "What can you help me with?", "Tell me something interesting.", "How was your day?",
+    "Give me one piece of advice.", "What do you think about the ocean?", "Describe yourself in three words.",
+    "What's something you would never do?",
+)
+
+class LmHub(private val app: Application, private val scope: CoroutineScope, private val lock: Mutex) {
+    private val root: File = app.filesDir
+    private val prefs = app.getSharedPreferences("lmhub", Context.MODE_PRIVATE)
+
+    // ================================================================ device
+    var device by mutableStateOf<DeviceProfile?>(null); private set
+    var benchRunning by mutableStateOf(false); private set
+    fun refreshDevice() { device = DeviceProfiler.profile(app, prefs) }
+
+    fun runBenchmark() {
+        if (benchRunning) return
+        benchRunning = true
+        scope.launch {
+            try {
+                lock.withLock {
+                    val b = withContext(Engine.dispatcher) { Native.lmBenchmark() }
+                    prefs.edit().putFloat("bw", b[0]).putFloat("gflops", b[1]).apply()
+                }
+            } finally { benchRunning = false; refreshDevice() }
+        }
+    }
+
+    // ================================================================ installed models
+    val installed = mutableStateListOf<ModelEntry>()
+    var task by mutableStateOf<TaskState?>(null); private set
+    var taskError by mutableStateOf<String?>(null)
+    private var taskJob: Job? = null
+
+    fun refreshInstalled() {
+        migrateLegacy()
+        val list = File(root, "models").listFiles()?.mapNotNull { d ->
+            runCatching { ModelEntry.fromJson(JSONObject(File(d, "meta.json").readText())) }.getOrNull()
+                ?.takeIf { e -> e.files.all { File(d, it).exists() } }
+        }?.sortedBy { it.params } ?: emptyList()
+        installed.clear(); installed += list
+        agents.clear()
+        agents += File(root, "agents").listFiles()?.mapNotNull { d -> runCatching { Agent.fromJson(JSONObject(File(d, "agent.json").readText())) }.getOrNull() }
+            ?.sortedBy { it.name } ?: emptyList()
+    }
+
+    /** Moves Qwen3-1.7B files from the v4 layout into the model store (no re-download). */
+    private fun migrateLegacy() {
+        val qwenCfg = floatArrayOf(1_000_000f, 1e-6f, 0f, 1f, 1f, 4f, 8192f, 16f, 128f)
+        fun legacy(id: String, repo: String, label: String, moves: List<Pair<String, String>>) {
+            val d = File(root, "models/$id")
+            val olds = moves.map { File(root, it.first) }
+            if (File(d, "meta.json").exists() || olds.any { !it.exists() }) return
+            d.mkdirs()
+            moves.forEach { (from, to) -> File(root, from).renameTo(File(d, to)) }
+            val e = ModelEntry(id, repo, label, moves.map { it.second }, 2_031_739_904L, "BF16", "Qwen3ForCausalLM", qwenCfg,
+                listOf(151645, 151643), "chatml", true, "qwen-assets", 28, 2048, 6144, 16, 8, 128, 151936, 40960)
+            File(d, "meta.json").writeText(e.toJson().toString())
+        }
+        legacy("Qwen--Qwen3-1.7B", "Qwen/Qwen3-1.7B", "Qwen3 1.7B",
+            listOf("qwen3-model-00001-of-00002.safetensors" to "model-00001-of-00002.safetensors", "qwen3-model-00002-of-00002.safetensors" to "model-00002-of-00002.safetensors"))
+        legacy("huihui-ai--Qwen3-1.7B-abliterated", "huihui-ai/Qwen3-1.7B-abliterated", "Qwen3 1.7B abliterated",
+            listOf("qwen3-abl-model.safetensors" to "model.safetensors"))
+    }
+
+    fun cancelTask() { taskJob?.cancel() }
+
+    fun delete(e: ModelEntry) {
+        scope.launch {
+            lock.withLock {
+                if (loadedEntry?.id == e.id) unload()
+                e.dir(root).deleteRecursively()
+            }
+            refreshInstalled()
+        }
+    }
+
+    /** Rewrites a model in 8-bit (about half the size) when it does not fit at 16-bit. */
+    fun compress(e: ModelEntry) {
+        if (taskJob?.isActive == true || e.dtype == "I8") return
+        taskJob = scope.launch {
+            taskError = null
+            try {
+                val d = e.dir(root)
+                val need = (e.params * 1.05).toLong() + 200_000_000L
+                require(root.usableSpace > need) { "Not enough free storage to compress (needs ${Estimator.gb(need)})." }
+                task = TaskState("Compressing ${e.label} to 8-bit (one time, a few minutes)…")
+                lock.withLock {
+                    if (loadedEntry?.id == e.id) unload()
+                    val err = withContext(Dispatchers.IO) { Native.lmQuantize(e.files.map { File(d, it).absolutePath }.toTypedArray(), File(d, "model-q8.safetensors").absolutePath) }
+                    require(err.isEmpty()) { err }
+                }
+                e.files.forEach { File(d, it).delete() }
+                File(d, "meta.json").writeText(e.copy(files = listOf("model-q8.safetensors"), dtype = "I8", label = e.label.removeSuffix(" (8-bit)") + " (8-bit)").toJson().toString())
+            } catch (x: CancellationException) { throw x } catch (x: Exception) { taskError = "Compression failed: ${x.message}" } finally { task = null; refreshInstalled() }
+        }
+    }
+
+    // ================================================================ library (Hugging Face)
+    var hfToken by mutableStateOf(prefs.getString("hf_token", "") ?: "")
+    fun saveToken(t: String) { hfToken = t.trim(); prefs.edit().putString("hf_token", hfToken).apply() }
+    var query by mutableStateOf("")
+    val results = mutableStateListOf<RemoteModel>()
+    var searching by mutableStateOf(false); private set
+    var libError by mutableStateOf<String?>(null)
+
+    private fun parseRemote(o: JSONObject): RemoteModel {
+        val st = o.optJSONObject("safetensors")
+        val p = st?.optJSONObject("parameters")
+        val dtype = p?.keys()?.asSequence()?.maxByOrNull { p.getLong(it) } ?: "BF16"
+        val g = o.opt("gated")
+        return RemoteModel(o.getString("id"), o.optJSONObject("config")?.optJSONArray("architectures")?.optString(0) ?: "?",
+            st?.optLong("total", 0L) ?: 0L, dtype, g != null && g != false && g.toString() != "false", o.optLong("downloads", 0L))
+    }
+
+    fun search(q: String) {
+        searching = true; libError = null
+        scope.launch {
+            try {
+                val list = withContext(Dispatchers.IO) {
+                    if (q.isBlank()) RECOMMENDED.map { id ->
+                        async { runCatching { parseRemote(JSONObject(ModelFiles.fetchText("https://huggingface.co/api/models/$id", hfToken))) }.getOrNull() }
+                    }.awaitAll().filterNotNull()
+                    else {
+                        val url = "https://huggingface.co/api/models?search=" + Uri.encode(q.trim()) +
+                            "&filter=text-generation&sort=downloads&direction=-1&limit=40&expand[]=safetensors&expand[]=config&expand[]=gated&expand[]=downloads"
+                        val a = JSONArray(ModelFiles.fetchText(url, hfToken))
+                        List(a.length()) { parseRemote(a.getJSONObject(it)) }.filter { it.params > 0 }
+                    }
+                }
+                results.clear(); results += list
+            } catch (e: Exception) {
+                libError = "Could not reach Hugging Face: ${e.message}"
+            } finally { searching = false }
+        }
+    }
+
+    /** Downloads config, tokenizer and weights of a supported model (resumable, SHA-256 checked), optionally compressing to 8-bit. */
+    fun install(m: RemoteModel, compressAfter: Boolean) {
+        if (taskJob?.isActive == true) return
+        taskJob = scope.launch {
+            taskError = null
+            val id = m.repo.replace("/", "--")
+            val d = File(root, "models/$id").apply { mkdirs() }
+            try {
+                task = TaskState("Checking ${m.repo}…")
+                val info = withContext(Dispatchers.IO) { JSONObject(ModelFiles.fetchText("https://huggingface.co/api/models/${m.repo}?blobs=true", hfToken)) }
+                val rev = info.getString("sha")
+                val sib = info.getJSONArray("siblings")
+                val files = List(sib.length()) { sib.getJSONObject(it) }
+                fun url(f: String) = "https://huggingface.co/${m.repo}/resolve/$rev/$f"
+                val config = JSONObject(withContext(Dispatchers.IO) { ModelFiles.fetchText(url("config.json"), hfToken) })
+                val arch = config.optJSONArray("architectures")?.optString(0) ?: "?"
+                require(arch in SUPPORTED_ARCHS) { "$arch models are not supported yet (supported: Llama, Qwen2/2.5, Qwen3, Mistral-style)." }
+                val tokJson = withContext(Dispatchers.IO) { ModelFiles.fetchText(url("tokenizer.json"), hfToken) }
+                val tok = try { withContext(Dispatchers.Default) { HfTokenizer(tokJson) } } catch (e: UnsupportedOperationException) {
+                    throw IllegalArgumentException("This model's tokenizer is not supported yet (${e.message}).")
+                }
+                val weights = files.filter { f -> f.getString("rfilename").let { it.endsWith(".safetensors") && !it.contains("/") } }
+                require(weights.isNotEmpty()) { "No .safetensors weights in this repository." }
+                val total = weights.sumOf { it.optLong("size", 0L) }
+                val extra = if (compressAfter) total / 2 else 0L
+                require(root.usableSpace > total + extra + 300_000_000L) { "Not enough free storage: needs about ${Estimator.gb(total + extra)}." }
+                File(d, "tokenizer.json").writeText(tokJson)
+                File(d, "config.json").writeText(config.toString())
+                var done = 0L
+                for (f in weights) {
+                    val name = f.getString("rfilename")
+                    val size = f.optLong("size", 0L)
+                    val sha = f.optJSONObject("lfs")?.optString("sha256")
+                    val final = File(d, name)
+                    if (final.length() == size) { done += size; continue }
+                    val part = File(d, "$name.part")
+                    ModelFiles.download(part, url(name), size, hfToken) { task = TaskState("Downloading ${m.repo} (${Estimator.gb(done + it)} of ${Estimator.gb(total)})", (done + it).toFloat() / total) }
+                    if (sha != null) {
+                        val h = ModelFiles.sha256(part) { task = TaskState("Checking $name…", it) }
+                        if (h != sha) { part.delete(); error("$name was corrupted during download and has been deleted. Please try again.") }
+                    }
+                    part.renameTo(final)
+                    done += size
+                }
+                val template = when {
+                    tok.idOf("<|im_start|>") != null -> "chatml"
+                    tok.idOf("<|start_header_id|>") != null -> "llama3"
+                    else -> "plain"
+                }
+                val think = template == "chatml" && tok.idOf("<think>") != null && arch == "Qwen3ForCausalLM"
+                val endTok = when (template) { "chatml" -> tok.idOf("<|im_end|>"); "llama3" -> tok.idOf("<|eot_id|>"); else -> null }
+                val dtype = m.dtype.ifEmpty { "BF16" }
+                val entry = ModelEntry.fromConfig(id, m.repo, m.repo.substringAfter("/"), weights.map { it.getString("rfilename") },
+                    if (m.params > 0) m.params else total / 2, dtype, config, template, think, "tokenizer.json", listOfNotNull(endTok))
+                File(d, "meta.json").writeText(entry.toJson().toString())
+                refreshInstalled()
+                if (compressAfter) { task = null; taskJob = null; compress(entry); return@launch }
+            } catch (e: CancellationException) {
+                task = null; throw e
+            } catch (e: Exception) {
+                taskError = e.message ?: e.javaClass.simpleName
+            } finally {
+                if (taskJob?.isActive != true || task != null) task = null
+                refreshInstalled()
+            }
+        }
+    }
+
+    /** Imports Qwen3-1.7B (original or abliterated) files downloaded with the browser, identified by SHA-256. */
+    fun importFiles(uris: List<Uri>) {
+        if (taskJob?.isActive == true) return
+        taskJob = scope.launch {
+            taskError = null
+            val cr = app.contentResolver
+            val tmp = File(root, "import.part")
+            try {
+                for ((n, u) in uris.withIndex()) {
+                    val size = withContext(Dispatchers.IO) { cr.openFileDescriptor(u, "r")?.use { it.statSize } ?: -1L }
+                    val cands = QwenFiles.VARIANTS.flatMap { v -> v.shards.map { v to it } }.filter { it.second.size == size }
+                    require(cands.isNotEmpty()) { "File ${n + 1} is not a Qwen3-1.7B file (${size / 1_000_000} MB). Was the download finished?" }
+                    require(root.usableSpace > size + 100_000_000L) { "Not enough free storage to copy a ${size / 1_000_000} MB file." }
+                    val label = "Copying file ${n + 1} of ${uris.size}…"
+                    task = TaskState(label, 0f)
+                    withContext(Dispatchers.IO) {
+                        (cr.openInputStream(u) ?: error("cannot open the file")).use { inp ->
+                            tmp.outputStream().use { out ->
+                                val buf = ByteArray(1 shl 20); var done = 0L
+                                while (true) { coroutineContext.ensureActive(); val r = inp.read(buf); if (r < 0) break; out.write(buf, 0, r); done += r; task = TaskState(label, done.toFloat() / size) }
+                            }
+                        }
+                    }
+                    val hash = ModelFiles.sha256(tmp) { task = TaskState("Checking file ${n + 1}…", it) }
+                    val (v, s) = cands.firstOrNull { it.second.sha256 == hash } ?: run { tmp.delete(); error("File ${n + 1} is damaged or a different version (checksum mismatch).") }
+                    val legacyName = (if (v == QwenFiles.ORIGINAL) "qwen3-" else "qwen3-abl-") + s.name
+                    File(root, legacyName).delete()
+                    require(tmp.renameTo(File(root, legacyName))) { "could not store the file" }
+                }
+            } catch (e: CancellationException) { tmp.delete(); throw e } catch (e: Exception) { tmp.delete(); taskError = e.message } finally {
+                task = null; refreshInstalled()
+            }
+        }
+    }
+
+    // ================================================================ loading a model (one at a time)
+    var loadedEntry by mutableStateOf<ModelEntry?>(null); private set
+    private var engine: LmEngine? = null
+    private var tok: TextTokenizer? = null
+    private var loraAgent: String? = null
+
+    private suspend fun unload() {
+        engine?.destroy(); engine = null; tok = null; loadedEntry = null; loraAgent = null
+        convTokens.clear(); kvLen = 0
+    }
+
+    private suspend fun loadTokenizer(e: ModelEntry): TextTokenizer = withContext(Dispatchers.IO) {
+        if (e.tokenizer == "qwen-assets") {
+            val sp = JSONObject(app.assets.open("qwen_special.json").reader().readText())
+            val map = HashMap<String, Int>(); for (k in sp.keys()) map[k] = sp.getInt(k)
+            Gpt2Tokenizer(app.assets.open("qwen_vocab.json").reader().readText(), app.assets.open("qwen_merges.txt").reader().readText(),
+                Gpt2Tokenizer.QWEN_PATTERN, map, nfc = true)
+        } else HfTokenizer(File(e.dir(root), e.tokenizer).readText())
+    }
+
+    /** Loads e (if not already loaded) with the largest context that fits the memory budget. Caller holds the lock. */
+    private suspend fun ensureLoaded(e: ModelEntry): LmEngine {
+        engine?.let { if (loadedEntry?.id == e.id) return it }
+        unload()
+        refreshDevice()
+        val budget = device?.budget ?: 0L
+        val ctx = listOf(4096, 2048, 1024).firstOrNull { it <= e.maxCtx && e.need(it).run <= budget } ?: 1024
+        chatStatus = "Loading ${e.label}…"
+        tok = loadTokenizer(e)
+        val h = withContext(Engine.dispatcher) {
+            val h = Native.lmCreate()
+            val err = Native.lmLoad(h, e.files.map { File(e.dir(root), it).absolutePath }.toTypedArray(), ctx, e.cfg)
+            if (err.isNotEmpty()) { Native.lmDestroy(h); throw IllegalStateException(err) }
+            h
+        }
+        engine = LmEngine(h)
+        loadedEntry = e
+        chatStatus = null
+        return engine!!
+    }
+
+    /** Applies an agent's LoRA (or none) to the loaded model. Caller holds the lock. */
+    private suspend fun applyAgent(eng: LmEngine, a: Agent?) {
+        if (a == null) { eng.loraClear(); loraAgent = null; return }
+        if (loraAgent == a.id) { eng.loraEnable(true); return }
+        eng.loraInit(a.r, a.alpha, 1)
+        loadAdapter(a)?.let { if (!eng.loraSet(it)) error("the agent's adapter does not match this model") }
+        loraAgent = a.id
+    }
+
+    // ================================================================ chat
+    val chatMessages = mutableStateListOf<ChatMsg>()
+    var chatInput by mutableStateOf("")
+    var chatThink by mutableStateOf(true)
+    var chatBusy by mutableStateOf(false); private set
+    var chatStatus by mutableStateOf<String?>(null); private set
+    var chatModelId by mutableStateOf(prefs.getString("chat_model", null)); private set
+    var chatAgentId by mutableStateOf(prefs.getString("chat_agent", null)); private set
+    var compareBase by mutableStateOf(false)
+    var showBrain by mutableStateOf(true)
+    var liveBrain by mutableStateOf<List<FloatArray>?>(null); private set
+    var liveToken by mutableStateOf(""); private set
+    private val convTokens = ArrayList<Int>()
+    private var kvLen = 0
+    private var chatJob: Job? = null
+
+    fun chatEntry(): ModelEntry? = installed.firstOrNull { it.id == chatModelId } ?: installed.firstOrNull()
+    fun chatAgent(): Agent? = agents.firstOrNull { it.id == chatAgentId }
+
+    fun selectChat(modelId: String?, agentId: String?) {
+        if (chatBusy) return
+        chatModelId = modelId; chatAgentId = agentId
+        prefs.edit().putString("chat_model", modelId).putString("chat_agent", agentId).apply()
+        newChat()
+    }
+
+    fun newChat() {
+        if (chatBusy) return
+        chatMessages.clear(); convTokens.clear(); kvLen = 0; liveBrain = null
+    }
+
+    private fun splitThinking(raw: String): Pair<String, String> {
+        val s = raw.trimStart()
+        if (!s.startsWith("<think>")) return "" to raw.trim()
+        val end = s.indexOf("</think>")
+        return if (end < 0) s.removePrefix("<think>").trim() to "" else s.substring(7, end).trim() to s.substring(end + 8).trim()
+    }
+
+    /** Text that opens one turn in the model's chat format. */
+    private fun turnText(e: ModelEntry, first: Boolean, system: String?, user: String, think: Boolean): String {
+        val sys = system?.takeIf { it.isNotBlank() }
+        val off = if (e.think && !think) "<think>\n\n</think>\n\n" else ""
+        return when (e.template) {
+            "chatml" -> (if (first) sys?.let { "<|im_start|>system\n$it<|im_end|>\n" } ?: "" else "\n") +
+                "<|im_start|>user\n$user<|im_end|>\n<|im_start|>assistant\n$off"
+            "llama3" -> (if (first) "<|begin_of_text|>" + (sys?.let { "<|start_header_id|>system<|end_header_id|>\n\n$it<|eot_id|>" } ?: "") else "") +
+                "<|start_header_id|>user<|end_header_id|>\n\n$user<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n"
+            else -> (if (first) sys?.let { "$it\n\n" } ?: "" else "\n") + "User: $user\nAssistant:"
+        }
+    }
+
+    private fun endToken(e: ModelEntry, t: TextTokenizer): Int? = when (e.template) {
+        "chatml" -> t.idOf("<|im_end|>"); "llama3" -> t.idOf("<|eot_id|>"); else -> null
+    } ?: e.eos.firstOrNull()
+
+    /** Generates one reply; streams it into chatMessages[index]. Returns generated ids. */
+    private suspend fun generate(e: ModelEntry, eng: LmEngine, t: TextTokenizer, prompt: IntArray, start: Int, index: Int, label: String,
+                                 think: Boolean, maxNew: Int, brain: Boolean): List<Int> {
+        val stops = (e.eos + listOfNotNull(endToken(e, t))).toSet()
+        val gen = ArrayList<Int>()
+        val t0 = System.nanoTime()
+        fun show(done: Boolean) {
+            val (th, ans) = splitThinking(t.decode(gen.toIntArray()))
+            val s = (System.nanoTime() - t0) / 1e9
+            chatMessages[index] = ChatMsg(false, th, ans, "${gen.size} tokens · %.1f tokens/s".format(gen.size / maxOf(s, 1e-3)), done, label)
+        }
+        eng.capture(brain)
+        suspend fun grab(tokId: Int) {
+            if (!brain) return
+            val m = eng.lastMlp()
+            if (m.size == eng.layers * eng.inter) { liveBrain = List(eng.layers) { l -> m.copyOfRange(l * eng.inter, (l + 1) * eng.inter) }; liveToken = t.tokenText(tokId) }
+        }
+        var logits = eng.forward(prompt, start)
+        grab(prompt.last())
+        var pos = start + prompt.size
+        while (gen.size < maxNew && pos < eng.ctx - 1) {
+            val next = Sampling.sample(logits, if (think) 0.6f else 0.7f, 20, topP = if (think) 0.95f else 0.8f)
+            if (next in stops) break
+            gen += next
+            show(false)
+            logits = eng.forward(intArrayOf(next), pos++)
+            grab(next)
+        }
+        show(true)
+        return gen
+    }
+
+    fun sendChat() {
+        val e = chatEntry() ?: return
+        val msg = chatInput.trim()
+        if (msg.isEmpty() || chatBusy) return
+        val agent = chatAgent()?.takeIf { it.base == e.id }
+        chatInput = ""
+        chatBusy = true
+        chatMessages += ChatMsg(true, "", msg)
+        chatJob = scope.launch {
+            lock.withLock {
+                try {
+                    val eng = ensureLoaded(e)
+                    val t = tok!!
+                    applyAgent(eng, agent)
+                    val system = agent?.persona
+                    val think = e.think && chatThink
+                    if (compareBase && agent != null) { convTokens.clear(); kvLen = 0 }  // compare = fresh single question each time
+                    val first = convTokens.isEmpty()
+                    val ids = t.encode(turnText(e, first, system, msg, think))
+                    if (convTokens.size + ids.size + 256 > eng.ctx) { convTokens.clear(); kvLen = 0 }
+                    val prompt = if (convTokens.isEmpty()) t.encode(turnText(e, true, system, msg, think)) else ids
+                    convTokens.addAll(prompt.toList())
+                    chatMessages += ChatMsg(false, "", "", done = false, label = agent?.name ?: "")
+                    val maxNew = minOf(if (think) 3000 else 800, eng.ctx - convTokens.size - 2)
+                    val gen = generate(e, eng, t, convTokens.subList(kvLen, convTokens.size).toIntArray(), kvLen, chatMessages.lastIndex,
+                        agent?.name ?: "", think, maxNew, showBrain)
+                    convTokens.addAll(gen); endToken(e, t)?.let { convTokens += it }
+                    kvLen = convTokens.size - 1
+                    if (compareBase && agent != null) {  // same question, same persona prompt, no training
+                        eng.loraEnable(false)
+                        val p = t.encode(turnText(e, true, system, msg, think))
+                        chatMessages += ChatMsg(false, "", "", done = false, label = "Base model (same persona prompt, no training)")
+                        generate(e, eng, t, p, 0, chatMessages.lastIndex, "Base model (same persona prompt, no training)", think, maxNew, false)
+                        eng.loraEnable(true)
+                        convTokens.clear(); kvLen = 0
+                    }
+                } catch (x: CancellationException) {
+                    convTokens.clear(); kvLen = 0
+                    throw x
+                } catch (x: Throwable) {
+                    chatMessages += ChatMsg(false, "", "Error: ${x.message ?: x.javaClass.simpleName}")
+                    convTokens.clear(); kvLen = 0
+                    if (x is OutOfMemoryError) withContext(NonCancellable) { unload() }
+                } finally {
+                    chatBusy = false; chatStatus = null
+                    val last = chatMessages.lastOrNull()
+                    if (last != null && !last.user && !last.done) chatMessages[chatMessages.lastIndex] = last.copy(done = true)
+                }
+            }
+        }
+    }
+
+    fun stopChat() { chatJob?.cancel() }
+
+    /** Builds the neural-web graph for the chat model's newest token. */
+    suspend fun buildChatWeb(acts: List<FloatArray>): WebGraph? {
+        val eng = engine ?: return null
+        return try { buildWebGraph(acts) { la, a, lb, b -> eng.connect(la, a, lb, b) } } catch (_: Exception) { null }
+    }
+
+    // ================================================================ agents
+    val agents = mutableStateListOf<Agent>()
+    var editAgent by mutableStateOf<Agent?>(null)
+    var trainSteps by mutableFloatStateOf(60f)
+    var trainLrExp by mutableFloatStateOf(-3.3f)
+    var training by mutableStateOf(false); private set
+    var drafting by mutableStateOf(false); private set
+    val trainLosses = mutableStateListOf<Float>()
+    var trainStatus by mutableStateOf(""); private set
+    var trainStepNow by mutableIntStateOf(0); private set
+    private var trainJob: Job? = null
+
+    private fun agentDir(id: String) = File(root, "agents/$id")
+
+    fun newAgent() {
+        val base = installed.firstOrNull { it.template != "plain" } ?: installed.firstOrNull()
+        editAgent = Agent("agent-" + System.currentTimeMillis(), "My agent", base?.id ?: "", "You are a friendly pirate captain who answers every question in pirate speak.", "")
+        trainLosses.clear(); trainStatus = ""
+    }
+
+    fun saveAgent(a: Agent) {
+        val d = agentDir(a.id).apply { mkdirs() }
+        File(d, "agent.json").writeText(a.toJson().toString())
+        editAgent = a
+        refreshInstalled()
+    }
+
+    fun deleteAgent(a: Agent) {
+        agentDir(a.id).deleteRecursively()
+        if (chatAgentId == a.id) selectChat(chatModelId, null)
+        if (editAgent?.id == a.id) editAgent = null
+        refreshInstalled()
+    }
+
+    private fun saveAdapter(a: Agent, p: FloatArray) {
+        val bb = ByteBuffer.allocate(16 + p.size * 4).order(ByteOrder.LITTLE_ENDIAN)
+        bb.putInt(0x41524F4C); bb.putInt(a.r); bb.putFloat(a.alpha); bb.putInt(p.size)
+        bb.asFloatBuffer().put(p)
+        File(agentDir(a.id), "adapter.bin").writeBytes(bb.array())
+    }
+
+    private fun loadAdapter(a: Agent): FloatArray? {
+        val f = File(agentDir(a.id), "adapter.bin")
+        if (!f.exists()) return null
+        val bb = ByteBuffer.wrap(f.readBytes()).order(ByteOrder.LITTLE_ENDIAN)
+        if (bb.int != 0x41524F4C) return null
+        bb.int; bb.float
+        val n = bb.int
+        return FloatArray(n).also { bb.asFloatBuffer().get(it) }
+    }
+
+    fun hasAdapter(a: Agent) = File(agentDir(a.id), "adapter.bin").exists()
+
+    /** "User: ...\nAssistant: ..." blocks -> (user, assistant) pairs. */
+    fun parseExamples(text: String): List<Pair<String, String>> {
+        val out = ArrayList<Pair<String, String>>()
+        var role = ""; val u = StringBuilder(); val a = StringBuilder()
+        fun flush() { if (u.isNotBlank() && a.isNotBlank()) out += u.toString().trim() to a.toString().trim(); u.clear(); a.clear() }
+        for (line in text.lines()) {
+            val l = line.trimStart()
+            when {
+                l.startsWith("User:", true) -> { if (role == "a") flush(); role = "u"; u.append(l.substring(5).trim()) }
+                l.startsWith("Assistant:", true) -> { role = "a"; a.append(l.substring(10).trim()) }
+                role == "u" -> u.append('\n').append(line)
+                role == "a" -> a.append('\n').append(line)
+            }
+        }
+        flush()
+        return out
+    }
+
+    /** The base model answers a few questions in character; the answers become editable training examples. */
+    fun draftExamples(a: Agent, onDone: (String) -> Unit) {
+        val e = installed.firstOrNull { it.id == a.base } ?: return
+        if (drafting || training) return
+        drafting = true
+        scope.launch {
+            lock.withLock {
+                try {
+                    val eng = ensureLoaded(e); val t = tok!!
+                    eng.loraClear(); loraAgent = null
+                    val sb = StringBuilder()
+                    val stops = (e.eos + listOfNotNull(endToken(e, t))).toSet()
+                    for ((i, q) in DRAFT_QUESTIONS.withIndex()) {
+                        trainStatus = "Drafting example ${i + 1} of ${DRAFT_QUESTIONS.size}…"
+                        val p = t.encode(turnText(e, true, a.persona, q, false))
+                        var logits = eng.forward(p, 0)
+                        val gen = ArrayList<Int>()
+                        var pos = p.size
+                        while (gen.size < 110 && pos < eng.ctx - 1) {
+                            val nx = Sampling.sample(logits, 0.7f, 20, topP = 0.9f)
+                            if (nx in stops) break
+                            gen += nx; logits = eng.forward(intArrayOf(nx), pos++)
+                        }
+                        sb.append("User: ").append(q).append("\nAssistant: ").append(splitThinking(t.decode(gen.toIntArray())).second).append("\n\n")
+                    }
+                    trainStatus = "Drafted ${DRAFT_QUESTIONS.size} examples. Edit them, then train."
+                    onDone(sb.toString().trim())
+                } catch (x: Exception) { trainStatus = "Drafting failed: ${x.message}" } finally { drafting = false; convTokens.clear(); kvLen = 0 }
+            }
+        }
+    }
+
+    /** LoRA-trains an agent: persona + examples, loss only on the assistant's words. */
+    fun trainAgent(a0: Agent) {
+        val e = installed.firstOrNull { it.id == a0.base } ?: run { trainStatus = "Pick an installed base model first."; return }
+        if (training) return
+        val pairs = parseExamples(a0.examples)
+        if (pairs.isEmpty()) { trainStatus = "Add at least one example (User: … / Assistant: …)."; return }
+        saveAgent(a0)
+        training = true
+        trainJob = scope.launch {
+            lock.withLock {
+                var a = a0
+                try {
+                    refreshDevice()
+                    val d = device
+                    val needB = e.need(1024).weights + e.need(1024).training
+                    if (d != null && needB > d.budget) error("Not enough memory to train ${e.label} on this phone right now (needs ~${Estimator.gb(needB)}, budget ${Estimator.gb(d.budget)}). Try a smaller base model or close other apps.")
+                    trainStatus = "Loading ${e.label}…"
+                    val eng = ensureLoaded(e); val t = tok!!
+                    val end = endToken(e, t) ?: error("this model has no end-of-turn token")
+                    // build sequences
+                    val seqs = pairs.map { (u, ans) ->
+                        val p = t.encode(turnText(e, true, a.persona, u, false))
+                        val r = t.encode(ans).toList() + end
+                        val toks = (p.toList() + r).take(256).toIntArray()
+                        val tg = IntArray(toks.size) { i -> if (i + 1 < toks.size && i + 1 >= p.size) toks[i + 1] else -1 }
+                        toks to tg
+                    }
+                    if (hasAdapter(a) && loraAgent == a.id) eng.loraEnable(true) else {
+                        eng.loraInit(a.r, a.alpha, (System.nanoTime() % 100000).toInt())
+                        loadAdapter(a)?.let { eng.loraSet(it) }
+                        loraAgent = a.id
+                    }
+                    convTokens.clear(); kvLen = 0
+                    val steps = trainSteps.roundToInt()
+                    val lr = Math.pow(10.0, trainLrExp.toDouble()).toFloat()
+                    trainLosses.clear(); trainLosses += a.losses.takeLast(400)
+                    val order = seqs.indices.shuffled().toMutableList()
+                    val t0 = System.nanoTime()
+                    for (s in 0 until steps) {
+                        if (s % order.size == 0) order.shuffle()
+                        refreshDevice()
+                        if (device?.tooHot == true) { trainStatus = "Paused: the phone is too hot (${device?.thermalLabel}). Saved progress; train more when it cools down."; break }
+                        val (tk, tg) = seqs[order[s % order.size]]
+                        val loss = eng.trainStep(tk, tg, lr, 1f)
+                        if (loss.isNaN()) error("a training step failed")
+                        trainLosses += loss; trainStepNow = s + 1
+                        val per = (System.nanoTime() - t0) / 1e9 / (s + 1)
+                        trainStatus = "Step ${s + 1} of $steps · loss %.3f · %.1f s/step · about %d s left".format(loss, per, ((steps - s - 1) * per).roundToInt())
+                        a = a.copy(trainedSteps = a.trainedSteps + 1)
+                    }
+                    saveAdapter(a, eng.loraGet())
+                    a = a.copy(losses = trainLosses.toList())
+                    saveAgent(a)
+                    if (!trainStatus.startsWith("Paused")) trainStatus = "Done: ${a.trainedSteps} training steps in total. Chat with ${a.name} in the Chat tab."
+                } catch (x: CancellationException) {
+                    withContext(NonCancellable) {
+                        engine?.let { if (loraAgent == a.id) saveAdapter(a, it.loraGet()) }
+                        saveAgent(a.copy(losses = trainLosses.toList()))
+                    }
+                    trainStatus = "Stopped and saved."
+                    throw x
+                } catch (x: Throwable) {
+                    trainStatus = "Training failed: ${x.message ?: x.javaClass.simpleName}"
+                    if (x is OutOfMemoryError) withContext(NonCancellable) { unload() }
+                } finally { training = false }
+            }
+        }
+    }
+
+    fun stopTraining() { trainJob?.cancel() }
+
+    // ================================================================ self-test hook
+    suspend fun selfTest(maxDiff: (FloatArray, FloatArray) -> Float): List<TestLine> {
+        val e = installed.firstOrNull { it.id == "Qwen--Qwen3-1.7B" } ?: return listOf(TestLine("Chat model (Qwen3 1.7B)", null, "Skipped: not installed"))
+        if (chatBusy || training) return listOf(TestLine("Chat model (Qwen3 1.7B)", null, "Skipped: busy"))
+        val out = ArrayList<TestLine>()
+        lock.withLock {
+            val eng = ensureLoaded(e)
+            eng.loraClear(); loraAgent = null
+            val q = withContext(Dispatchers.IO) { SafetensorsBytes(app.assets.open("qwen_selftest.safetensors").readBytes()) }
+            for (i in 0 until 2) {
+                val ids = q.ints("q$i.tokens")
+                val t1 = System.nanoTime()
+                val lg = eng.forward(ids, 0)
+                val ms = (System.nanoTime() - t1) / 1e6
+                val dd = maxDiff(lg, q.floats("q$i.logits_last"))
+                out += TestLine("Chat model logits, prompt ${i + 1} (${ids.size} tokens, %.0f ms)".format(ms), dd <= 0.05f, "max difference %.2e (must be ≤ 5e-2)".format(dd))
+            }
+            convTokens.clear(); kvLen = 0
+        }
+        return out
+    }
+}

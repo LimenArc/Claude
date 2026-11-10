@@ -57,19 +57,23 @@ class WebGraph(
     val active: Array<IntArray>,  // [layer] -> top-K neuron ids
     val eLayer: IntArray, val eFrom: IntArray, val eTo: IntArray,
     val eW: FloatArray,           // contribution, scaled to [-1, 1]
-)
+) {
+    val nl: Int get() = acts.size
+    val nn: Int get() = acts[0].size
+}
 
 /**
  * Edge weight = activation of the source neuron × (its output direction · LayerNorm gain · input weights of the
  * target neuron). That is how much the source pushes the target's input, through the residual stream.
  */
-suspend fun buildWebGraph(eng: Engine, acts: List<FloatArray>): WebGraph {
-    val active = Array(NL) { L -> Sampling.topK(acts[L], K) }
+suspend fun buildWebGraph(acts: List<FloatArray>, connect: suspend (Int, IntArray, Int, IntArray) -> FloatArray): WebGraph {
+    val nl = acts.size
+    val active = Array(nl) { L -> Sampling.topK(acts[L], K) }
     val el = ArrayList<Int>(); val ef = ArrayList<Int>(); val et = ArrayList<Int>(); val ew = ArrayList<Float>()
-    for (L in 0 until NL - 1) {
+    for (L in 0 until nl - 1) {
         val a = active[L]
         val b = active[L + 1]
-        val w = eng.connect(L, a, L + 1, b)
+        val w = connect(L, a, L + 1, b)
         if (w.size != a.size * b.size) continue
         val c = FloatArray(w.size) { acts[L][a[it / b.size]] * w[it] }
         var mx = 1e-6f
@@ -86,24 +90,27 @@ suspend fun buildWebGraph(eng: Engine, acts: List<FloatArray>): WebGraph {
     return WebGraph(acts, active, el.toIntArray(), ef.toIntArray(), et.toIntArray(), ew.toFloatArray())
 }
 
-/** Fixed 3D position of every neuron: layer 0 on a small inner shell, layer 11 on the outer shell. */
+/** Fixed 3D position of every neuron (any model shape): layer 0 on a small inner shell, the last layer outside. */
 private object WebGeo {
-    val pos: FloatArray by lazy {
-        val p = FloatArray(NL * NN * 3)
-        for (L in 0 until NL) for (n in 0 until NN) {
-            val i = (n * 1543) % NN
-            val y = 1f - 2f * (i + 0.5f) / NN
-            val r = sqrt(1f - y * y)
-            val phi = i * 2.399963f + L * 0.9f
-            val h = ((n.toLong() * 2654435761L + L * 97L) ushr 7 and 1023L).toFloat() / 1023f
-            val rad = (0.14f + 0.86f * (L + 1) / NL) * (0.93f + 0.14f * h)
-            val o = (L * NN + n) * 3
-            p[o] = cos(phi) * r * rad; p[o + 1] = y * rad; p[o + 2] = sin(phi) * r * rad
+    private val cache = HashMap<Long, FloatArray>()
+    fun pos(nl: Int, nn: Int): FloatArray = synchronized(cache) {
+        cache.getOrPut(nl.toLong() shl 32 or nn.toLong()) {
+            val p = FloatArray(nl * nn * 3)
+            for (L in 0 until nl) for (n in 0 until nn) {
+                val i = ((n.toLong() * 1543) % nn).toInt()
+                val y = 1f - 2f * (i + 0.5f) / nn
+                val r = sqrt(1f - y * y)
+                val phi = i * 2.399963f + L * 0.9f
+                val h = ((n.toLong() * 2654435761L + L * 97L) ushr 7 and 1023L).toFloat() / 1023f
+                val rad = (0.14f + 0.86f * (L + 1) / nl) * (0.93f + 0.14f * h)
+                val o = (L * nn + n) * 3
+                p[o] = cos(phi) * r * rad; p[o + 1] = y * rad; p[o + 2] = sin(phi) * r * rad
+            }
+            p
         }
-        p
     }
     // Layer colours: violet in the centre → blue → teal → gold on the outside.
-    val layerColor = IntArray(NL) { L -> AColor.HSVToColor(floatArrayOf(275f - L * 23f, 0.7f, 1f)) }
+    fun layerColor(L: Int, nl: Int): Int = AColor.HSVToColor(floatArrayOf(275f - L * 253f / maxOf(1, nl - 1), 0.7f, 1f))
 }
 
 // ---------------------------------------------------------------- rendering
@@ -145,7 +152,8 @@ private class WebPaints(px: Float) {
 
 /** Curved 3D fibres for every link: a quadratic Bézier bowed outward, sampled into SEG+1 points. */
 private fun fibreGeometry(g: WebGraph): FloatArray {
-    val p = WebGeo.pos
+    val p = WebGeo.pos(g.nl, g.nn)
+    val NN = g.nn
     val out = FloatArray(g.eW.size * (SEG + 1) * 3)
     for (e in g.eW.indices) {
         val a = (g.eLayer[e] * NN + g.eFrom[e]) * 3
@@ -199,11 +207,14 @@ fun NeuralWeb(graph: WebGraph?, ablated: Set<Int>, selected: Int, caption: Strin
     var pitch by remember { mutableFloatStateOf(0.35f) }
     var zoom by remember { mutableFloatStateOf(1f) }
     val changedAt = remember(graph) { floatArrayOf(-1f) }
-    val proj = remember { FloatArray(NL * NN * 3) }
-    val starPts = remember { Array(3) { FloatArray(NL * NN * 2) } }
+    val NL = graph?.nl ?: 12
+    val NN = graph?.nn ?: 3072
+    val stride = maxOf(1, NL * NN / 36864)  // big models: draw a sample of the neurons as stars
+    val proj = remember(NL, NN) { FloatArray(NL * NN * 3) }
+    val starPts = remember(NL, NN) { Array(3) { FloatArray((NL * NN / stride + NL + 1) * 2) } }
     val dustPts = remember { Array(3) { FloatArray(700 * 2) } }
     val counts = remember { IntArray(3) }
-    val hit = remember { FloatArray(NL * K * 2) }
+    val hit = remember(NL) { FloatArray(NL * K * 2) }
     val fibre3d = remember(graph) { graph?.let { fibreGeometry(it) } ?: FloatArray(0) }
     val nE = graph?.eW?.size ?: 0
     val fibrePts = remember(graph) { Array(5) { FloatArray(max(4, nE * SEG * 4)) } }
@@ -274,14 +285,18 @@ fun NeuralWeb(graph: WebGraph?, ablated: Set<Int>, selected: Int, caption: Strin
                 dst[d] = cx + x1 * f * s; dst[d + 1] = cy + y2 * f * s
                 if (depth) dst[d + 2] = z2
             }
-            val p = WebGeo.pos
-            for (q in 0 until NL * NN) project(p, q * 3, proj, q * 3, true)
+            val p = WebGeo.pos(NL, NN)
+            for (L in 0 until NL) {
+                var n = 0
+                while (n < NN) { val q = L * NN + n; project(p, q * 3, proj, q * 3, true); n += stride }
+                for (k in 0 until K) { val q = L * NN + g.active[L][k]; project(p, q * 3, proj, q * 3, true) }
+            }
 
             // ---- all 36,864 neurons as faint stars; weakly firing ones warm ----
             counts.fill(0)
             for (L in 0 until NL) {
                 val a = g.acts[L]
-                for (n in 0 until NN) {
+                for (n in 0 until NN step stride) {
                     val o = (L * NN + n) * 3
                     val b = if (a[n] > 0.3f) 2 else if (proj[o + 2] > 0f) 1 else 0
                     starPts[b][counts[b]++] = proj[o]; starPts[b][counts[b]++] = proj[o + 1]
@@ -324,7 +339,7 @@ fun NeuralWeb(graph: WebGraph?, ablated: Set<Int>, selected: Int, caption: Strin
             // ---- glowing neurons: halo, ring, bright core; a wave runs outward when the token changes ----
             for (L in 0 until NL) {
                 val wave = exp(-((tt - changedAt[0] - 0.07f * L) / 0.09f).let { it * it })
-                val col = WebGeo.layerColor[L]
+                val col = WebGeo.layerColor(L, NL)
                 for (k in 0 until K) {
                     val n = g.active[L][k]
                     val o = (L * NN + n) * 3

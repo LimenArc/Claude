@@ -1,0 +1,97 @@
+// General decoder-only LM engine for the Llama family (Llama 3.x, SmolLM2, Qwen2/2.5, Qwen3, Mistral-style):
+// RMSNorm, RoPE (default or llama3 scaling), grouped-query attention, optional q/k RMSNorm (Qwen3),
+// optional q/k/v bias (Qwen2), SwiGLU MLP, tied or separate LM head. Weights are memory-mapped from
+// safetensors in F32, F16, BF16 or I8 (+ per-row F32 scale, written by quantizeToInt8). Math is float32.
+// Optional LoRA adapters on q,k,v,o,gate,up,down, with an exact LoRA trainer (forward + backward + AdamW).
+#pragma once
+#include <cstdint>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace lm {
+
+enum DType { F32 = 0, F16 = 1, BF16 = 2, I8 = 3 };
+
+struct W {  // a weight tensor viewed as [rows, cols] (vectors: rows = 1)
+    const void* p = nullptr;
+    int dt = BF16;
+    const float* scale = nullptr;  // I8 only: one scale per row
+    int64_t rows = 0, cols = 0;
+    bool ok() const { return p != nullptr; }
+};
+
+struct Config {
+    int layers = 0, hidden = 0, inter = 0, heads = 0, kvHeads = 0, headDim = 0, vocab = 0;
+    float ropeTheta = 10000.f, eps = 1e-6f;
+    int ropeType = 0;  // 0 = default, 1 = llama3 scaling
+    float ropeFactor = 1.f, lowFreq = 1.f, highFreq = 4.f, origCtx = 8192.f;
+    bool qkNorm = false, qkvBias = false;
+};
+
+constexpr int NT = 7;  // LoRA targets per layer
+enum Target { TQ = 0, TK, TV, TO, TG, TU, TD };
+
+struct Lora {
+    int r = 0;
+    float scale = 0.f;  // alpha / r
+    bool enabled = false;
+    std::vector<float> A, B;      // all adapters, packed
+    std::vector<size_t> offA, offB;  // [layer * NT + target]
+    std::vector<int> in, out;        // per target
+};
+
+class Model {
+public:
+    ~Model();
+    // cfg: {ropeTheta, eps, ropeType, ropeFactor, lowFreq, highFreq, origCtx}. ctx = KV cache length.
+    std::string load(const std::vector<std::string>& files, int ctx, const std::vector<float>& cfg);
+    // Runs n tokens at start..start+n-1 (KV cache), writes the logits of the last token.
+    std::string forward(const int* tokens, int n, int start, std::vector<float>& logits);
+    const Config& config() const { return c_; }
+    int ctx() const { return ctx_; }
+    bool captureMlp = false;
+    std::vector<float> lastMlp;  // [layers][inter], newest token
+
+    // LoRA
+    void loraInit(int r, float alpha, uint32_t seed);  // A ~ U(+-1/sqrt(in)), B = 0 (PEFT default)
+    void loraClear() { lora_ = Lora(); }
+    Lora& lora() { return lora_; }
+    // Wiring between MLP neurons of neighbouring layers (for the neural web): out-dir(a) . (gain * in-row(b)).
+    std::vector<float> connect(int la, const std::vector<int>& a, int lb, const std::vector<int>& b);
+
+    // Training (LoRA parameters only). tokens/targets length T; target < 0 = ignored. Returns mean loss.
+    // lr <= 0: loss + gradients only (gradients readable via grads()).
+    float trainStep(const int* tokens, const int* targets, int T, float lr, float clip);
+    const std::vector<float>& gradA() const { return gA_; }
+    const std::vector<float>& gradB() const { return gB_; }
+    int trainSteps() const { return tStep_; }
+
+    struct Layer { W q, k, v, o, qb, kb, vb, qn, kn, in, post, gate, up, down; };
+
+private:
+    W tensor(const std::string& name, std::string& err, bool optional = false);
+    void linear(const float* x, int T, const W& w, const W* bias, float* y, int layer, int target) const;
+    float trainForwardBackward(const int* tokens, const int* targets, int T);
+    Config c_;
+    std::vector<std::pair<void*, size_t>> maps_;
+    struct Raw { const char* p; std::string dt; std::vector<int64_t> shape; };
+    std::map<std::string, Raw> raw_;
+    std::vector<std::vector<char>> copies_;
+    std::vector<Layer> L_;
+    W embed_, norm_, head_;
+    std::vector<float> kc_, vc_, invFreq_;
+    int ctx_ = 0, len_ = 0;
+    Lora lora_;
+    std::vector<float> gA_, gB_, mA_, vA_, mB_, vB_;
+    int tStep_ = 0;
+};
+
+// Rewrites safetensors files as one file with every 2-D weight in int8 (+ "<name>.qscale" F32 per row);
+// vectors stay F32. Returns "" on success.
+std::string quantizeToInt8(const std::vector<std::string>& src, const std::string& dst);
+
+// Rough device benchmark: {memory bandwidth GB/s, float GFLOPS}.
+std::vector<float> benchmark();
+
+}  // namespace lm
