@@ -34,7 +34,7 @@ for disp in "inner 1968x2184 420" "cover 1080x2520 420"; do
   adb shell appops set --uid $PKG MANAGE_EXTERNAL_STORAGE allow 2>/dev/null || adb shell appops set $PKG MANAGE_EXTERNAL_STORAGE allow || true
   adb logcat -c
   adb shell am start -W -n $PKG/dev.gpt2interp.MainActivity --es shot live --es real "$REAL" >/dev/null
-  for stage in thinking live word layer web; do
+  for stage in home thinking live word layer web; do
     if wait_ready "$stage" 900; then
       adb exec-out screencap -p > "shots/$1-real-$stage.png"; echo "took $1-real-$stage"
     else break; fi
