@@ -5,6 +5,7 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -87,7 +88,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CrashLog.install(applicationContext)
-        enableEdgeToEdge()
+        DebugShots.read(this)
+        enableEdgeToEdge(SystemBarStyle.dark(android.graphics.Color.TRANSPARENT), SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
         setContent {
             val vm: AppViewModel = viewModel()
             AppTheme(vm.hub.themeMode) { App(vm) }
@@ -160,7 +162,7 @@ fun NotReadyCard(goToModel: () -> Unit) {
 }
 
 @Composable
-fun okColor() = if (isSystemInDarkTheme()) Color(0xFF7BD88F) else Color(0xFF1B7F3B)
+fun okColor() = Fold.Green
 
 /** Makes spaces and newlines visible in a token. */
 fun visible(token: String) = token.replace(" ", "·").replace("\n", "↵").replace("\t", "⇥").ifEmpty { "∅" }

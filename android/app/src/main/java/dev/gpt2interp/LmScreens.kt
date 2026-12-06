@@ -37,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -60,12 +61,22 @@ fun SectionTitle(t: String) = Text(t.uppercase(), color = HUD, fontFamily = Font
 
 @Composable
 fun TaskBar(hub: LmHub) {
+    val speed = rememberSpeed { hub.task?.done ?: 0L }
     hub.task?.let { t ->
-        Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-            Column(Modifier.padding(12.dp)) {
-                Text(t.label)
-                if (t.progress != null) LinearProgressIndicator(progress = { t.progress }, modifier = Modifier.fillMaxWidth()) else LinearProgressIndicator(Modifier.fillMaxWidth())
-                TextButton(onClick = hub::cancelTask) { Text("Cancel") }
+        GlassCard(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+            Column(Modifier.padding(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(t.label.substringBefore(" ("), Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                    if (t.progress != null) Text("${(t.progress * 100).toInt()}%", style = TextStyle(brush = Fold.grad, fontWeight = FontWeight.Bold, fontSize = 18.sp))
+                }
+                Spacer(Modifier.height(10.dp))
+                GradientBar(t.progress, track = MaterialTheme.colorScheme.onSurface.copy(alpha = .08f))
+                Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val info = listOf(if (t.total > 0) "${Estimator.gb(t.done)} of ${Estimator.gb(t.total)}" else "", speedLine(speed, t.done, t.total))
+                        .filter { it.isNotEmpty() }.joinToString(" · ")
+                    Text(info, Modifier.weight(1f), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TextButton(onClick = hub::cancelTask) { Text("Cancel") }
+                }
             }
         }
     }
@@ -111,7 +122,7 @@ fun DeviceScreen(vm: AppViewModel, goChat: () -> Unit) {
         for (e in hub.installed) {
             val run = e.need(2048).run
             val train = e.need(1024).weights + e.need(1024).training
-            Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+            GlassCard(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
                 Column(Modifier.padding(12.dp)) {
                     Text(e.label, fontWeight = FontWeight.Bold)
                     Text("${e.sizeLabel} parameters · ${e.dtype} · ${e.layers} layers · ${e.template}", fontSize = 12.sp, fontFamily = FontFamily.Monospace)
@@ -162,7 +173,7 @@ fun LibraryScreen(vm: AppViewModel) {
             val v16 = d?.let { Estimator.verdict(n16.run, it.budget) }
             val v8 = d?.let { Estimator.verdict(n8.run, it.budget) }
             val installed = hub.installed.any { it.repo == m.repo }
-            Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+            GlassCard(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
                 Column(Modifier.padding(12.dp)) {
                     Text(m.repo, fontWeight = FontWeight.Bold)
                     Text("${m.sizeLabel} · ${m.dtype} · ${m.arch.removeSuffix("ForCausalLM")} · ${m.downloads} downloads" + if (m.gated) " · gated" else "",
@@ -240,7 +251,7 @@ fun AgentsScreen(vm: AppViewModel, goChat: () -> Unit, goLibrary: () -> Unit) {
             }
             for (a in hub.agents) {
                 val base = hub.installed.firstOrNull { it.id == a.base }
-                Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                GlassCard(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
                     Column(Modifier.padding(12.dp)) {
                         Text(a.name, fontWeight = FontWeight.Bold)
                         Text("on ${base?.label ?: "${a.base} (not installed)"} · ${a.trainedSteps} training steps" +

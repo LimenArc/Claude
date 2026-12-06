@@ -48,3 +48,52 @@ jobs:
       - name: Phone server tests and tokenizer tests (JVM)
         if: always()
         run: ./gradlew --no-daemon testReleaseUnitTest
+
+  screens:
+    # Design check: every main screen on an emulator sized like the Fold 7's inner and cover screens.
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Enable KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Build debug APK for the emulator (x86_64)
+        working-directory: android
+        run: chmod +x gradlew && ./gradlew --no-daemon assembleDebug -PfoldAbis=x86_64
+      - name: Take screenshots
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: bash .github/scripts/shots.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: FoldLab-v8-screens
+          path: shots/
+      - name: Print small copies (for review)
+        if: always()
+        run: |
+          pip install --quiet pillow
+          python - <<'PY'
+          import base64, glob, io, os
+          from PIL import Image
+          for p in sorted(glob.glob("shots/*.png")):
+              im = Image.open(p).convert("RGB")
+              im.thumbnail((620, 1000))
+              b = io.BytesIO(); im.save(b, "JPEG", quality=82)
+              t = base64.b64encode(b.getvalue()).decode(); n = os.path.basename(p)[:-4]
+              for i in range(0, len(t), 3000): print(f"SHOT|{n}|{i // 3000}|{t[i:i + 3000]}")
+          PY

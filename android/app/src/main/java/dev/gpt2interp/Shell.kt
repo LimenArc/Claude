@@ -1,6 +1,16 @@
 package dev.gpt2interp
 
 import android.widget.Toast
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Shapes
+import androidx.compose.material3.Typography
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -73,31 +83,43 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 // ---------------------------------------------------------------- theme
-private val Cyan = Color(0xFF46CDDC)
-private val Orange = Color(0xFFFF9150)
-private val Violet = Color(0xFFA78BFA)
-
-private val DarkColors = darkColorScheme(
-    primary = Cyan, onPrimary = Color(0xFF00191D), primaryContainer = Color(0xFF103A44), onPrimaryContainer = Color(0xFFCDF6FB),
-    secondary = Orange, onSecondary = Color(0xFF2A1000), secondaryContainer = Color(0xFF4A2410), onSecondaryContainer = Color(0xFFFFDCC8),
-    tertiary = Violet, onTertiary = Color(0xFF1C0E44),
-    background = Color(0xFF070B14), onBackground = Color(0xFFE6EDF7),
-    surface = Color(0xFF0B1220), onSurface = Color(0xFFE6EDF7), surfaceVariant = Color(0xFF172234), onSurfaceVariant = Color(0xFFA9B6C9),
-    surfaceContainer = Color(0xFF101A2B), surfaceContainerHigh = Color(0xFF15213A), surfaceContainerLow = Color(0xFF0D1626),
-    outline = Color(0xFF3A4A63), outlineVariant = Color(0xFF243247), error = Color(0xFFFF6B6B),
-)
-private val LightColors = lightColorScheme(
-    primary = Color(0xFF00838F), onPrimary = Color.White, primaryContainer = Color(0xFFCDF2F6), onPrimaryContainer = Color(0xFF002A2F),
-    secondary = Color(0xFFE8743B), secondaryContainer = Color(0xFFFFE2D2), tertiary = Color(0xFF6D4AFF),
-    background = Color(0xFFF6F8FB), surface = Color.White, surfaceVariant = Color(0xFFE8EDF4), onSurfaceVariant = Color(0xFF4A5568),
-    surfaceContainer = Color(0xFFF0F3F8), surfaceContainerHigh = Color(0xFFE9EEF5), surfaceContainerLow = Color(0xFFF5F7FA),
-    outline = Color(0xFFB8C2D0), outlineVariant = Color(0xFFDDE3EB),
+// One look everywhere: the Fold Lab night with glass panels (same palette as the iPhone page).
+private val FoldColors = darkColorScheme(
+    primary = Fold.Cyan, onPrimary = Fold.Bg, primaryContainer = Color(0xFF123B48), onPrimaryContainer = Color(0xFFD2F8FC),
+    secondary = Fold.Orange, onSecondary = Color(0xFF2A1000), secondaryContainer = Color(0xFF47270F), onSecondaryContainer = Color(0xFFFFDCC8),
+    tertiary = Fold.Violet, onTertiary = Color(0xFF1C0E44), tertiaryContainer = Color(0xFF2B2160), onTertiaryContainer = Color(0xFFE6DEFF),
+    background = Fold.Bg, onBackground = Fold.Ink,
+    surface = Color(0xFF0A0E1A), onSurface = Fold.Ink, surfaceVariant = Color(0xFF161C30), onSurfaceVariant = Fold.Ink2,
+    surfaceContainerLowest = Color(0xFF080B16), surfaceContainerLow = Color(0xFF0D1222), surfaceContainer = Color(0xFF111729),
+    surfaceContainerHigh = Color(0xFF161D33), surfaceContainerHighest = Color(0xFF1C243E),
+    inverseSurface = Fold.Ink, inverseOnSurface = Fold.Bg,
+    outline = Color(0xFF39425C), outlineVariant = Color(0xFF232B42), error = Color(0xFFFF6B7A), onError = Color(0xFF2A0008),
 )
 
+private val FoldType = Typography().let { t ->
+    t.copy(
+        displaySmall = t.displaySmall.copy(fontWeight = FontWeight.Bold, letterSpacing = (-1).sp),
+        headlineLarge = t.headlineLarge.copy(fontWeight = FontWeight.Bold, letterSpacing = (-0.8).sp),
+        headlineMedium = t.headlineMedium.copy(fontWeight = FontWeight.Bold, fontSize = 27.sp, letterSpacing = (-0.6).sp),
+        headlineSmall = t.headlineSmall.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-0.4).sp),
+        titleLarge = t.titleLarge.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-0.3).sp),
+        titleMedium = t.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+        bodyLarge = t.bodyLarge.copy(lineHeight = 24.sp),
+        bodyMedium = t.bodyMedium.copy(lineHeight = 21.sp),
+        labelLarge = t.labelLarge.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.2.sp),
+    )
+}
+
+private val FoldShapes = Shapes(
+    extraSmall = RoundedCornerShape(8.dp), small = RoundedCornerShape(12.dp), medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(24.dp), extraLarge = RoundedCornerShape(30.dp),
+)
+
+/** The app is dark glass only; [mode] is kept for old settings and ignored. */
 @Composable
+@Suppress("UNUSED_PARAMETER")
 fun AppTheme(mode: Int, content: @Composable () -> Unit) {
-    val dark = when (mode) { 1 -> true; 2 -> false; else -> isSystemInDarkTheme() }
-    MaterialTheme(colorScheme = if (dark) DarkColors else LightColors, content = content)
+    MaterialTheme(colorScheme = FoldColors, typography = FoldType, shapes = FoldShapes, content = content)
 }
 
 // ---------------------------------------------------------------- shell
@@ -108,7 +130,7 @@ fun App(vm: AppViewModel) {
     val hub = vm.hub
     LaunchedEffect(Unit) { hub.refreshDevice(); hub.refreshInstalled(); hub.refreshHistory() }
     val dests = listOf(Dest("Chat", Icons.Filled.Home), Dest("Play", Icons.Filled.Face), Dest("Advanced", Icons.Filled.Settings))
-    var current by rememberSaveable { mutableStateOf("Chat") }
+    var current by rememberSaveable { mutableStateOf(DebugShots.tab ?: "Chat") }
     if (dests.none { it.label == current }) current = "Chat"
     val go: (String) -> Unit = { current = it }
 
@@ -118,8 +140,9 @@ fun App(vm: AppViewModel) {
         hub.task != null || hub.training || hub.chatBusy || vm.training
     DisposableEffect(busy) { view.keepScreenOn = busy; onDispose { view.keepScreenOn = false } }
 
-    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        if (!hub.onboarded && hub.installed.isEmpty()) { WelcomeScreen(vm) { current = it }; return@Surface }
+    Surface(Modifier.fillMaxSize(), color = Fold.Bg) {
+        if (!hub.onboarded && hub.installed.isEmpty() && !DebugShots.skipWelcome) { WelcomeScreen(vm) { current = it }; return@Surface }
+        Aurora(Modifier.fillMaxSize())
         BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
             val wide = maxWidth >= 600.dp
             val content: @Composable () -> Unit = {
@@ -132,31 +155,59 @@ fun App(vm: AppViewModel) {
                 }
             }
             if (wide) Row(Modifier.fillMaxSize()) {
-                NavigationRail(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
-                    Spacer(Modifier.height(12.dp))
-                    for (d in dests) NavigationRailItem(selected = current == d.label, onClick = { go(d.label) },
-                        icon = { Icon(d.icon, d.label) }, label = { Text(d.label) })
+                Column(Modifier.padding(start = 12.dp, top = 12.dp, bottom = 12.dp).width(88.dp).fillMaxHeight()
+                    .glass(RoundedCornerShape(28.dp)).padding(vertical = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    BrandMark()
+                    Spacer(Modifier.height(22.dp))
+                    for (d in dests) NavItem(d, current == d.label, vertical = true) { go(d.label) }
                 }
-                content()
+                Box(Modifier.weight(1f).padding(start = 8.dp)) { content() }
             } else Column(Modifier.fillMaxSize()) {
                 Box(Modifier.weight(1f)) { content() }
-                NavigationBar(windowInsets = WindowInsets(0), containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
-                    for (d in dests) NavigationBarItem(selected = current == d.label, onClick = { go(d.label) },
-                        icon = { Icon(d.icon, d.label) }, label = { Text(d.label, fontSize = 11.sp) })
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).glass(RoundedCornerShape(26.dp)).padding(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    for (d in dests) Box(Modifier.weight(1f)) { NavItem(d, current == d.label, vertical = false) { go(d.label) } }
                 }
             }
         }
     }
 }
 
+/** The small gradient mark at the top of the rail. */
+@Composable
+private fun BrandMark() {
+    Box(Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(Fold.grad), contentAlignment = Alignment.Center) {
+        Text("FL", color = Fold.Bg, fontWeight = FontWeight.Black, fontSize = 16.sp, letterSpacing = (-0.5).sp)
+    }
+}
+
+/** One destination in the glass nav: a soft gradient pill marks the current one. */
+@Composable
+private fun NavItem(d: Dest, selected: Boolean, vertical: Boolean, onClick: () -> Unit) {
+    val bg by animateColorAsState(if (selected) Fold.Cyan.copy(alpha = .16f) else Color.Transparent, tween(250), label = "nav")
+    val ink by animateColorAsState(if (selected) Fold.Ink else Fold.Ink3, tween(250), label = "navInk")
+    val shape = RoundedCornerShape(20.dp)
+    val m = Modifier.clip(shape).background(bg, shape)
+        .then(if (selected) Modifier.border(1.dp, Brush.linearGradient(listOf(Fold.Cyan.copy(alpha = .5f), Fold.Violet.copy(alpha = .35f))), shape) else Modifier)
+        .clickable(onClickLabel = d.label, onClick = onClick)
+    if (vertical) Column(m.padding(vertical = 10.dp).width(70.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Icon(d.icon, d.label, tint = if (selected) Fold.Cyan else ink, modifier = Modifier.size(24.dp))
+        Text(d.label, color = ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
+    } else Row(m.fillMaxWidth().padding(vertical = 11.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+        Icon(d.icon, d.label, tint = if (selected) Fold.Cyan else ink, modifier = Modifier.size(22.dp))
+        if (selected) Text(d.label, color = ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 8.dp))
+    }
+}
+
 @Composable
 fun Segments(items: List<String>, selected: Int, onSelect: (Int) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp).background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(50)).padding(3.dp)) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp).glass(RoundedCornerShape(50)).padding(4.dp)) {
         items.forEachIndexed { i, s ->
             val sel = i == selected
-            TextButton(onClick = { onSelect(i) }, modifier = Modifier.weight(1f)
-                .background(if (sel) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape(50))) {
-                Text(s, color = if (sel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, maxLines = 1)
+            val shape = RoundedCornerShape(50)
+            Box(Modifier.weight(1f).clip(shape).then(if (sel) Modifier.background(Fold.gradH, shape) else Modifier)
+                .clickable { onSelect(i) }.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                Text(s, color = if (sel) Fold.Bg else Fold.Ink2, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
             }
         }
     }
@@ -164,10 +215,7 @@ fun Segments(items: List<String>, selected: Int, onSelect: (Int) -> Unit) {
 
 @Composable
 fun SoftCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    Card(modifier.fillMaxWidth().padding(vertical = 4.dp), shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
-        Column(Modifier.padding(16.dp)) { content() }
-    }
+    Column(modifier.fillMaxWidth().padding(vertical = 6.dp).glass(RoundedCornerShape(24.dp)).padding(18.dp)) { content() }
 }
 
 // ---------------------------------------------------------------- models
@@ -189,10 +237,6 @@ fun SettingsScreen(vm: AppViewModel) {
     var taps by remember { mutableIntStateOf(0) }
     val ctx = LocalContext.current
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        SoftCard {
-            Text("Appearance", fontWeight = FontWeight.SemiBold)
-            Segments(listOf("System", "Dark", "Light"), hub.themeMode) { hub.setTheme(it) }
-        }
         SoftCard {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {

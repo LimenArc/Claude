@@ -58,6 +58,7 @@
         <div class="vc"><span class="vk">Words / sec</span><b id="vSpeed">idle</b><i class="vbar"><i id="vSpeedBar" class="hot"></i></i></div>
       </div>
       <div class="tools-row">
+        <button id="speakBtn" class="pill" type="button" aria-pressed="true">🔊 Read aloud</button>
         <button id="peekBtn" class="pill" type="button" aria-pressed="false">🧠 Peek</button>
         <button id="dialsBtn" class="pill" type="button">🎛️ Dials <span id="dialsBadge" class="badge hidden"></span></button>
         <button id="glassBtn" class="pill" type="button" aria-pressed="true">🔍 Glass box</button>
@@ -65,6 +66,7 @@
       </div>
       <form id="chatForm" class="composer">
         <textarea id="chatInput" rows="1" placeholder="Message the Fold…" enterkeyhint="send"></textarea>
+        <button id="micBtn" class="mic hidden" type="button" aria-label="Talk">🎙️</button>
         <button id="sendBtn" class="send" type="submit" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M4 12l15-7-5 15-3-6-7-2z"/></svg></button>
       </form>
     </div>

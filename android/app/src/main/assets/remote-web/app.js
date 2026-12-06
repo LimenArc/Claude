@@ -176,9 +176,65 @@ function setSending(on) {
   b.setAttribute('aria-label', on ? 'Stop' : 'Send');
   b.innerHTML = on ? '<svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>' : '<svg viewBox="0 0 24 24"><path d="M4 12l15-7-5 15-3-6-7-2z"/></svg>';
 }
+// ---- read aloud (the browser's own voice) and talk (where Safari allows it)
+const voice = {
+  ok: 'speechSynthesis' in window,
+  on: (() => { try { return localStorage.getItem('foldlab.speak') !== '0'; } catch { return true; } })(),
+  buf: '', unlocked: false,
+};
+function speakUnlock() {
+  // iPhone only lets a page speak after a tap; an empty line said inside the tap opens the door.
+  if (!voice.ok || voice.unlocked || !voice.on) return;
+  try { speechSynthesis.speak(new SpeechSynthesisUtterance('')); voice.unlocked = true; } catch {}
+}
+function sayLine(t) {
+  t = t.replace(/```[\s\S]*?```/g, ' ').replace(/[*_`#>|]+/g, '').replace(/\s+/g, ' ').trim();
+  if (!t) return;
+  const u = new SpeechSynthesisUtterance(t);
+  u.rate = 1.04;
+  speechSynthesis.speak(u);
+}
+function speakFeed(piece, done) {
+  if (!voice.ok || !voice.on) return;
+  voice.buf += piece;
+  const re = /^([\s\S]*?(?:[.!?…]+["')\]]*(?=\s)|\n))\s*/;
+  let m;
+  while ((m = voice.buf.match(re)) && m[0].length) { sayLine(m[1]); voice.buf = voice.buf.slice(m[0].length); }
+  if (done) { sayLine(voice.buf); voice.buf = ''; }
+}
+function speakStop() { voice.buf = ''; if (voice.ok) speechSynthesis.cancel(); }
+function setSpeak(on) {
+  voice.on = on && voice.ok;
+  try { localStorage.setItem('foldlab.speak', on ? '1' : '0'); } catch {}
+  const b = $('#speakBtn');
+  b.setAttribute('aria-pressed', String(voice.on));
+  b.textContent = voice.on ? '🔊 Read aloud' : '🔇 Read aloud';
+  if (!voice.on) speakStop(); else speakUnlock();
+}
+function initVoice() {
+  if (!voice.ok) $('#speakBtn').classList.add('hidden'); else setSpeak(voice.on);
+  $('#speakBtn').addEventListener('click', () => setSpeak(!voice.on));
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  // Safari only lets a page use the microphone over https; on the home network link the keyboard's own mic key still works.
+  if (!SR || !window.isSecureContext) return;
+  const mic = $('#micBtn');
+  mic.classList.remove('hidden');
+  mic.addEventListener('click', () => {
+    speakStop(); speakUnlock();
+    const r = new SR();
+    r.lang = navigator.language || 'en-US'; r.interimResults = false; r.maxAlternatives = 1;
+    mic.classList.add('on');
+    r.onresult = e => { const t = e.results?.[0]?.[0]?.transcript; if (t) sendChat(t); };
+    r.onerror = e => toast(e.error === 'not-allowed' ? 'Microphone not allowed. Use the mic key on your keyboard instead.' : 'Didn\u2019t catch that. Try again.');
+    r.onend = () => mic.classList.remove('on');
+    try { r.start(); } catch { mic.classList.remove('on'); }
+  });
+}
+
 async function sendChat(text) {
   text = (text || '').trim();
   if (!text || chat.busy) return;
+  speakStop(); speakUnlock();
   chat.messages.push({ role: 'user', text });
   addMsg('user', text);
   const bubble = addMsg('ai');
@@ -200,10 +256,12 @@ async function sendChat(text) {
         const c = chat.peek && ev.c ? conceptOf(ev.c) : null;
         if (c) seen.set(c.id, (seen.get(c.id) || 0) + 1);
         body.append(wordSpan(ev, c));
+        speakFeed(ev.t, false);
         liveTick();
         scrollChat();
       }
       if (ev.done) {
+        speakFeed('', true);
         const ids = ev.about || [...seen.entries()].sort((a, b) => b[1] - a[1]).map(e => e[0]);
         const cs = ids.map(conceptOf).filter(Boolean).slice(0, 3);
         if (chat.peek && cs.length) { about.textContent = 'Thinking about: ' + cs.map(c => `${c.emoji || ''} ${c.label}`).join(' · '); about.classList.remove('hidden'); }
@@ -212,6 +270,7 @@ async function sendChat(text) {
       }
     }, chat.ctrl.signal);
   } catch (e) {
+    if (e.name === 'AbortError') speakStop();
     if (e.name !== 'AbortError') { body.append(el('span', { class: 'muted', text: (reply ? '\n' : '') + '⚠️ ' + e.message })); }
   } finally {
     liveStop();
@@ -233,12 +292,14 @@ function initChat() {
     const t = inp.value; inp.value = ''; grow(); sendChat(t);
   });
   $$('.starter').forEach(b => b.addEventListener('click', () => sendChat(b.dataset.say)));
+  initVoice();
   $('#peekBtn').addEventListener('click', () => setPeek(!chat.peek));
   $('#glassBtn').addEventListener('click', () => setGlass(!chat.glass));
   $('#wordClose').addEventListener('click', () => { closeSheet('#wordSheet'); $$('.w.sel').forEach(x => x.classList.remove('sel')); });
   $('#wordSheet').addEventListener('click', e => { if (e.target.id === 'wordSheet') $('#wordClose').click(); });
   $('#dialsBtn').addEventListener('click', () => openSheet('#sheet'));
   $('#newChatBtn').addEventListener('click', () => {
+    speakStop();
     if (chat.busy) chat.ctrl?.abort();
     chat.messages = [];
     $$('#chatLog .msg').forEach(m => m.remove());
