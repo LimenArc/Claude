@@ -54,6 +54,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
@@ -145,12 +146,12 @@ fun LiveScreen(vm: AppViewModel, goModels: () -> Unit) {
         val toks = hub.chatMessages.getOrNull(mi)?.tokens.orEmpty()
         val ti = toks.indices.filter { toks[it].trace != null && toks[it].text.isNotBlank() }.minByOrNull { toks[it].p } ?: -1
         if (ti >= 0) {
-            inspect = Inspect.Word(mi, ti); delay(1200); DebugShots.ready("word"); delay(7000)
+            inspect = Inspect.Word(mi, ti); delay(3500); DebugShots.ready("word"); delay(7000)
             val tr = toks[ti].trace!!
             val l = (0 until tr.layers).filter { tr.kinds[it] == 0 }.maxByOrNull { tr.dla[it] } ?: tr.topLayers(1).first()
-            inspect = Inspect.Layer(l); delay(1200); DebugShots.ready("layer"); delay(7000)
+            inspect = Inspect.Layer(l); delay(3000); DebugShots.ready("layer"); delay(7000)
         }
-        inspect = null; webOnly = true; camera.zoom = 1.25f; delay(1500); DebugShots.ready("web"); delay(7000)
+        inspect = null; webOnly = true; camera.zoom = 1.25f; delay(3000); DebugShots.ready("web"); delay(7000)
         DebugShots.ready("done")
     }
 
@@ -161,19 +162,6 @@ fun LiveScreen(vm: AppViewModel, goModels: () -> Unit) {
             val v = dev.gpt2interp.remote.VitalsReader.read(ctx, hub.liveSpeed, hub.chatBusy)
             if (v.appRamMb > 0) { ram += v.appRamMb / 1024f; if (ram.size > 90) ram.removeAt(0) }
             delay(1000)
-        }
-    }
-
-    val web: @Composable (Modifier) -> Unit = { m ->
-        Box(m) {
-            NeuralWeb3D(kinds, trace, hub.tracePulse, Modifier.fillMaxSize(), camera, selLayer, onPick = { p ->
-                h.tick()
-                inspect = when (p) { is WebPick.Layer -> Inspect.Layer(p.layer); is WebPick.Neuron -> Inspect.Neuron(p.layer, p.slot); null -> null }
-            })
-            WebHeader(hub, e, agent?.name, trace, inspectedTrace != null, Modifier.align(Alignment.TopStart).padding(Sp.x4)) { panel = if (panel == "models") null else "models" }
-            Row(Modifier.align(Alignment.TopEnd).padding(Sp.x3), horizontalArrangement = Arrangement.spacedBy(Sp.x2)) {
-                RoundGlyph(Glyph.Expand, if (webOnly) "Show chat" else "Full screen web", size = 38.dp, lit = webOnly) { webOnly = !webOnly }
-            }
         }
     }
 
@@ -219,19 +207,33 @@ fun LiveScreen(vm: AppViewModel, goModels: () -> Unit) {
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 640.dp
-        if (wide) Row(Modifier.fillMaxSize().padding(Sp.x3), horizontalArrangement = Arrangement.spacedBy(Sp.x3)) {
-            Box(Modifier.weight(if (webOnly) 1f else 1.55f).fillMaxHeight().panel(RoundedCornerShape(28.dp), depth = false)) {
-                web(Modifier.fillMaxSize())
-                LiveStats(hub, ram, Modifier.align(Alignment.BottomStart).padding(Sp.x4).width(300.dp))
-                InspectorOverlay(hub, inspect, trace, Modifier.align(Alignment.BottomEnd).padding(Sp.x4).widthIn(max = 380.dp)) { inspect = null }
+        // The stage: what it is and what it is doing, the web itself, then the Fold's live numbers. Nothing overlaps.
+        val stage: @Composable (Modifier, Boolean) -> Unit = { m, compact ->
+            Column(m) {
+                Row(Modifier.fillMaxWidth().padding(start = Sp.x4, end = Sp.x3, top = Sp.x3), verticalAlignment = Alignment.CenterVertically) {
+                    WebHeader(hub, e, agent?.name, trace, inspectedTrace != null, Modifier.weight(1f)) { panel = if (panel == "models") null else "models" }
+                    RoundGlyph(Glyph.Expand, if (webOnly) "Show chat" else "Full screen web", size = 38.dp, lit = webOnly) { webOnly = !webOnly }
+                }
+                Box(Modifier.fillMaxWidth().weight(1f).clipToBounds()) {
+                    NeuralWeb3D(kinds, trace, hub.tracePulse, Modifier.fillMaxSize(), camera, selLayer, onPick = { p ->
+                        h.tick()
+                        inspect = when (p) { is WebPick.Layer -> Inspect.Layer(p.layer); is WebPick.Neuron -> Inspect.Neuron(p.layer, p.slot); null -> null }
+                    })
+                    if (wide) InspectorOverlay(hub, inspect, trace, Modifier.align(Alignment.BottomEnd).padding(Sp.x4).widthIn(max = 400.dp)) { inspect = null }
+                }
+                LiveStats(hub, ram, Modifier.fillMaxWidth().padding(horizontal = Sp.x3, vertical = Sp.x2), compact)
             }
-            if (!webOnly) conversation(Modifier.weight(1f).fillMaxHeight().panel(RoundedCornerShape(28.dp)))
+        }
+        if (wide) Row(Modifier.fillMaxSize().padding(Sp.x3)) {
+            val webW = if (webOnly) maxWidth - Sp.x3 * 2 else (maxWidth - Sp.x3 * 3) * .6f
+            stage(Modifier.width(webW).fillMaxHeight().panel(RoundedCornerShape(28.dp), depth = false), false)
+            if (!webOnly) {
+                Spacer(Modifier.width(Sp.x3))
+                conversation(Modifier.weight(1f).fillMaxHeight().panel(RoundedCornerShape(28.dp)))
+            }
         } else Column(Modifier.fillMaxSize()) {
-            val webH by animateFloatAsState(if (webOnly) 1f else .46f, spring(Spring.DampingRatioNoBouncy, Spring.StiffnessLow), label = "webH")
-            Box(Modifier.fillMaxWidth().weight(webH)) {
-                web(Modifier.fillMaxSize())
-                LiveStats(hub, ram, Modifier.align(Alignment.BottomStart).padding(horizontal = Sp.x3, vertical = Sp.x2).fillMaxWidth(), compact = true)
-            }
+            val webH by animateFloatAsState(if (webOnly) 1f else .5f, spring(Spring.DampingRatioNoBouncy, Spring.StiffnessLow), label = "webH")
+            stage(Modifier.fillMaxWidth().weight(webH), true)
             if (webH < .99f) conversation(Modifier.fillMaxWidth().weight(1f - webH).panel(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)))
         }
         if (!wide) InspectorOverlay(hub, inspect, trace, Modifier.align(Alignment.BottomCenter).padding(Sp.x3)) { inspect = null }
