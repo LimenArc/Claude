@@ -1,0 +1,85 @@
+name: Build Fold Lab Next (Qwen3.5) APK
+on:
+  push:
+    branches: [ "claude/foldlab-qwen35" ]
+  workflow_dispatch:
+concurrency:
+  group: foldlab-next-apk
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  engine-check:
+    # The phone's C++ engine against Hugging Face transformers on the real Qwen3.5 checkpoints (float32 reference).
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install reference stack (CPU)
+        run: |
+          pip install --quiet torch --index-url https://download.pytorch.org/whl/cpu
+          pip install --quiet "transformers>=5.26" safetensors huggingface_hub numpy
+          python -c "import transformers, torch; print('transformers', transformers.__version__, 'torch', torch.__version__)"
+      - name: Build the engine test driver
+        run: g++ -O2 -fopenmp -std=c++17 -I android/app/src/main/cpp python/lmcheck.cpp android/app/src/main/cpp/lm.cpp android/app/src/main/cpp/gpt2.cpp -o lmcheck
+      - name: Tiny random models (both checkpoint layouts)
+        run: |
+          python python/qwen35_check.py tiny "$RUNNER_TEMP/tiny" ./lmcheck
+          python python/qwen35_check.py tinyvl "$RUNNER_TEMP/tinyvl" ./lmcheck
+      - name: Qwen3.5-0.8B
+        run: python python/qwen35_check.py repo "$RUNNER_TEMP/q08" ./lmcheck Qwen/Qwen3.5-0.8B
+      - name: Qwen3.5-2B
+        run: |
+          rm -rf ~/.cache/huggingface/hub/models--Qwen--Qwen3.5-0.8B
+          python python/qwen35_check.py repo "$RUNNER_TEMP/q2" ./lmcheck Qwen/Qwen3.5-2B
+
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # The runner image already has the Android SDK; Gradle fetches the NDK and CMake it needs.
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Signing key from secrets (never stored in the repo)
+        env:
+          KEYSTORE_B64: ${{ secrets.FOLD_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/fold.jks"
+            echo "FOLD_KEYSTORE=$RUNNER_TEMP/fold.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No FOLD_KEYSTORE_B64 secret: signing with the debug key. This app has its own ID, so it installs beside Fold Lab v8."
+          fi
+      - name: Build release APK
+        env:
+          FOLD_KEYSTORE_PASSWORD: ${{ secrets.FOLD_KEYSTORE_PASSWORD }}
+        run: chmod +x gradlew && ./gradlew --no-daemon assembleRelease
+      - name: Name the APK
+        run: rm -f "$RUNNER_TEMP/fold.jks"; cp app/build/outputs/apk/release/app-release.apk ../FoldLab-Next.apk && ls -l ../FoldLab-Next.apk && unzip -l ../FoldLab-Next.apk | grep -E "\.so$|remote-web/|classes[0-9]*\.dex"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FoldLab-Next-apk
+          path: FoldLab-Next.apk
+          if-no-files-found: error
+      - name: Qwen3.5 tokenizer reference ids
+        if: always()
+        working-directory: .
+        run: |
+          pip install --quiet tokenizers huggingface_hub
+          python python/make_qwen35_tok.py Qwen/Qwen3.5-2B android/app/src/test/resources/tok_Qwen--Qwen3.5-2B.json
+      - name: Phone server, config and tokenizer tests (JVM)
+        if: always()
+        run: ./gradlew --no-daemon testReleaseUnitTest

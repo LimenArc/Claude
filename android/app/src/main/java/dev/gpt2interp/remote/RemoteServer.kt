@@ -72,7 +72,7 @@ class RemoteServer(
         return try {
             when {
                 !path.startsWith("/api/") -> staticFile(path)
-                path == "/api/hello" -> json(Response.Status.OK, JSONObject().put("app", "Fold Lab").put("needCode", true))
+                path == "/api/hello" -> json(Response.Status.OK, JSONObject().put("app", "Fold Lab Next").put("needCode", true))
                 path == "/api/login" && s.method == Method.POST -> login(s, remote, internet)
                 else -> {
                     val session = auth.check(s.headers["x-lab-token"])

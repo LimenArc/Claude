@@ -49,6 +49,7 @@ button{cursor:pointer}
 .app{position:relative;z-index:1;height:100%;display:flex;flex-direction:column}
 .top{display:flex;align-items:center;justify-content:space-between;padding:calc(10px + var(--safe-t)) 18px 8px}
 .brand-sm{font-weight:700;font-size:20px;letter-spacing:-.01em}
+.brand small,.brand-sm small{font-size:.45em;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--ink3);vertical-align:middle}
 .chip{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--line);background:var(--glass);border-radius:999px;padding:6px 12px;font-size:13px;color:var(--ink2)}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--ink3)}
 .status.ok .dot{background:var(--green);box-shadow:0 0 10px var(--green)}

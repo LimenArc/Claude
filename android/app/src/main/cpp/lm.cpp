@@ -169,48 +169,105 @@ std::string Model::load(const std::vector<std::string>& files, int ctx, const st
         }
     }
     auto shape = [&](const std::string& n) { auto it = raw_.find(n); return it == raw_.end() ? std::vector<int64_t>{} : it->second.shape; };
-    auto emb = shape("model.embed_tokens.weight");
-    auto qp = shape("model.layers.0.self_attn.q_proj.weight");
-    auto kp = shape("model.layers.0.self_attn.k_proj.weight");
-    auto gp = shape("model.layers.0.mlp.gate_proj.weight");
+    // Qwen3.5 checkpoints (image-text models) keep the text model under model.language_model.
+    const std::string P = raw_.count("model.language_model.embed_tokens.weight") ? "model.language_model." : "model.";
+    auto LP = [&](int l) { return P + "layers." + std::to_string(l) + "."; };
+    while (raw_.count(LP(c_.layers) + "input_layernorm.weight")) c_.layers++;
+    if (c_.layers == 0) return "unsupported model layout (expected a Llama/Qwen-style model)";
+    c_.kind.assign(c_.layers, 0);
+    int firstAttn = -1;
+    for (int l = 0; l < c_.layers; l++) {
+        c_.kind[l] = raw_.count(LP(l) + "linear_attn.in_proj_qkv.weight") ? 1 : 0;
+        if (c_.kind[l] == 0 && firstAttn < 0) firstAttn = l;
+    }
+    c_.hybrid = std::count(c_.kind.begin(), c_.kind.end(), 1) > 0;
+    if (firstAttn < 0) return "unsupported model layout (no attention layer)";
+    auto emb = shape(P + "embed_tokens.weight");
+    auto qp = shape(LP(firstAttn) + "self_attn.q_proj.weight");
+    auto kp = shape(LP(firstAttn) + "self_attn.k_proj.weight");
+    auto gp = shape(LP(0) + "mlp.gate_proj.weight");
     if (emb.size() != 2 || qp.size() != 2 || kp.size() != 2 || gp.size() != 2) return "unsupported model layout (expected a Llama/Qwen-style model)";
     c_.vocab = (int)emb[0]; c_.hidden = (int)emb[1]; c_.inter = (int)gp[0];
-    c_.qkNorm = raw_.count("model.layers.0.self_attn.q_norm.weight") > 0;
-    c_.qkvBias = raw_.count("model.layers.0.self_attn.q_proj.bias") > 0;
+    c_.qkNorm = raw_.count(LP(firstAttn) + "self_attn.q_norm.weight") > 0;
+    c_.qkvBias = raw_.count(LP(firstAttn) + "self_attn.q_proj.bias") > 0;
     if (cfg.size() < 8) return "bad config";
     c_.ropeTheta = cfg[0]; c_.eps = cfg[1]; c_.ropeType = (int)cfg[2]; c_.ropeFactor = cfg[3];
     c_.lowFreq = cfg[4]; c_.highFreq = cfg[5]; c_.origCtx = cfg[6];
     c_.heads = (int)cfg[7];
-    c_.headDim = c_.qkNorm ? (int)shape("model.layers.0.self_attn.q_norm.weight")[0] : (int)(qp[0] / c_.heads);
+    c_.headDim = c_.qkNorm ? (int)shape(LP(firstAttn) + "self_attn.q_norm.weight")[0] : (int)(qp[0] / c_.heads);
     if (cfg.size() > 8 && cfg[8] > 0) c_.headDim = (int)cfg[8];
-    if (c_.heads * c_.headDim != qp[0]) return "attention heads do not match q_proj";
+    c_.attnGate = c_.hybrid && qp[0] == (int64_t)c_.heads * c_.headDim * 2;
+    if ((int64_t)c_.heads * c_.headDim * (c_.attnGate ? 2 : 1) != qp[0]) return "attention heads do not match q_proj";
     c_.kvHeads = (int)(kp[0] / c_.headDim);
-    while (raw_.count("model.layers." + std::to_string(c_.layers) + ".input_layernorm.weight")) c_.layers++;
-    if (c_.layers == 0 || c_.kvHeads == 0 || c_.heads % c_.kvHeads) return "bad model configuration";
+    if (c_.kvHeads == 0 || c_.heads % c_.kvHeads) return "bad model configuration";
+    float partial = cfg.size() > 9 && cfg[9] > 0 ? cfg[9] : 1.f;
+    c_.rotDim = std::max(2, (int)(c_.headDim * partial) / 2 * 2);
+    c_.zeroNorm = c_.hybrid;  // Qwen3.5: RMSNorm weight is stored as (w - 1)
+    if (c_.hybrid) {
+        int lin = 0; while (c_.kind[lin] != 1) lin++;
+        auto qkv = shape(LP(lin) + "linear_attn.in_proj_qkv.weight"), bp = shape(LP(lin) + "linear_attn.in_proj_b.weight");
+        auto gn = shape(LP(lin) + "linear_attn.norm.weight"), cv = shape(LP(lin) + "linear_attn.conv1d.weight");
+        if (qkv.size() != 2 || bp.size() != 2 || gn.size() != 1 || cv.size() != 3) return "unsupported linear-attention layout";
+        c_.lvH = (int)bp[0]; c_.lvD = (int)gn[0];
+        c_.lkD = cfg.size() > 10 && cfg[10] > 0 ? (int)cfg[10] : 128;
+        int64_t keyDim = (qkv[0] - (int64_t)c_.lvH * c_.lvD) / 2;
+        if (keyDim <= 0 || keyDim % c_.lkD) return "linear attention: key size does not match";
+        c_.lkH = (int)(keyDim / c_.lkD);
+        if (c_.lvH % c_.lkH) return "linear attention: value heads do not match key heads";
+        c_.convK = (int)cv[2];
+        if (cv[0] != qkv[0] || cv[1] != 1 || c_.convK < 1 || c_.convK > 17) return "linear attention: bad conv1d shape";
+    }
 
     std::string err;
-    embed_ = tensor("model.embed_tokens.weight", err);
-    norm_ = tensor("model.norm.weight", err);
+    embed_ = tensor(P + "embed_tokens.weight", err);
+    norm_ = tensor(P + "norm.weight", err);
     head_ = raw_.count("lm_head.weight") ? tensor("lm_head.weight", err) : embed_;
+    if (c_.zeroNorm && err.empty()) norm_ = plusOne(norm_);
     for (int l = 0; l < c_.layers; l++) {
-        std::string p = "model.layers." + std::to_string(l) + ".";
+        std::string p = LP(l);
         Layer y;
-        y.q = tensor(p + "self_attn.q_proj.weight", err); y.k = tensor(p + "self_attn.k_proj.weight", err);
-        y.v = tensor(p + "self_attn.v_proj.weight", err); y.o = tensor(p + "self_attn.o_proj.weight", err);
-        y.qb = tensor(p + "self_attn.q_proj.bias", err, true); y.kb = tensor(p + "self_attn.k_proj.bias", err, true);
-        y.vb = tensor(p + "self_attn.v_proj.bias", err, true);
-        y.qn = tensor(p + "self_attn.q_norm.weight", err, true); y.kn = tensor(p + "self_attn.k_norm.weight", err, true);
+        if (c_.kind[l] == 0) {
+            y.q = tensor(p + "self_attn.q_proj.weight", err); y.k = tensor(p + "self_attn.k_proj.weight", err);
+            y.v = tensor(p + "self_attn.v_proj.weight", err); y.o = tensor(p + "self_attn.o_proj.weight", err);
+            y.qb = tensor(p + "self_attn.q_proj.bias", err, true); y.kb = tensor(p + "self_attn.k_proj.bias", err, true);
+            y.vb = tensor(p + "self_attn.v_proj.bias", err, true);
+            y.qn = tensor(p + "self_attn.q_norm.weight", err, true); y.kn = tensor(p + "self_attn.k_norm.weight", err, true);
+            if (c_.zeroNorm && err.empty()) { y.qn = plusOne(y.qn); y.kn = plusOne(y.kn); }
+        } else {
+            std::string a = p + "linear_attn.";
+            y.qkv = tensor(a + "in_proj_qkv.weight", err); y.z = tensor(a + "in_proj_z.weight", err);
+            y.bp = tensor(a + "in_proj_b.weight", err); y.ap = tensor(a + "in_proj_a.weight", err);
+            y.outp = tensor(a + "out_proj.weight", err); y.gn = tensor(a + "norm.weight", err);
+            y.dtb = tensor(a + "dt_bias", err); y.alog = tensor(a + "A_log", err);
+            auto it = raw_.find(a + "conv1d.weight");
+            if (it == raw_.end()) { if (err.empty()) err = "missing tensor " + a + "conv1d.weight"; }
+            else {
+                W cw; cw.p = it->second.p; cw.rows = 1; cw.cols = it->second.shape[0] * it->second.shape[2];
+                const std::string& dt = it->second.dt;
+                cw.dt = dt == "F32" ? F32 : dt == "F16" ? F16 : dt == "BF16" ? BF16 : -1;
+                if (cw.dt < 0) { if (err.empty()) err = a + "conv1d.weight has unsupported type " + dt; }
+                else {
+                    copies_.emplace_back(cw.cols * 4);
+                    rowGet(cw, 0, 0, cw.cols, (float*)copies_.back().data());
+                    y.conv = (const float*)copies_.back().data();
+                }
+            }
+            if (err.empty() && (y.dtb.cols != c_.lvH || y.alog.cols != c_.lvH || y.z.rows != (int64_t)c_.lvH * c_.lvD ||
+                                y.outp.cols != (int64_t)c_.lvH * c_.lvD || y.ap.rows != c_.lvH))
+                err = "linear attention: layer " + std::to_string(l) + " has unexpected shapes";
+        }
         y.in = tensor(p + "input_layernorm.weight", err); y.post = tensor(p + "post_attention_layernorm.weight", err);
+        if (c_.zeroNorm && err.empty()) { y.in = plusOne(y.in); y.post = plusOne(y.post); }
         y.gate = tensor(p + "mlp.gate_proj.weight", err); y.up = tensor(p + "mlp.up_proj.weight", err);
         y.down = tensor(p + "mlp.down_proj.weight", err);
         L_.push_back(y);
     }
     if (!err.empty()) return err;
 
-    const int D = c_.headDim;
-    invFreq_.resize(D / 2);
-    for (int i = 0; i < D / 2; i++) {
-        float f = 1.f / std::pow(c_.ropeTheta, (float)(2 * i) / (float)D);
+    const int R = c_.rotDim;
+    invFreq_.resize(R / 2);
+    for (int i = 0; i < R / 2; i++) {
+        float f = 1.f / std::pow(c_.ropeTheta, (float)(2 * i) / (float)R);
         if (c_.ropeType == 1) {  // llama3 frequency scaling
             float lowWl = c_.origCtx / c_.lowFreq, highWl = c_.origCtx / c_.highFreq, wl = 2.f * (float)M_PI / f;
             if (wl > lowWl) f = f / c_.ropeFactor;
@@ -222,10 +279,36 @@ std::string Model::load(const std::vector<std::string>& files, int ctx, const st
         invFreq_[i] = f;
     }
     ctx_ = ctx;
-    size_t kv = (size_t)c_.layers * ctx_ * c_.kvHeads * D;
-    try { kc_.assign(kv, 0.f); vc_.assign(kv, 0.f); } catch (...) { return "not enough memory for the KV cache"; }
+    attnIdx_.assign(c_.layers, -1);
+    int nAttn = 0, nLin = 0;
+    for (int l = 0; l < c_.layers; l++) { if (c_.kind[l] == 0) attnIdx_[l] = nAttn++; else nLin++; }
+    size_t kv = (size_t)nAttn * ctx_ * c_.kvHeads * c_.headDim;
+    try {
+        kc_.assign(kv, 0.f); vc_.assign(kv, 0.f);
+        if (c_.hybrid) {
+            size_t convDim = 2 * (size_t)c_.lkH * c_.lkD + (size_t)c_.lvH * c_.lvD;
+            convSt_.assign((size_t)nLin * std::max(0, c_.convK - 1) * convDim, 0.f);
+            delta_.assign((size_t)nLin * c_.lvH * c_.lkD * c_.lvD, 0.f);
+        }
+    } catch (...) { return "not enough memory for the KV cache"; }
     len_ = 0;
+    hist_.clear();
     return "";
+}
+
+W Model::plusOne(const W& w) {
+    if (!w.ok()) return w;
+    copies_.emplace_back(w.cols * 4);
+    float* f = (float*)copies_.back().data();
+    rowGet(w, 0, 0, w.cols, f);
+    for (int64_t i = 0; i < w.cols; i++) f[i] += 1.f;
+    W r = w; r.p = f; r.dt = F32; r.scale = nullptr;
+    return r;
+}
+
+void Model::resetState() {
+    std::fill(convSt_.begin(), convSt_.end(), 0.f);
+    std::fill(delta_.begin(), delta_.end(), 0.f);
 }
 
 // ---------------------------------------------------------------- linear layers (+ LoRA)
@@ -259,56 +342,140 @@ static inline void rope(float* v, int D, int pos, const float* invFreq, float si
 }
 
 // ---------------------------------------------------------------- inference
+static inline float sigm(float x) { return 1.f / (1.f + std::exp(-x)); }
+static inline float softplus(float x) { return x > 20.f ? x : std::log1p(std::exp(x)); }
+
 std::string Model::forward(const int* tokens, int n, int start, std::vector<float>& logits) {
     if (L_.empty()) return "model not loaded";
     if (n <= 0 || start < 0 || start > len_) return "bad position";
     if (start + n > ctx_) return "conversation too long for the context (" + std::to_string(ctx_) + " tokens)";
     for (int i = 0; i < n; i++) if (tokens[i] < 0 || tokens[i] >= c_.vocab) return "bad token id";
+    if (c_.hybrid && start != len_) {
+        // Linear-attention state can't be rewound like a KV cache: rebuild it from the kept tokens.
+        std::vector<int> pre(hist_.begin(), hist_.begin() + start);
+        resetState(); len_ = 0; hist_.clear();
+        if (start > 0) { std::string e = run(pre.data(), start, 0, nullptr); if (!e.empty()) return e; }
+    }
+    return run(tokens, n, start, &logits);
+}
+
+std::string Model::run(const int* tokens, int n, int start, std::vector<float>* logits) {
     const int C = c_.hidden, H = c_.heads, KV = c_.kvHeads, D = c_.headDim, F = c_.inter, grp = H / KV;
+    const int QW = H * D * (c_.attnGate ? 2 : 1);
     const float sc = 1.f / std::sqrt((float)D);
-    std::vector<float> x((size_t)n * C), h((size_t)n * C), q((size_t)n * H * D), k((size_t)n * KV * D), v((size_t)n * KV * D);
+    std::vector<float> x((size_t)n * C), h((size_t)n * C), q((size_t)n * QW), k((size_t)n * KV * D), v((size_t)n * KV * D);
     std::vector<float> att((size_t)n * H * D), o((size_t)n * C), g((size_t)n * F), u((size_t)n * F);
+    // linear attention scratch
+    const int lkH = c_.lkH, lvH = c_.lvH, lkD = c_.lkD, lvD = c_.lvD, K = c_.convK;
+    const int keyDim = lkH * lkD, valDim = lvH * lvD, convDim = 2 * keyDim + valDim;
+    std::vector<float> mix, zz, bb, aa, core;
+    if (c_.hybrid) { mix.resize((size_t)n * convDim); zz.resize((size_t)n * valDim); bb.resize((size_t)n * lvH); aa.resize((size_t)n * lvH); core.resize((size_t)n * valDim); }
     for (int i = 0; i < n; i++) rowGet(embed_, tokens[i], 0, C, &x[(size_t)i * C]);
     if (captureMlp) lastMlp.assign((size_t)c_.layers * F, 0.f);
+    int linIdx = 0;
     for (int l = 0; l < c_.layers; l++) {
         const Layer& Y = L_[l];
         for (int i = 0; i < n; i++) rms(&x[(size_t)i * C], C, (const float*)Y.in.p, c_.eps, &h[(size_t)i * C]);
-        linear(h.data(), n, Y.q, &Y.qb, q.data(), l, TQ);
-        linear(h.data(), n, Y.k, &Y.kb, k.data(), l, TK);
-        linear(h.data(), n, Y.v, &Y.vb, v.data(), l, TV);
-        for (int i = 0; i < n; i++) {
-            for (int hh = 0; hh < H + KV; hh++) {
-                float* vec = hh < H ? &q[((size_t)i * H + hh) * D] : &k[((size_t)i * KV + (hh - H)) * D];
-                if (c_.qkNorm) rms(vec, D, (const float*)(hh < H ? Y.qn.p : Y.kn.p), c_.eps, vec);
-                rope(vec, D, start + i, invFreq_.data(), 1.f);
-            }
-        }
-        float* kc = &kc_[(size_t)l * ctx_ * KV * D];
-        float* vc = &vc_[(size_t)l * ctx_ * KV * D];
-        memcpy(kc + (size_t)start * KV * D, k.data(), (size_t)n * KV * D * 4);
-        memcpy(vc + (size_t)start * KV * D, v.data(), (size_t)n * KV * D * 4);
-#pragma omp parallel for schedule(static)
-        for (int hh = 0; hh < H; hh++) {
-            int kvh = hh / grp;
-            std::vector<float> s(start + n);
+        if (c_.kind[l] == 0) {
+            linear(h.data(), n, Y.q, &Y.qb, q.data(), l, TQ);
+            linear(h.data(), n, Y.k, &Y.kb, k.data(), l, TK);
+            linear(h.data(), n, Y.v, &Y.vb, v.data(), l, TV);
+            auto qv = [&](int i, int hh) { return &q[(size_t)i * QW + (size_t)hh * D * (c_.attnGate ? 2 : 1)]; };
             for (int i = 0; i < n; i++) {
-                int pos = start + i;
-                const float* qi = &q[((size_t)i * H + hh) * D];
-                float mx = -std::numeric_limits<float>::infinity();
-                for (int j = 0; j <= pos; j++) {
-                    const float* kj = kc + ((size_t)j * KV + kvh) * D;
-                    float d = 0.f; for (int e = 0; e < D; e++) d += qi[e] * kj[e];
-                    s[j] = d * sc; mx = std::max(mx, s[j]);
+                for (int hh = 0; hh < H + KV; hh++) {
+                    float* vec = hh < H ? qv(i, hh) : &k[((size_t)i * KV + (hh - H)) * D];
+                    if (c_.qkNorm) rms(vec, D, (const float*)(hh < H ? Y.qn.p : Y.kn.p), c_.eps, vec);
+                    rope(vec, c_.rotDim, start + i, invFreq_.data(), 1.f);
                 }
-                double sum = 0;
-                for (int j = 0; j <= pos; j++) { s[j] = std::exp(s[j] - mx); sum += s[j]; }
-                float inv = (float)(1.0 / sum);
-                float* out = &att[((size_t)i * H + hh) * D];
-                for (int e = 0; e < D; e++) out[e] = 0.f;
-                for (int j = 0; j <= pos; j++) { float p = s[j] * inv; const float* vj = vc + ((size_t)j * KV + kvh) * D; for (int e = 0; e < D; e++) out[e] += p * vj[e]; }
             }
+            const int ai = attnIdx_[l];
+            float* kc = &kc_[(size_t)ai * ctx_ * KV * D];
+            float* vc = &vc_[(size_t)ai * ctx_ * KV * D];
+            memcpy(kc + (size_t)start * KV * D, k.data(), (size_t)n * KV * D * 4);
+            memcpy(vc + (size_t)start * KV * D, v.data(), (size_t)n * KV * D * 4);
+#pragma omp parallel for schedule(static)
+            for (int hh = 0; hh < H; hh++) {
+                int kvh = hh / grp;
+                std::vector<float> s(start + n);
+                for (int i = 0; i < n; i++) {
+                    int pos = start + i;
+                    const float* qi = qv(i, hh);
+                    float mx = -std::numeric_limits<float>::infinity();
+                    for (int j = 0; j <= pos; j++) {
+                        const float* kj = kc + ((size_t)j * KV + kvh) * D;
+                        float d = 0.f; for (int e = 0; e < D; e++) d += qi[e] * kj[e];
+                        s[j] = d * sc; mx = std::max(mx, s[j]);
+                    }
+                    double sum = 0;
+                    for (int j = 0; j <= pos; j++) { s[j] = std::exp(s[j] - mx); sum += s[j]; }
+                    float inv = (float)(1.0 / sum);
+                    float* out = &att[((size_t)i * H + hh) * D];
+                    for (int e = 0; e < D; e++) out[e] = 0.f;
+                    for (int j = 0; j <= pos; j++) { float p = s[j] * inv; const float* vj = vc + ((size_t)j * KV + kvh) * D; for (int e = 0; e < D; e++) out[e] += p * vj[e]; }
+                    if (c_.attnGate) { const float* gt = qi + D; for (int e = 0; e < D; e++) out[e] *= sigm(gt[e]); }
+                }
+            }
+            linear(att.data(), n, Y.o, nullptr, o.data(), l, TO);
+        } else {
+            // Gated DeltaNet: conv over time, then a per-head recurrent "fast weight" state updated by the delta rule.
+            linear(h.data(), n, Y.qkv, nullptr, mix.data(), -1, 0);
+            linear(h.data(), n, Y.z, nullptr, zz.data(), -1, 0);
+            linear(h.data(), n, Y.bp, nullptr, bb.data(), -1, 0);
+            linear(h.data(), n, Y.ap, nullptr, aa.data(), -1, 0);
+            float* cs = K > 1 ? &convSt_[(size_t)linIdx * (K - 1) * convDim] : nullptr;  // [(K-1)][convDim], oldest first
+            float* S0 = &delta_[(size_t)linIdx * lvH * lkD * lvD];
+#pragma omp parallel for schedule(static)
+            for (int c = 0; c < convDim; c++) {
+                const float* w = Y.conv + (size_t)c * K;
+                float hist[16];
+                for (int k2 = 0; k2 < K - 1; k2++) hist[k2] = cs[(size_t)k2 * convDim + c];
+                for (int t = 0; t < n; t++) {
+                    float xt = mix[(size_t)t * convDim + c], acc = w[K - 1] * xt;
+                    for (int k2 = 0; k2 < K - 1; k2++) acc += w[k2] * hist[k2];
+                    for (int k2 = 0; k2 + 1 < K - 1; k2++) hist[k2] = hist[k2 + 1];
+                    if (K > 1) hist[K - 2] = xt;
+                    mix[(size_t)t * convDim + c] = acc / (1.f + std::exp(-acc));  // SiLU
+                }
+                for (int k2 = 0; k2 < K - 1; k2++) cs[(size_t)k2 * convDim + c] = hist[k2];
+            }
+            const float* dtb = (const float*)Y.dtb.p; const float* alog = (const float*)Y.alog.p; const float* gn = (const float*)Y.gn.p;
+            const float qs = 1.f / std::sqrt((float)lkD);
+            const int rep = lvH / lkH;
+#pragma omp parallel for schedule(static)
+            for (int vh = 0; vh < lvH; vh++) {
+                const int kh = vh / rep;
+                float* S = S0 + (size_t)vh * lkD * lvD;  // [lkD][lvD]
+                std::vector<float> qq(lkD), kk(lkD), mem(lvD), dl(lvD);
+                const float A = std::exp(alog[vh]);
+                for (int t = 0; t < n; t++) {
+                    const float* row = &mix[(size_t)t * convDim];
+                    double nq = 0, nk = 0;
+                    for (int e = 0; e < lkD; e++) { qq[e] = row[kh * lkD + e]; kk[e] = row[keyDim + kh * lkD + e]; nq += (double)qq[e] * qq[e]; nk += (double)kk[e] * kk[e]; }
+                    float iq = 1.f / std::sqrt((float)nq + 1e-6f) * qs, ik = 1.f / std::sqrt((float)nk + 1e-6f);
+                    for (int e = 0; e < lkD; e++) { qq[e] *= iq; kk[e] *= ik; }
+                    const float* vv = row + 2 * keyDim + (size_t)vh * lvD;
+                    const float beta = sigm(bb[(size_t)t * lvH + vh]);
+                    const float decay = std::exp(-A * softplus(aa[(size_t)t * lvH + vh] + dtb[vh]));
+                    for (size_t e = 0; e < (size_t)lkD * lvD; e++) S[e] *= decay;
+                    std::fill(mem.begin(), mem.end(), 0.f);
+                    for (int a2 = 0; a2 < lkD; a2++) { const float* Sr = S + (size_t)a2 * lvD; float ka = kk[a2]; for (int b2 = 0; b2 < lvD; b2++) mem[b2] += Sr[b2] * ka; }
+                    for (int b2 = 0; b2 < lvD; b2++) dl[b2] = (vv[b2] - mem[b2]) * beta;
+                    float* out = &core[(size_t)t * valDim + (size_t)vh * lvD];
+                    for (int b2 = 0; b2 < lvD; b2++) out[b2] = 0.f;
+                    for (int a2 = 0; a2 < lkD; a2++) {
+                        float* Sr = S + (size_t)a2 * lvD; float ka = kk[a2], qa = qq[a2];
+                        for (int b2 = 0; b2 < lvD; b2++) { Sr[b2] += ka * dl[b2]; out[b2] += Sr[b2] * qa; }
+                    }
+                    // gated RMSNorm over the head (plain weight), gate = SiLU(z)
+                    double ss = 0; for (int b2 = 0; b2 < lvD; b2++) ss += (double)out[b2] * out[b2];
+                    float r = 1.f / std::sqrt((float)(ss / lvD) + c_.eps);
+                    const float* zt = &zz[(size_t)t * valDim + (size_t)vh * lvD];
+                    for (int b2 = 0; b2 < lvD; b2++) out[b2] = gn[b2] * (out[b2] * r) * (zt[b2] / (1.f + std::exp(-zt[b2])));
+                }
+            }
+            linear(core.data(), n, Y.outp, nullptr, o.data(), -1, 0);
+            linIdx++;
         }
-        linear(att.data(), n, Y.o, nullptr, o.data(), l, TO);
         for (size_t i = 0; i < x.size(); i++) x[i] += o[i];
         for (int i = 0; i < n; i++) rms(&x[(size_t)i * C], C, (const float*)Y.post.p, c_.eps, &h[(size_t)i * C]);
         linear(h.data(), n, Y.gate, nullptr, g.data(), l, TG);
@@ -323,18 +490,21 @@ std::string Model::forward(const int* tokens, int n, int start, std::vector<floa
         if (l == captureLayer) lastResid.assign(x.begin(), x.end());
     }
     len_ = start + n;
+    if (c_.hybrid) { hist_.resize(start); hist_.insert(hist_.end(), tokens, tokens + n); }
+    if (!logits) return "";
     std::vector<float> last(C);
     rms(&x[(size_t)(n - 1) * C], C, (const float*)norm_.p, c_.eps, last.data());
-    logits.resize(c_.vocab);
+    logits->resize(c_.vocab);
+    float* lg = logits->data();
 #pragma omp parallel for schedule(static)
-    for (int vI = 0; vI < c_.vocab; vI++) logits[vI] = rowDot(head_, vI, last.data());
+    for (int vI = 0; vI < c_.vocab; vI++) lg[vI] = rowDot(head_, vI, last.data());
     return "";
 }
 
-// ---------------------------------------------------------------- LoRA
+// ---------------------------------------------------------------- LoRA / training
 void Model::loraInit(int r, float alpha, uint32_t seed) {
     lora_ = Lora();
-    if (L_.empty() || r <= 0 || r > 64) return;
+    if (L_.empty() || r <= 0 || r > 64 || c_.hybrid) return;  // LoRA training: Llama/Qwen2/Qwen3 only
     lora_.r = r; lora_.scale = alpha / (float)r; lora_.enabled = true;
     const Layer& Y = L_[0];
     const W* ws[NT] = {&Y.q, &Y.k, &Y.v, &Y.o, &Y.gate, &Y.up, &Y.down};

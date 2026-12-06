@@ -145,7 +145,7 @@ fun LibraryScreen(vm: AppViewModel) {
     val d = hub.device
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         SectionTitle("Find a model")
-        Text("Supported: Llama 3.x, SmolLM2, Qwen2/2.5, Qwen3 and Mistral-style models with byte-level tokenizers, " +
+        Text("Supported: Llama 3.x, SmolLM2, Qwen2/2.5, Qwen3, Qwen3.5 (text) and Mistral-style models with byte-level tokenizers, " +
             "in safetensors. Each card says whether it fits this phone.", style = MaterialTheme.typography.bodySmall)
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(hub.query, { hub.query = it }, Modifier.weight(1f), singleLine = true, label = { Text("Search Hugging Face") })

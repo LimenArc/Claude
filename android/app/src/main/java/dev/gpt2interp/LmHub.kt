@@ -29,7 +29,10 @@ import java.nio.ByteOrder
 import kotlin.coroutines.coroutineContext
 import kotlin.math.roundToInt
 
-val SUPPORTED_ARCHS = setOf("LlamaForCausalLM", "Qwen2ForCausalLM", "Qwen3ForCausalLM", "MistralForCausalLM")
+val SUPPORTED_ARCHS = setOf("LlamaForCausalLM", "Qwen2ForCausalLM", "Qwen3ForCausalLM", "MistralForCausalLM",
+    "Qwen3_5ForConditionalGeneration", "Qwen3_5ForCausalLM")
+/** Qwen3.5: hybrid Gated DeltaNet + gated attention. Text only here (the vision tower is not loaded). */
+fun isQwen35(arch: String) = arch.startsWith("Qwen3_5")
 
 data class TokInfo(val text: String, val p: Float, val alts: List<Pair<String, Float>>)
 data class PeekTok(val text: String, val concept: Int)
@@ -42,15 +45,19 @@ data class ModelEntry(
     val id: String, val repo: String, val label: String, val files: List<String>, val params: Long, val dtype: String,
     val arch: String, val cfg: FloatArray, val eos: List<Int>, val template: String, val think: Boolean, val tokenizer: String,
     val layers: Int, val hidden: Int, val inter: Int, val heads: Int, val kvHeads: Int, val headDim: Int, val vocab: Int, val maxCtx: Int,
+    /** Layers that keep a KV cache (Qwen3.5: one in four; the rest carry a small fixed-size state). */
+    val attnLayers: Int = layers,
 ) {
+    val hybrid: Boolean get() = isQwen35(arch)
     fun dir(root: File) = File(root, "models/$id")
-    fun need(ctx: Int) = Estimator.need(params, dtype, layers, kvHeads, headDim, hidden, inter, heads, vocab, ctx)
+    fun need(ctx: Int) = Estimator.need(params, dtype, layers, kvHeads, headDim, hidden, inter, heads, vocab, ctx, kvLayers = attnLayers)
     val sizeLabel: String get() = if (params >= 1e9) "%.1fB".format(params / 1e9) else "${params / 1_000_000}M"
     fun toJson() = JSONObject().apply {
         put("id", id); put("repo", repo); put("label", label); put("files", JSONArray(files)); put("params", params); put("dtype", dtype)
         put("arch", arch); put("cfg", JSONArray(cfg.map { it.toDouble() })); put("eos", JSONArray(eos)); put("template", template)
         put("think", think); put("tokenizer", tokenizer); put("layers", layers); put("hidden", hidden); put("inter", inter)
         put("heads", heads); put("kvHeads", kvHeads); put("headDim", headDim); put("vocab", vocab); put("maxCtx", maxCtx)
+        put("attnLayers", attnLayers)
     }
     companion object {
         fun fromJson(o: JSONObject) = ModelEntry(
@@ -60,28 +67,40 @@ data class ModelEntry(
             o.getJSONArray("eos").let { a -> List(a.length()) { a.getInt(it) } }, o.getString("template"), o.getBoolean("think"),
             o.getString("tokenizer"), o.getInt("layers"), o.getInt("hidden"), o.getInt("inter"), o.getInt("heads"),
             o.getInt("kvHeads"), o.getInt("headDim"), o.getInt("vocab"), o.optInt("maxCtx", 4096),
+            o.optInt("attnLayers", o.getInt("layers")),
         )
 
         /** Builds an entry from a Hugging Face config.json. */
         fun fromConfig(id: String, repo: String, label: String, files: List<String>, params: Long, dtype: String, config: JSONObject,
                        template: String, think: Boolean, tokenizer: String, extraEos: List<Int>): ModelEntry {
             val arch = config.optJSONArray("architectures")?.optString(0) ?: "?"
+            val top = config
+            @Suppress("NAME_SHADOWING") val config = config.optJSONObject("text_config") ?: config   // Qwen3.5 keeps the LM under text_config
+            val rp = config.optJSONObject("rope_parameters")
             val heads = config.getInt("num_attention_heads")
             val hidden = config.getInt("hidden_size")
             val headDim = config.optInt("head_dim", 0).takeIf { it > 0 } ?: (hidden / heads)
             val rs = config.optJSONObject("rope_scaling")
             val rtype = if (rs != null && (rs.optString("rope_type") == "llama3" || rs.optString("type") == "llama3")) 1f else 0f
             val cfg = floatArrayOf(
-                config.optDouble("rope_theta", 10000.0).toFloat(), config.optDouble("rms_norm_eps", 1e-6).toFloat(), rtype,
+                (rp?.optDouble("rope_theta", Double.NaN)?.takeIf { !it.isNaN() } ?: config.optDouble("rope_theta", 10000.0)).toFloat(),
+                config.optDouble("rms_norm_eps", 1e-6).toFloat(), rtype,
                 rs?.optDouble("factor", 1.0)?.toFloat() ?: 1f, rs?.optDouble("low_freq_factor", 1.0)?.toFloat() ?: 1f,
                 rs?.optDouble("high_freq_factor", 4.0)?.toFloat() ?: 4f, rs?.optDouble("original_max_position_embeddings", 8192.0)?.toFloat() ?: 8192f,
                 heads.toFloat(), config.optInt("head_dim", 0).toFloat(),
+                // [9] fraction of each head that is rotated, [10] Gated DeltaNet key head size (used by Qwen3.5 only)
+                (rp?.optDouble("partial_rotary_factor", Double.NaN)?.takeIf { !it.isNaN() } ?: config.optDouble("partial_rotary_factor", 1.0)).toFloat(),
+                config.optInt("linear_key_head_dim", 0).toFloat(),
             )
             val eos = ArrayList<Int>(extraEos)
-            when (val e = config.opt("eos_token_id")) { is Int -> eos += e; is JSONArray -> for (i in 0 until e.length()) eos += e.getInt(i) }
+            for (src in listOf(config, top)) when (val e = src.opt("eos_token_id")) { is Int -> eos += e; is JSONArray -> for (i in 0 until e.length()) eos += e.getInt(i) }
+            val layers = config.getInt("num_hidden_layers")
+            val types = config.optJSONArray("layer_types")
+            val attnLayers = if (types == null) layers else (0 until types.length()).count { types.optString(it) == "full_attention" }.coerceAtLeast(1)
             return ModelEntry(id, repo, label, files, params, dtype, arch, cfg, eos.distinct(), template, think, tokenizer,
-                config.getInt("num_hidden_layers"), hidden, config.getInt("intermediate_size"), heads,
-                config.optInt("num_key_value_heads", heads), headDim, config.getInt("vocab_size"), config.optInt("max_position_embeddings", 4096))
+                layers, hidden, config.getInt("intermediate_size"), heads,
+                config.optInt("num_key_value_heads", heads), headDim, config.getInt("vocab_size"), config.optInt("max_position_embeddings", 4096),
+                attnLayers)
         }
     }
 }
@@ -107,6 +126,7 @@ data class Agent(val id: String, val name: String, val base: String, val persona
 }
 
 private val RECOMMENDED = listOf(
+    "Qwen/Qwen3.5-0.8B", "Qwen/Qwen3.5-2B", "Qwen/Qwen3.5-4B",
     "HuggingFaceTB/SmolLM2-135M-Instruct", "HuggingFaceTB/SmolLM2-360M-Instruct", "HuggingFaceTB/SmolLM2-1.7B-Instruct",
     "Qwen/Qwen3-0.6B", "Qwen/Qwen3-1.7B", "Qwen/Qwen3-4B", "Qwen/Qwen2.5-0.5B-Instruct", "Qwen/Qwen2.5-1.5B-Instruct",
     "Qwen/Qwen2.5-3B-Instruct", "unsloth/Llama-3.2-1B-Instruct", "unsloth/Llama-3.2-3B-Instruct",
@@ -266,7 +286,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                 fun url(f: String) = "https://huggingface.co/${m.repo}/resolve/$rev/$f"
                 val config = JSONObject(withContext(Dispatchers.IO) { ModelFiles.fetchText(url("config.json"), hfToken) })
                 val arch = config.optJSONArray("architectures")?.optString(0) ?: "?"
-                require(arch in SUPPORTED_ARCHS) { "$arch models are not supported yet (supported: Llama, Qwen2/2.5, Qwen3, Mistral-style)." }
+                require(arch in SUPPORTED_ARCHS) { "$arch models are not supported yet (supported: Llama, Qwen2/2.5, Qwen3, Qwen3.5, Mistral-style)." }
                 val tokJson = withContext(Dispatchers.IO) { ModelFiles.fetchText(url("tokenizer.json"), hfToken) }
                 val tok = try { withContext(Dispatchers.Default) { HfTokenizer(tokJson) } } catch (e: UnsupportedOperationException) {
                     throw IllegalArgumentException("This model's tokenizer is not supported yet (${e.message}).")
@@ -299,7 +319,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                     tok.idOf("<|start_header_id|>") != null -> "llama3"
                     else -> "plain"
                 }
-                val think = template == "chatml" && tok.idOf("<think>") != null && arch == "Qwen3ForCausalLM"
+                val think = template == "chatml" && tok.idOf("<think>") != null && (arch == "Qwen3ForCausalLM" || isQwen35(arch))
                 val endTok = when (template) { "chatml" -> tok.idOf("<|im_end|>"); "llama3" -> tok.idOf("<|eot_id|>"); else -> null }
                 val dtype = m.dtype.ifEmpty { "BF16" }
                 val entry = ModelEntry.fromConfig(id, m.repo, m.repo.substringAfter("/"), weights.map { it.getString("rfilename") },
@@ -379,7 +399,8 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         unload()
         refreshDevice()
         val budget = device?.budget ?: 0L
-        val ctx = listOf(4096, 2048, 1024).firstOrNull { it <= e.maxCtx && e.need(it).run <= budget } ?: 1024
+        val sizes = if (e.hybrid) listOf(32768, 16384, 8192, 4096, 2048, 1024) else listOf(4096, 2048, 1024)
+        val ctx = sizes.firstOrNull { it <= e.maxCtx && e.need(it).run <= budget } ?: 1024
         chatStatus = "Loading ${e.label}…"
         tok = loadTokenizer(e)
         val h = withContext(Engine.dispatcher) {
@@ -414,9 +435,9 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
     /** Starter models with known sizes (no network needed to recommend one). */
     val starters = listOf(
         RemoteModel("HuggingFaceTB/SmolLM2-360M-Instruct", "LlamaForCausalLM", 361_821_120L, "BF16", false, 0),
-        RemoteModel("Qwen/Qwen3-0.6B", "Qwen3ForCausalLM", 751_632_384L, "BF16", false, 0),
-        RemoteModel("Qwen/Qwen3-1.7B", "Qwen3ForCausalLM", 2_031_739_904L, "BF16", false, 0),
-        RemoteModel("Qwen/Qwen3-4B", "Qwen3ForCausalLM", 4_022_468_096L, "BF16", false, 0),
+        RemoteModel("Qwen/Qwen3.5-0.8B", "Qwen3_5ForConditionalGeneration", 873_438_784L, "BF16", false, 0),
+        RemoteModel("Qwen/Qwen3.5-2B", "Qwen3_5ForConditionalGeneration", 2_274_069_824L, "BF16", false, 0),
+        RemoteModel("Qwen/Qwen3.5-4B", "Qwen3_5ForConditionalGeneration", 4_659_865_088L, "BF16", false, 0),
     )
     /** The biggest starter that comfortably fits (at 16-bit, else 8-bit). */
     fun recommendedStarter(): Pair<RemoteModel, Boolean>? {
@@ -528,7 +549,8 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
     /** Text that opens one turn in the model's chat format. */
     private fun turnText(e: ModelEntry, first: Boolean, system: String?, user: String, think: Boolean): String {
         val sys = system?.takeIf { it.isNotBlank() }
-        val off = if (e.think && !think) "<think>\n\n</think>\n\n" else ""
+        // Qwen3.5 opens the thought itself in the prompt; Qwen3 lets the model write <think>.
+        val off = if (e.think && !think) "<think>\n\n</think>\n\n" else if (e.think && e.hybrid) "<think>\n" else ""
         return when (e.template) {
             "chatml" -> (if (first) sys?.let { "<|im_start|>system\n$it<|im_end|>\n" } ?: "" else "\n") +
                 "<|im_start|>user\n$user<|im_end|>\n<|im_start|>assistant\n$off"
@@ -562,7 +584,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
             val rate = gen.size / maxOf(s, 1e-3)
             liveSpeed = rate.toFloat()
             if (guest != null) { guest.tokensPerSecond = rate.toFloat(); return }
-            val (th, ans) = splitThinking(t.decode(gen.toIntArray()))
+            val (th, ans) = splitThinking((if (think && e.hybrid) "<think>" else "") + t.decode(gen.toIntArray()))
             chatMessages[index] = ChatMsg(false, th, ans, "${gen.size} tokens · %.1f tok/s · prompt %.0f ms".format(gen.size / maxOf(s, 1e-3), prefillMs),
                 done, label, if (wantConf) conf.toList() else emptyList(), peekToks.toList())
         }
@@ -1081,6 +1103,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
     /** LoRA-trains an agent: persona + examples, loss only on the assistant's words. */
     fun trainAgent(a0: Agent) {
         val e = installed.firstOrNull { it.id == a0.base } ?: run { trainStatus = "Pick an installed base model first."; return }
+        if (e.hybrid) { trainStatus = "Agent training doesn't work on Qwen3.5 yet. Pick a Qwen3 or Llama base model."; return }
         if (training) return
         val pairs = parseExamples(a0.examples)
         if (pairs.isEmpty()) { trainStatus = "Add at least one example (User: … / Assistant: …)."; return }

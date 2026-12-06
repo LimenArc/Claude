@@ -57,9 +57,9 @@ object Estimator {
 
     /** Exact-ish need from a model's shape. trainTokens = sequence length used for LoRA training. */
     fun need(params: Long, dtype: String, layers: Int, kvHeads: Int, headDim: Int, hidden: Int, inter: Int, heads: Int,
-             vocab: Int, ctx: Int, trainTokens: Int = 256): Need {
+             vocab: Int, ctx: Int, trainTokens: Int = 256, kvLayers: Int = layers): Need {
         val weights = (params * bytesPerParam(dtype)).toLong()
-        val kv = 2L * layers * ctx * kvHeads * headDim * 4
+        val kv = 2L * kvLayers * ctx * kvHeads * headDim * 4
         val t = trainTokens.toLong()
         val acts = t * layers * (6L * hidden + 4L * inter + 2L * heads * headDim + 3L * kvHeads * headDim + heads * t) * 4
         val logits = t * vocab * 4L

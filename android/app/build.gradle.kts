@@ -10,11 +10,11 @@ android {
     ndkVersion = "27.2.12479018"
 
     defaultConfig {
-        applicationId = "dev.gpt2interp"
+        applicationId = "dev.gpt2interp.next"   // installs beside Fold Lab v8 (dev.gpt2interp)
         minSdk = 28
         targetSdk = 35
         versionCode = 11
-        versionName = "8.0"
+        versionName = "8.0-qwen3.5"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild { cmake { arguments += listOf("-DANDROID_STL=c++_static", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON") } }
     }
