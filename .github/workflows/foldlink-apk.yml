@@ -3,6 +3,9 @@ on:
   push:
     branches: [ "claude/foldlink" ]
   workflow_dispatch:
+concurrency:
+  group: foldlink-apk
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -36,7 +39,7 @@ jobs:
           FOLD_KEYSTORE_PASSWORD: ${{ secrets.FOLD_KEYSTORE_PASSWORD }}
         run: chmod +x gradlew && ./gradlew --no-daemon assembleRelease
       - name: Name the APK
-        run: rm -f "$RUNNER_TEMP/fold.jks"; cp app/build/outputs/apk/release/app-release.apk ../FoldLab-v8.apk && ls -l ../FoldLab-v8.apk
+        run: rm -f "$RUNNER_TEMP/fold.jks"; cp app/build/outputs/apk/release/app-release.apk ../FoldLab-v8.apk && ls -l ../FoldLab-v8.apk && unzip -l ../FoldLab-v8.apk | grep -E "\.so$|remote-web/|classes[0-9]*\.dex"
       - uses: actions/upload-artifact@v4
         with:
           name: FoldLab-v8-apk
