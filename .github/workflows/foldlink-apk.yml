@@ -111,7 +111,7 @@ jobs:
 
   iphone:
     # Design check for the iPhone page: Safari's engine (WebKit) at iPhone and iPad size, in demo mode.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # WebKit's system libraries are packaged for 24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
