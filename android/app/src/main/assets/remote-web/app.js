@@ -164,6 +164,7 @@ function conceptOf(id) {
 }
 function addMsg(role, text) {
   $('#chatEmpty')?.classList.add('hidden');
+  if ($('#stage')?.dataset.home) { delete $('#stage').dataset.home; $('#stage').classList.remove('full'); }
   const m = el('div', { class: 'msg ' + (role === 'user' ? 'me' : 'ai') });
   if (text) m.append(document.createTextNode(text));
   $('#chatLog').append(m);
@@ -972,6 +973,8 @@ function boot() {
   Web3D.init($('#webCanvas'), p => { if (p) openLayer(p); else Web3D.select(-1); });
   setCaption(); document.body.classList.add('on-live');
   $('#webExpand').addEventListener('click', () => $('#stage').classList.toggle('full'));
+  // Opens on the web itself, full screen, with the message box over it; the first message brings the chat in.
+  if (!chat.messages.length && innerWidth < 900) { $('#stage').classList.add('full'); $('#stage').dataset.home = '1'; }
   $('#wordSheet').addEventListener('click', e => { if (e.target.id === 'wordSheet') Web3D.select(-1); });
   if (DEMO) document.body.append(el('div', { class: 'demo-banner', text: 'DEMO · sample numbers, not a real model · code 123456' }));
   // A QR code or shared link can carry the code after #code=
