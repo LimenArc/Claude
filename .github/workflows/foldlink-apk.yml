@@ -40,6 +40,16 @@ jobs:
         run: chmod +x gradlew && ./gradlew --no-daemon assembleRelease
       - name: Name the APK
         run: rm -f "$RUNNER_TEMP/fold.jks"; cp app/build/outputs/apk/release/app-release.apk ../FoldLab-v8.apk && ls -l ../FoldLab-v8.apk && unzip -l ../FoldLab-v8.apk | grep -E "\.so$|remote-web/|classes[0-9]*\.dex"
+      - name: Check the signing key (same key every build means updates install in place)
+        run: |
+          SIGNER=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner
+          CERT=$("$SIGNER" verify --print-certs ../FoldLab-v8.apk | grep -i "SHA-256 digest" | head -1)
+          echo "$CERT"
+          if echo "$CERT" | tr -d ':' | grep -qi "5a5178d3eb1e5097f384121315dcdf66dd0776ee8ebd058b89e2bc2cf1b23d51"; then
+            echo "Signed with the v7 key: updates install over the old app with no uninstall."
+          else
+            echo "::warning::Not signed with the v7 key (repo secrets FOLD_KEYSTORE_B64 / FOLD_KEYSTORE_PASSWORD missing). This build will need an uninstall before it installs."
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: FoldLab-v8-apk
@@ -69,6 +79,7 @@ jobs:
         working-directory: android
         run: chmod +x gradlew && ./gradlew --no-daemon assembleDebug -PfoldAbis=x86_64
       - name: Take screenshots
+        timeout-minutes: 25
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -91,6 +102,41 @@ jobs:
           import base64, glob, io, os
           from PIL import Image
           for p in sorted(glob.glob("shots/*.png")):
+              im = Image.open(p).convert("RGB")
+              im.thumbnail((620, 1000))
+              b = io.BytesIO(); im.save(b, "JPEG", quality=82)
+              t = base64.b64encode(b.getvalue()).decode(); n = os.path.basename(p)[:-4]
+              for i in range(0, len(t), 3000): print(f"SHOT|{n}|{i // 3000}|{t[i:i + 3000]}")
+          PY
+
+  iphone:
+    # Design check for the iPhone page: Safari's engine (WebKit) at iPhone and iPad size, in demo mode.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install WebKit
+        run: pip install --quiet playwright==1.49.0 pillow && python -m playwright install --with-deps webkit
+      - name: Screenshot the iPhone page
+        run: |
+          (cd android/app/src/main/assets/remote-web && python -m http.server 8765 >/dev/null 2>&1 &)
+          sleep 2
+          python .github/scripts/iphone_shots.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: FoldLab-v8-iphone-screens
+          path: shots-iphone/
+      - name: Print small copies (for review)
+        if: always()
+        run: |
+          python - <<'PY'
+          import base64, glob, io, os
+          from PIL import Image
+          for p in sorted(glob.glob("shots-iphone/*.png")):
               im = Image.open(p).convert("RGB")
               im.thumbnail((620, 1000))
               b = io.BytesIO(); im.save(b, "JPEG", quality=82)

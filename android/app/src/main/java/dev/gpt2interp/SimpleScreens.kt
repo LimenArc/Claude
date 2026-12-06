@@ -28,6 +28,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -330,6 +333,7 @@ fun AdvancedScreen(vm: AppViewModel, goChat: () -> Unit) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
             ScreenTitle("", "Advanced", "Models, your own AI characters, the research lab, and sharing to an iPhone.")
             val sharing = dev.gpt2interp.remote.RemoteHost.running
+            ThisFoldCard(vm.hub, sharing, wide = cols > 1)
             val rows = listOf<Triple<String, String, String>>(
                 Triple("📦", "Models", "Download other AI models, see what fits this phone"),
                 Triple("🤖", "Agents", "Create and train your own AI characters"),
@@ -344,9 +348,10 @@ fun AdvancedScreen(vm: AppViewModel, goChat: () -> Unit) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     row.forEachIndexed { c, (emoji, title, sub) ->
                         Box(Modifier.weight(1f)) {
-                            MenuRow(emoji, title, sub, accents[(r * cols + c) % accents.size], lit = title == "Share to iPhone" && sharing) {
-                                if (title == "Share this app") share = true else page = title
-                            }
+                            val accent = accents[(r * cols + c) % accents.size]
+                            val lit = title == "Share to iPhone" && sharing
+                            val go: () -> Unit = { if (title == "Share this app") share = true else page = title }
+                            if (cols > 1) MenuTile(emoji, title, sub, accent, lit, go) else MenuRow(emoji, title, sub, accent, lit, go)
                         }
                     }
                     if (row.size < cols) Spacer(Modifier.weight(1f))
@@ -363,6 +368,53 @@ fun AdvancedScreen(vm: AppViewModel, goChat: () -> Unit) {
             "Your friend then:\n1. Taps the file.\n2. If Android says \"For your security, your phone is not allowed to install unknown apps\", taps Settings and turns on \"Allow from this source\", then goes back.\n" +
             "3. Taps Install. If Play Protect warns about an unknown app, taps \"More details\" → \"Install anyway\".\n\n" +
             "The app downloads its AI on first start, so they'll want Wi-Fi.") })
+}
+
+/** Live status of this phone at the top of Advanced: model in use, memory, storage, iPhone sharing. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ThisFoldCard(hub: LmHub, sharing: Boolean, wide: Boolean) {
+    val d = hub.device
+    val model = hub.installed.firstOrNull { it.id == hub.chatModelId }?.label ?: hub.installed.firstOrNull()?.label ?: "None yet"
+    val stats = listOf(
+        Triple("🧠", "Chat model", model),
+        Triple("⚡", "Memory free", d?.let { Estimator.gb(it.availRam) } ?: "…"),
+        Triple("💾", "Storage free", d?.let { Estimator.gb(it.storageFree) } ?: "…"),
+        Triple("📡", "iPhone sharing", if (sharing) "On" else "Off"),
+    )
+    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp).glass(RoundedCornerShape(26.dp), lit = true).padding(18.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("This Fold", color = Fold.Ink, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f))
+            Text(d?.model ?: "Galaxy Z Fold", color = Fold.Ink3, fontSize = 13.sp, maxLines = 1)
+        }
+        Spacer(Modifier.height(12.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp), maxItemsInEachRow = if (wide) 4 else 2) {
+            stats.forEach { (emoji, label, value) ->
+                Column(Modifier.weight(1f).clip(RoundedCornerShape(18.dp)).background(Fold.Bg.copy(alpha = .45f)).padding(12.dp)) {
+                    Text("$emoji  $label", color = Fold.Ink3, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    Spacer(Modifier.height(4.dp))
+                    Text(value, color = if (label == "iPhone sharing" && sharing) Fold.Green else Fold.Ink, fontSize = if (wide) 19.sp else 16.sp,
+                        fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+/** Big menu tile for the unfolded inner screen. */
+@Composable
+private fun MenuTile(emoji: String, title: String, sub: String, accent: Color, lit: Boolean, onClick: () -> Unit) {
+    Column(Modifier.fillMaxWidth().height(170.dp).padding(vertical = 6.dp).glass(RoundedCornerShape(26.dp), lit = lit)
+        .clickable(onClick = onClick).padding(18.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            EmojiTile(emoji, 54, accent)
+            Spacer(Modifier.weight(1f))
+            Icon(Icons.Filled.KeyboardArrowRight, null, tint = Fold.Ink3)
+        }
+        Spacer(Modifier.weight(1f))
+        Text(title, fontWeight = FontWeight.ExtraBold, fontSize = 19.sp, color = Fold.Ink)
+        Text(sub, fontSize = 13.sp, color = Fold.Ink2, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
 }
 
 @Composable

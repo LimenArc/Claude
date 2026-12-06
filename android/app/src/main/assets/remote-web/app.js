@@ -425,7 +425,7 @@ function buildPlay() {
   const box = $('#playCards'); box.textContent = '';
   for (const p of PLAY) {
     const c = el('button', { class: 'card', type: 'button', style: `--art:${p.art}` },
-      el('div', { class: 'em', text: p.em }), el('div', { class: 't', text: p.t }), el('div', { class: 'd', text: p.d }), el('div', { class: 'tool', text: p.tool }));
+      el('div', { class: 'em', text: p.em }), el('div', { class: 't', text: p.t }), el('div', { class: 'd', text: p.d }), el('div', { class: 'tool', text: p.tool }), el('div', { class: 'go', text: 'Try it →' }));
     c.addEventListener('click', () => p.go());
     box.append(c);
   }
