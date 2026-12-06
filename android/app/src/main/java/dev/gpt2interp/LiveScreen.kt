@@ -206,7 +206,7 @@ fun LiveScreen(vm: AppViewModel, goModels: () -> Unit) {
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val wide = maxWidth >= 640.dp
+        val wide = minOf(maxWidth, androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp.takeIf { it > 0.dp } ?: maxWidth) >= 640.dp
         // The stage: what it is and what it is doing, the web itself, then the Fold's live numbers. Nothing overlaps.
         val stage: @Composable (Modifier, Boolean) -> Unit = { m, compact ->
             Column(m) {
@@ -224,13 +224,17 @@ fun LiveScreen(vm: AppViewModel, goModels: () -> Unit) {
                 LiveStats(hub, ram, Modifier.fillMaxWidth().padding(horizontal = Sp.x3, vertical = Sp.x2), compact)
             }
         }
-        val fullW = maxWidth
-        if (wide) Row(Modifier.fillMaxSize().padding(Sp.x3)) {
-            val webW = if (webOnly) fullW - Sp.x3 * 2 else (fullW - Sp.x3 * 3) * .6f
+        // Size from the window itself, so the chat panel can never be pushed off the right edge.
+        val screenW = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp
+        val fullW = if (screenW > 0.dp) minOf(maxWidth, screenW) else maxWidth
+        if (DebugShots.real) LaunchedEffect(maxWidth, screenW) { android.util.Log.i("FoldShots", "layout maxWidth=$maxWidth screen=$screenW wide=$wide") }
+        if (wide) Row(Modifier.width(fullW).fillMaxHeight().padding(Sp.x3)) {
+            val inner = fullW - Sp.x3 * 2
+            val webW = if (webOnly) inner else (inner - Sp.x3) * .6f
             stage(Modifier.width(webW).fillMaxHeight().panel(RoundedCornerShape(28.dp), depth = false), false)
             if (!webOnly) {
                 Spacer(Modifier.width(Sp.x3))
-                conversation(Modifier.weight(1f).fillMaxHeight().panel(RoundedCornerShape(28.dp)))
+                conversation(Modifier.width(inner - Sp.x3 - webW).fillMaxHeight().panel(RoundedCornerShape(28.dp)))
             }
         } else Column(Modifier.fillMaxSize()) {
             val webH by animateFloatAsState(if (webOnly) 1f else .5f, spring(Spring.DampingRatioNoBouncy, Spring.StiffnessLow), label = "webH")
