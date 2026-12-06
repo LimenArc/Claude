@@ -224,8 +224,9 @@ fun LiveScreen(vm: AppViewModel, goModels: () -> Unit) {
                 LiveStats(hub, ram, Modifier.fillMaxWidth().padding(horizontal = Sp.x3, vertical = Sp.x2), compact)
             }
         }
+        val fullW = maxWidth
         if (wide) Row(Modifier.fillMaxSize().padding(Sp.x3)) {
-            val webW = if (webOnly) maxWidth - Sp.x3 * 2 else (maxWidth - Sp.x3 * 3) * .6f
+            val webW = if (webOnly) fullW - Sp.x3 * 2 else (fullW - Sp.x3 * 3) * .6f
             stage(Modifier.width(webW).fillMaxHeight().panel(RoundedCornerShape(28.dp), depth = false), false)
             if (!webOnly) {
                 Spacer(Modifier.width(Sp.x3))
