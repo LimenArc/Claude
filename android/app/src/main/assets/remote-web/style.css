@@ -269,3 +269,7 @@ body{background:radial-gradient(120% 80% at 50% -10%,#0d1430 0,var(--bg) 60%)}
 #tab-chat:has(#chatEmpty:not(.hidden)) #vitals{display:none}
 .demo-banner{font-size:10.5px;padding:2px 10px;top:calc(2px + var(--safe-t))}
 body:has(.demo-banner) .top{padding-top:calc(24px + var(--safe-t))}
+.tools-row{gap:6px}
+.tools-row .pill{padding:7px 11px;font-size:13px}
+#newChatBtn{padding:7px 12px}
+.demo-banner{white-space:nowrap}
