@@ -404,3 +404,5 @@ html,body{font-feature-settings:"cv11","ss01","ss03";letter-spacing:-.011em}
 .chat-log{-webkit-mask-image:linear-gradient(transparent,#000 22px);mask-image:linear-gradient(transparent,#000 22px)}
 #tab-chat:has(#chatEmpty:not(.hidden)) #vitals{display:none}
 @media (max-height:760px){.stage{flex-basis:38%}}
+/* The legend sits under the header so it never covers the word strip. */
+.stage .legend{top:76px;bottom:auto}
