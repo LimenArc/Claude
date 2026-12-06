@@ -140,7 +140,7 @@ async function refreshInfo() {
     const phone = INFO.phone || 'Fold';
     chip.lastChild.textContent = q > 0 ? `${phone} · busy, ${q} waiting` : `${phone} · ready`;
     if (INFO.vitals) paintVitals(INFO.vitals, null);
-    if (INFO.chat) { $('#modelName').textContent = INFO.chat.model || 'No chat model'; if (INFO.chat.kinds && INFO.chat.kinds.length) { Web3D.setKinds(INFO.chat.kinds); if (!Web3D.trace) setCaption(); } }
+    if (INFO.chat) { $('#modelName').textContent = INFO.chat.model || 'No chat model'; if (INFO.chat.kinds && INFO.chat.kinds.length) { $('#lgLin').classList.toggle('hidden', !INFO.chat.kinds.includes(1)); Web3D.setKinds(INFO.chat.kinds); if (!Web3D.trace) setCaption(); } }
   } catch (e) {
     if (e.status === 401) return;
     chip.className = 'chip status bad';
@@ -495,11 +495,25 @@ const PLAY = [
   { em: '🔁', t: 'The copy machine', d: 'Find the heads that spot a repeat and copy what came next.', tool: 'Induction heads check', art: 'radial-gradient(circle at 50% 20%,#ffd166,transparent 60%)',
     go: () => { switchTab('lab'); $$('#tab-lab details')[1].open = true; runInduction(); } },
 ];
+/* Generated card art: a small slice of the web, a different shape per experiment. */
+function art(i) {
+  const c = el('canvas', { class: 'art' }); requestAnimationFrame(() => {
+    const w = c.clientWidth || 320, h = c.clientHeight || 110, d = Math.min(2, devicePixelRatio || 1), x = c.getContext('2d');
+    c.width = w * d; c.height = h * d; x.scale(d, d); x.globalCompositeOperation = 'lighter';
+    const ink = [[62, 224, 240], [167, 139, 255], [255, 196, 107], [255, 111, 174]], r = (k, s) => { const v = Math.sin(k * 127.1 + s * 311.7) * 43758.5453; return v - Math.floor(v); };
+    const col = (k, a) => `rgba(${ink[k % 4].join(',')},${a})`;
+    if (i % 4 === 0) for (let l = 0; l < 14; l++) { const cx = w * (.12 + .76 * l / 13), ry = h * .32; x.strokeStyle = col(l % 3 ? 0 : 1, .18 + .5 * r(l, i)); x.lineWidth = 1.2; x.beginPath(); x.ellipse(cx, h / 2, ry * .28, ry, 0, 0, 7); x.stroke(); }
+    else if (i % 4 === 1) for (let k = 0; k < 9; k++) { const a = w * (.1 + .8 * r(k, i)), b = w * (.1 + .8 * r(k, i + 9)); x.strokeStyle = col(1 + (k % 2), .2 + .6 * r(k, 3)); x.lineWidth = 1 + 3 * r(k, 5); x.beginPath(); x.moveTo(a, h * .85); x.quadraticCurveTo((a + b) / 2, h * (.85 - .9 * Math.abs(a - b) / w) - 6, b, h * .85); x.stroke(); }
+    else if (i % 4 === 2) for (let k = 0; k < 28; k++) { const v = r(k, i) - .45, bw = w * .76 / 28, x0 = w * .12 + k * bw; x.fillStyle = col(v > 0 ? 2 : 3, .75); x.fillRect(x0, v > 0 ? h / 2 - v * h * .8 : h / 2, bw - 2, Math.abs(v) * h * .8); }
+    else for (let k = 0; k < 70; k++) { const a = r(k, i) * 7, rr = h * .38 * Math.sqrt(r(k, i + 3)); x.fillStyle = col(k % 3, .3 + .6 * r(k, 8)); x.beginPath(); x.arc(w / 2 + Math.cos(a) * rr * 2.4, h / 2 + Math.sin(a) * rr, 1.2 + 3 * r(k, 2), 0, 7); x.fill(); }
+  });
+  return c;
+}
 function buildPlay() {
   const box = $('#playCards'); box.textContent = '';
   for (const p of PLAY) {
     const c = el('button', { class: 'card', type: 'button', style: `--art:${p.art}` },
-      el('div', { class: 'art' }), el('div', { class: 't', text: p.t }), el('div', { class: 'd', text: p.d }), el('div', { class: 'tool', text: p.tool }), el('div', { class: 'go', text: 'Try it' }));
+      art(PLAY.indexOf(p)), el('div', { class: 't', text: p.t }), el('div', { class: 'd', text: p.d }), el('div', { class: 'tool', text: p.tool }), el('div', { class: 'go', text: 'Try it' }));
     c.addEventListener('click', () => p.go());
     box.append(c);
   }
