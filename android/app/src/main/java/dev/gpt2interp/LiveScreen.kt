@@ -114,7 +114,10 @@ fun LiveScreen(vm: AppViewModel, goModels: () -> Unit) {
     val agent = hub.chatAgent()?.takeIf { it.base == e?.id }
     var inspect by remember { mutableStateOf<Inspect?>(null) }
     var panel by remember { mutableStateOf<String?>(null) }   // dials, history, models, settings
-    var webOnly by remember { mutableStateOf(false) }
+    // Opens on the web itself, full screen, with the message box over it. Sending the first message brings the chat in.
+    var webOnly by remember { mutableStateOf(hub.chatMessages.isEmpty()) }
+    var seenMsgs by remember { mutableStateOf(hub.chatMessages.size) }
+    LaunchedEffect(hub.chatMessages.size) { if (hub.chatMessages.size > seenMsgs) webOnly = false; seenMsgs = hub.chatMessages.size }
     val camera = remember { WebCamera() }
 
     // Which word the web shows: the one being written, or the one you tapped.
@@ -136,7 +139,7 @@ fun LiveScreen(vm: AppViewModel, goModels: () -> Unit) {
         if (hub.installed.none { it.id == id }) hub.starters.firstOrNull { it.repo == repo }?.let { hub.install(it, false) }
         while (hub.installed.none { it.id == id }) { delay(1000); hub.taskError?.let { DebugShots.ready("error $it"); return@LaunchedEffect } }
         hub.selectChat(id, null); hub.chatThink = false
-        delay(1500)
+        delay(4000); DebugShots.ready("home"); delay(5000)
         hub.sendChat(DebugShots.prompt)
         var w = 0; while (!hub.chatBusy && w++ < 150) delay(200)
         while (hub.chatBusy && hub.replyTraces.size < 9) delay(100)
@@ -222,6 +225,11 @@ fun LiveScreen(vm: AppViewModel, goModels: () -> Unit) {
                         inspect = when (p) { is WebPick.Layer -> Inspect.Layer(p.layer); is WebPick.Neuron -> Inspect.Neuron(p.layer, p.slot); null -> null }
                     })
                     if (wide) InspectorOverlay(hub, inspect, trace, Modifier.align(Alignment.BottomEnd).padding(Sp.x4).widthIn(max = 400.dp)) { inspect = null }
+                    if (webOnly && inspect == null) Column(Modifier.align(Alignment.BottomCenter).widthIn(max = 640.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (hub.chatMessages.isEmpty()) Text(if (e != null) "Ask it anything. Every word lights up the layers that chose it." else "Get a model, then ask it anything.",
+                            style = Type.callout.copy(color = Fold.Ink2), modifier = Modifier.padding(horizontal = Sp.x6))
+                        Composer(hub, e != null, ::talk, solid = true)
+                    }
                 }
                 LiveStats(hub, ram, Modifier.fillMaxWidth().padding(horizontal = Sp.x3, vertical = Sp.x2), compact)
             }
@@ -408,9 +416,9 @@ private fun AnswerBlock(m: ChatMsg, index: Int, glass: Boolean, selected: Int, i
 }
 
 @Composable
-private fun Composer(hub: LmHub, ready: Boolean, talk: () -> Unit) {
+private fun Composer(hub: LmHub, ready: Boolean, talk: () -> Unit, solid: Boolean = false) {
     Row(Modifier.fillMaxWidth().padding(Sp.x3).clip(RoundedCornerShape(28.dp))
-        .background(Color.White.copy(alpha = .05f)).border(1.dp, if (hub.chatBusy) Fold.Cyan.copy(alpha = .5f) else Color.White.copy(alpha = .1f), RoundedCornerShape(28.dp))
+        .background(if (solid) Color(0xE60E1322) else Color.White.copy(alpha = .05f)).border(1.dp, if (hub.chatBusy) Fold.Cyan.copy(alpha = .5f) else Color.White.copy(alpha = .1f), RoundedCornerShape(28.dp))
         .padding(start = Sp.x4, end = 6.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f).padding(vertical = Sp.x2)) {
             if (hub.chatInput.isEmpty()) Text(if (ready) "Message" else "Download a model first", style = Type.body.copy(color = Fold.Ink3))
