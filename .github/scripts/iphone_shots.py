@@ -40,7 +40,7 @@ with sync_playwright() as p:
         shot(page, f"{label}-3-chat")
         page.locator('.tabbar button[data-tab="play"]').click()
         shot(page, f"{label}-4-play")
-        page.locator("#playCards .card").first.click()
+        page.locator("#playCards .card", has_text="Switch off a head").click()
         page.wait_for_timeout(4000)
         shot(page, f"{label}-5-lab")
         page.evaluate("document.querySelector('#tab-lab .scroll')?.scrollBy(0, 700)")

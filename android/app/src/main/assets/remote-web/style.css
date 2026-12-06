@@ -259,3 +259,13 @@ body{background:radial-gradient(120% 80% at 50% -10%,#0d1430 0,var(--bg) 60%)}
   .cards{grid-template-columns:repeat(3,1fr)}
   .toast{bottom:30px}
 }
+/* v2 fixes from the WebKit screenshots */
+.top{gap:10px}
+.brand-sm{white-space:nowrap;flex:none}
+.chip.status{min-width:0;max-width:52vw;white-space:nowrap}
+.chip.status span{overflow:hidden;text-overflow:ellipsis}
+.tools-row{flex-wrap:wrap;overflow:visible}
+.tools-row .pill{padding:7px 12px}
+#tab-chat:has(#chatEmpty:not(.hidden)) #vitals{display:none}
+.demo-banner{font-size:10.5px;padding:2px 10px;top:calc(2px + var(--safe-t))}
+body:has(.demo-banner) .top{padding-top:calc(24px + var(--safe-t))}
