@@ -19,22 +19,27 @@ android {
         externalNativeBuild { cmake { arguments += listOf("-DANDROID_STL=c++_static", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON") } }
     }
 
-    // One fixed key for every version, so each new APK installs as an update
-    // (keeping the downloaded model) instead of requiring an uninstall.
+    // One fixed key for every version, so each new APK installs as an update (keeping the downloaded
+    // model) instead of requiring an uninstall. The key is NOT in this repository: the build reads it from
+    // FOLD_KEYSTORE (a file path) and FOLD_KEYSTORE_PASSWORD, which GitHub Actions fills from secrets.
+    // Without them the build still works, signed with the standard debug key (installs only on a clean phone).
+    val keystoreFile = System.getenv("FOLD_KEYSTORE")?.let { file(it) } ?: file("../keystore/gpt2interp.jks")
+    val keystorePass = System.getenv("FOLD_KEYSTORE_PASSWORD")
+    val haveKey = keystoreFile.exists() && !keystorePass.isNullOrEmpty()
     signingConfigs {
-        create("shared") {
-            storeFile = file("../keystore/gpt2interp.jks")
-            storePassword = "gpt2interp"
-            keyAlias = "gpt2interp"
-            keyPassword = "gpt2interp"
+        if (haveKey) create("shared") {
+            storeFile = keystoreFile
+            storePassword = keystorePass
+            keyAlias = System.getenv("FOLD_KEY_ALIAS") ?: "gpt2interp"
+            keyPassword = System.getenv("FOLD_KEY_PASSWORD") ?: keystorePass
         }
     }
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("shared")
+            signingConfig = signingConfigs.findByName("shared") ?: signingConfigs.getByName("debug")
         }
-        debug { signingConfig = signingConfigs.getByName("shared") }
+        debug { signingConfigs.findByName("shared")?.let { signingConfig = it } }
     }
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" } }
     compileOptions {

@@ -8,3 +8,7 @@ android/app/.cxx/
 android/local.properties
 *.apk
 *.zip
+android/keystore/
+*.jks
+*.keystore
+keystore.properties
