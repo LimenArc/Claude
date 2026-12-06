@@ -4,6 +4,19 @@
 #include <memory>
 #include "gpt2.h"
 #include "lm.h"
+#include <omp.h>
+#include <thread>
+#include <cstdlib>
+#include <algorithm>
+
+// Keep cores free for the screen. By default OpenMP takes every core and keeps its threads
+// spinning between layers, which starved the UI thread into "isn't responding" on a 4-core test device.
+extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM*, void*) {
+    setenv("KMP_BLOCKTIME", "1", 0);
+    int n = (int) std::thread::hardware_concurrency();
+    omp_set_num_threads(std::max(1, n > 4 ? n - 2 : n - 1));
+    return JNI_VERSION_1_6;
+}
 
 namespace {
 struct Handle { gpt2::Model model; std::string err; std::unique_ptr<gpt2::Trainer> trainer; };
