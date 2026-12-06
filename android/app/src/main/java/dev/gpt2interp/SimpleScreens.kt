@@ -166,6 +166,7 @@ fun AdvancedScreen(vm: AppViewModel, goChat: () -> Unit) {
                     "Models" -> ModelsScreen(vm, goChat)
                     "Agents" -> AgentsScreen(vm, goChat) { page = "Models" }
                     "Research lab" -> LabScreen(vm)
+                    "Share to iPhone" -> dev.gpt2interp.remote.ShareScreen { vm.startSharing() }
                     else -> SettingsScreen(vm)
                 }
             }
@@ -178,6 +179,8 @@ fun AdvancedScreen(vm: AppViewModel, goChat: () -> Unit) {
         MenuRow("🤖", "Agents", "Create and train your own AI characters") { page = "Agents" }
         MenuRow("🔬", "Research lab", "GPT-2 internals, neuron web, training, self-test, device details") { page = "Research lab" }
         MenuRow("⚙️", "Settings", "Theme, research tools in chat, Hugging Face token") { page = "Settings" }
+        MenuRow("📡", "Share to iPhone", if (dev.gpt2interp.remote.RemoteHost.running) "On · code ${dev.gpt2interp.remote.RemoteHost.code} · ${dev.gpt2interp.remote.RemoteHost.people} connected"
+            else "Use this Fold's AI from an iPhone or another phone, in Safari") { page = "Share to iPhone" }
         MenuRow("📲", "Share this app", "Send it to a friend in a couple of taps") { share = true }
     }
     if (share) AlertDialog(onDismissRequest = { share = false },

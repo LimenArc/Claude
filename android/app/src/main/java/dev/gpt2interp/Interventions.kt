@@ -40,3 +40,14 @@ class PatchResult(
     val answer: String,
     val wrong: String,
 )
+
+/** Sends a list of changes to the C++ engine (replacing any earlier ones). Used by the Lab and by guests on the shared link. */
+suspend fun Engine.applyChanges(list: List<Iv>) {
+    clearInterventions()
+    for (iv in list) when (iv) {
+        is Iv.Head -> addIntervention("blocks.${iv.layer}.attn.hook_z", 0, -1, iv.head * 64, 64, iv.mean ?: FloatArray(0), 1f)
+        is Iv.Neuron -> addIntervention("blocks.${iv.layer}.mlp.hook_post", 0, -1, iv.neuron, 1,
+            iv.mean?.let { floatArrayOf(it) } ?: FloatArray(0), 1f)
+        is Iv.Steer -> addIntervention("blocks.${iv.layer}.hook_resid_pre", 1, -1, 0, 768, iv.vector, iv.strength)
+    }
+}

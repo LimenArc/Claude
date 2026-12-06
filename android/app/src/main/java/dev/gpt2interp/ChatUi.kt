@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -67,6 +68,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
+import kotlinx.coroutines.withContext
 
 private val SUGGESTIONS = listOf(
     "😂 Tell me a joke" to "Tell me a joke.",
@@ -126,7 +128,6 @@ fun ChatScreen(vm: AppViewModel, goModels: () -> Unit) {
                     DropdownMenuItem(text = { Text("Share conversation") }, onClick = { menu = false; share(hub.transcript()) }, enabled = hub.chatMessages.isNotEmpty())
                     if (hub.devMode) {
                         HorizontalDivider()
-                        DropdownMenuItem(text = { Text((if (hub.showConfidence) "✓ " else "") + "Token confidence") }, onClick = { hub.showConfidence = !hub.showConfidence; menu = false })
                         DropdownMenuItem(text = { Text("Generation settings") }, onClick = { showGen = !showGen; menu = false })
                         DropdownMenuItem(text = { Text("Raw prompt & tokens") }, onClick = { showRaw = true; menu = false })
                     }
@@ -137,7 +138,10 @@ fun ChatScreen(vm: AppViewModel, goModels: () -> Unit) {
         if (e != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(start = 8.dp, bottom = 4.dp)) {
             Pill(if (hub.peekOn) "🧠 Peek: on" else "🧠 Peek", hub.peekOn) { hub.togglePeek() }
             Pill(if (hub.anyDial) "🎛️ Dials: on" else "🎛️ Dials", hub.anyDial || dialsOpen) { dialsOpen = !dialsOpen }
+            Pill(if (hub.showConfidence) "🔍 Glass box: on" else "🔍 Glass box", hub.showConfidence) { hub.showConfidence = !hub.showConfidence }
         }
+        if (hub.showConfidence) VitalsStrip(hub)
+        hub.guestNote?.let { Text("📡 $it", fontSize = 12.sp, color = MaterialTheme.colorScheme.tertiary, modifier = Modifier.padding(start = 12.dp, top = 2.dp)) }
         if (dialsOpen) DialsPanel(hub) { dialsOpen = false }
         if (hub.devMode && hub.contextSize > 0) Text("context ${hub.contextUsed} / ${hub.contextSize} tokens · ${e?.dtype ?: ""}",
             fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 12.dp))
@@ -243,7 +247,9 @@ private fun MessageView(m: ChatMsg, confidence: Boolean, peek: Boolean, kit: LmH
             CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp); Spacer(Modifier.size(8.dp))
             Text("Reading…", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (peek && kit != null && m.peek.isNotEmpty() && m.text.isNotEmpty()) {
+        if (confidence && m.tokens.isNotEmpty()) {
+            GlassBoxText(m, if (peek) kit else null)
+        } else if (peek && kit != null && m.peek.isNotEmpty() && m.text.isNotEmpty()) {
             val counts = m.peek.filter { it.concept >= 0 }.groupingBy { it.concept }.eachCount().entries.sortedByDescending { it.value }.take(3)
             if (counts.isNotEmpty()) Text("Thinking about: " + counts.joinToString("  ·  ") { "${kit.emojis[it.key]} ${kit.labels[it.key]}" },
                 fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(bottom = 4.dp))
@@ -262,21 +268,6 @@ private fun MessageView(m: ChatMsg, confidence: Boolean, peek: Boolean, kit: LmH
                     fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 4.dp))
             }
             Text("Coloured words show the idea the AI was most focused on as it wrote them. Tap a word.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else if (confidence && m.tokens.isNotEmpty()) {
-            var sel by remember { mutableIntStateOf(-1) }
-            FlowRow {
-                m.tokens.forEachIndexed { i, t ->
-                    val bg = when { t.p >= 0.8f -> Color.Transparent; t.p >= 0.5f -> Color(0x40FFC107); t.p >= 0.2f -> Color(0x66FF9150); else -> Color(0x88FF5252) }
-                    Text(t.text.replace("\n", "↵ "), modifier = Modifier.background(bg, RoundedCornerShape(3.dp)).clickable { sel = if (sel == i) -1 else i }, fontSize = 15.sp)
-                }
-            }
-            if (sel in m.tokens.indices) {
-                val t = m.tokens[sel]
-                Text("\"${visible(t.text)}\" %.0f%%  ·  instead: ".format(t.p * 100) + t.alts.joinToString("  ") { "\"${visible(it.first)}\" %.0f%%".format(it.second * 100) },
-                    fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(top = 4.dp).background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(8.dp)).padding(8.dp))
-            }
-            Text("Highlighted words were less certain. Tap one to see what the model almost said.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else if (m.text.isNotEmpty()) SelectionContainer { Text(m.text, fontSize = 15.sp, lineHeight = 22.sp) }
         if (m.done && m.text.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = { clip.setText(AnnotatedString(m.text)) }) { Text("Copy", fontSize = 12.sp) }
@@ -367,5 +358,77 @@ private fun DialsPanel(hub: LmHub, close: () -> Unit) {
             Text("totally", fontSize = 12.sp, modifier = Modifier.widthIn(min = 72.dp))
         }
         Text("Very high settings can make it babble — that's the brain being pushed too far.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** Colour for how sure the model was of a word: clear when sure, then amber, orange and red as it gets less sure. */
+fun confidenceColor(p: Float): Color {
+    val u = (1f - p).coerceIn(0f, 1f)
+    if (u < 0.12f) return Color.Transparent
+    val warm = androidx.compose.ui.graphics.lerp(Color(0xFFFFD166), Color(0xFFFF5252), ((u - 0.12f) / 0.88f).coerceIn(0f, 1f))
+    return warm.copy(alpha = 0.18f + 0.5f * u)
+}
+
+/** Glass box: every word lit by how sure the model was; tap one to see the words it nearly picked (and its Peek concept). */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GlassBoxText(m: ChatMsg, kit: LmHub.BrainKit?) {
+    var sel by remember { mutableIntStateOf(-1) }
+    FlowRow {
+        m.tokens.forEachIndexed { i, t ->
+            Text(t.text.replace("\n", "↵ "), fontSize = 15.sp, lineHeight = 24.sp,
+                modifier = Modifier.background(if (i == sel) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f) else confidenceColor(t.p), RoundedCornerShape(4.dp))
+                    .clickable { sel = if (sel == i) -1 else i })
+        }
+    }
+    if (sel in m.tokens.indices) {
+        val t = m.tokens[sel]
+        Column(Modifier.fillMaxWidth().padding(top = 6.dp).background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(12.dp)).padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("\"${visible(t.text)}\"", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text("%.0f%% sure".format(t.p * 100), fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
+            }
+            ConfBar(t.p, MaterialTheme.colorScheme.primary)
+            if (t.alts.isNotEmpty()) Text("Nearly said", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
+            for ((w, p) in t.alts) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+                Text("\"${visible(w)}\"", fontFamily = FontFamily.Monospace, fontSize = 13.sp, modifier = Modifier.width(120.dp))
+                Box(Modifier.weight(1f)) { ConfBar(p, MaterialTheme.colorScheme.tertiary) }
+                Text("%.0f%%".format(p * 100), fontSize = 12.sp, modifier = Modifier.padding(start = 8.dp).widthIn(min = 36.dp))
+            }
+            val c = m.peek.getOrNull(sel)?.concept ?: -1
+            if (kit != null && c >= 0) Text("Thinking about ${kit.emojis[c]} ${kit.labels[c]}", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 8.dp))
+        }
+    }
+    Text("Brighter words were less certain. Tap any word to see what the model almost said.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+}
+
+@Composable
+private fun ConfBar(p: Float, color: Color) {
+    Box(Modifier.fillMaxWidth().padding(top = 4.dp).height(6.dp).background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(3.dp))) {
+        Box(Modifier.fillMaxWidth(p.coerceIn(0.01f, 1f)).height(6.dp).background(color, RoundedCornerShape(3.dp)))
+    }
+}
+
+/** Live RAM and speed while the glass box is on. */
+@Composable
+private fun VitalsStrip(hub: LmHub) {
+    val ctx = LocalContext.current
+    var v by remember { mutableStateOf<dev.gpt2interp.remote.Vitals?>(null) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            v = withContext(kotlinx.coroutines.Dispatchers.IO) { dev.gpt2interp.remote.VitalsReader.read(ctx, hub.liveSpeed, hub.chatBusy) }
+            kotlinx.coroutines.delay(1000)
+        }
+    }
+    val x = v ?: return
+    Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 4.dp).background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(14.dp))
+        .padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+        @Composable fun cell(label: String, value: String) = Column {
+            Text(label, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(value, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
+        }
+        cell("App RAM", if (x.appRamMb >= 0) "%.1f GB".format(x.appRamMb / 1024f) else "?")
+        cell("Free RAM", "%.1f / %.0f GB".format(x.freeRamMb / 1024f, x.totalRamMb / 1024f))
+        cell("Speed", if (hub.chatBusy || x.tokensPerSecond > 0) "%.1f tok/s".format(x.tokensPerSecond) else "idle")
     }
 }

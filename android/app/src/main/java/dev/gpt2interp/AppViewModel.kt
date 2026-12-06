@@ -236,15 +236,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var rerunPending = false
 
     /** Sends the current list of changes to the C++ engine. */
-    private suspend fun Engine.applyIvs() {
-        clearInterventions()
-        for (iv in interventions.toList()) when (iv) {
-            is Iv.Head -> addIntervention("blocks.${iv.layer}.attn.hook_z", 0, -1, iv.head * 64, 64, iv.mean ?: FloatArray(0), 1f)
-            is Iv.Neuron -> addIntervention("blocks.${iv.layer}.mlp.hook_post", 0, -1, iv.neuron, 1,
-                iv.mean?.let { floatArrayOf(it) } ?: FloatArray(0), 1f)
-            is Iv.Steer -> addIntervention("blocks.${iv.layer}.hook_resid_pre", 1, -1, 0, 768, iv.vector, iv.strength)
-        }
-    }
+    private suspend fun Engine.applyIvs() = applyChanges(interventions.toList())
 
     /** Runs the prompt once and captures attention, neurons, z and the residual stream of every layer. */
     fun runInternals() {
@@ -520,6 +512,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ================================================================== chat, library, device, agents
     val hub = LmHub(app, viewModelScope, engineLock)
+
+    // ================================================================== Share to iPhone (guests on the shared link)
+    /** The Research lab for guests: same engine and lock; puts the Fold's own Lab changes back after each guest run. */
+    private val guestLab = dev.gpt2interp.remote.GuestLab({ engine }, { tokenizer }, engineLock) { engine?.applyIvs() }
+
+    fun startSharing() {
+        val app = getApplication<Application>()
+        dev.gpt2interp.remote.RemoteHost.start(app, dev.gpt2interp.remote.V7Backend(app, hub, guestLab, { engine != null }, engineLock))
+    }
+
+    override fun onCleared() {
+        dev.gpt2interp.remote.RemoteHost.stop(getApplication())
+        super.onCleared()
+    }
 
     // ---- experiments: save / load (prompt + interventions + patching setup) as JSON ----
     fun exportExperiment(): String {

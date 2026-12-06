@@ -542,21 +542,25 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
 
     /** Generates one reply; streams it into chatMessages[index]. Returns generated ids. */
     private suspend fun generate(e: ModelEntry, eng: LmEngine, t: TextTokenizer, prompt: IntArray, start: Int, index: Int, label: String,
-                                 think: Boolean, maxNew: Int, brain: Boolean): List<Int> {
+                                 think: Boolean, maxNew: Int, brain: Boolean,
+                                 guest: GuestSink? = null): List<Int> {
         val stops = (e.eos + listOfNotNull(endToken(e, t))).toSet()
         val gen = ArrayList<Int>()
         val conf = ArrayList<TokInfo>()
-        val wantConf = showConfidence
+        val wantConf = showConfidence || guest != null
         val peekToks = ArrayList<PeekTok>()
-        val kitNow = if (peekOn) brainKit?.takeIf { it.modelId == e.id } else null
+        val kitNow = if (guest?.peek ?: peekOn) brainKit?.takeIf { it.modelId == e.id } else null
         eng.captureLayer(kitNow?.peekLayer ?: -1)
         val temp = if (temperature >= 0f) temperature else if (think) 0.6f else 0.7f
         val tp = if (topP > 0f) topP else if (think) 0.95f else 0.8f
         val t0 = System.nanoTime()
         var prefillMs = 0.0
         fun show(done: Boolean) {
-            val (th, ans) = splitThinking(t.decode(gen.toIntArray()))
             val s = (System.nanoTime() - t0) / 1e9 - prefillMs / 1000
+            val rate = gen.size / maxOf(s, 1e-3)
+            liveSpeed = rate.toFloat()
+            if (guest != null) { guest.tokensPerSecond = rate.toFloat(); return }
+            val (th, ans) = splitThinking(t.decode(gen.toIntArray()))
             chatMessages[index] = ChatMsg(false, th, ans, "${gen.size} tokens · %.1f tok/s · prompt %.0f ms".format(gen.size / maxOf(s, 1e-3), prefillMs),
                 done, label, if (wantConf) conf.toList() else emptyList(), peekToks.toList())
         }
@@ -572,6 +576,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         var pos = start + prompt.size
         contextSize = eng.ctx
         while (gen.size < maxNew && pos < eng.ctx - 1) {
+            if (guest != null && guest.cancelled()) break
             val next = Sampling.sample(logits, temp, topK.coerceIn(1, 200), topP = tp)
             if (next in stops) break
             if (wantConf) {
@@ -585,6 +590,14 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
             contextUsed = pos
             grab(next)
             if (kitNow != null) peekToks += PeekTok(t.tokenText(next), kitNow.classify(eng.lastResid()))
+            if (guest != null) {
+                // Decode the whole reply so far and send only the new part, so multi-byte characters split across tokens arrive whole.
+                val text = t.decode(gen.toIntArray())
+                val piece = if (text.startsWith(guest.sent)) text.substring(guest.sent.length) else t.tokenText(next)
+                guest.sent = text
+                val c = if (kitNow != null) peekToks.last().concept else -1
+                guest.emit(piece, conf.last(), c)
+            }
         }
         show(true)
         return gen
@@ -675,6 +688,61 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         while (chatMessages.size > lastUser) chatMessages.removeAt(chatMessages.lastIndex)
         convTokens.clear(); kvLen = 0
         sendChat(q)
+    }
+
+    // ================================================================ guests: chat from another device (Share to iPhone)
+    /** Where a guest's reply goes, word by word, with v7's confidence data (TokInfo) and Peek concept. */
+    class GuestSink(val peek: Boolean, val cancelled: () -> Boolean, val emit: (piece: String, info: TokInfo, concept: Int) -> Unit) {
+        internal var sent = ""
+        var tokensPerSecond = 0f
+    }
+
+    /** Speed of the reply being written right now (phone or guest), for the glass box panel. */
+    var liveSpeed by mutableFloatStateOf(0f); private set
+    /** Short note for the phone's screen while a guest is using the model. */
+    var guestNote by mutableStateOf<String?>(null); private set
+
+    fun guestModelLabel(): String? = chatEntry()?.label
+
+    /**
+     * Answers a guest's chat with the phone's chat model, its Peek concepts and its dials, but with the guest's own
+     * settings and history. Nothing is added to the phone's chat list or history. Caller must hold the engine lock.
+     */
+    suspend fun guestReply(history: List<Pair<Boolean, String>>, dials: Map<String, Float>, obsessionText: String,
+                           sink: GuestSink) {
+        val e = chatEntry() ?: throw IllegalStateException("No chat model on the Fold yet. Download one in the app first.")
+        guestNote = "Someone on your link is chatting"
+        try {
+            val eng = ensureLoaded(e)
+            val t = tok!!
+            applyAgent(eng, null)
+            val obsAmount = if (obsessionText.isNotBlank()) 0.8f else 0f
+            prepareBrain(e, eng, dials, obsessionText, obsAmount, sink.peek)
+            convTokens.clear(); kvLen = 0   // the phone's own conversation is re-read next time it chats
+            // Build the prompt from the newest turns that fit, keeping room for the reply.
+            val maxNew = 400
+            var turns = history.takeLast(24)
+            fun build(h: List<Pair<Boolean, String>>): IntArray {
+                val out = ArrayList<Int>(); var first = true; val end = endToken(e, t)
+                var i = 0
+                while (i < h.size) {
+                    val (user, text) = h[i]
+                    if (user) {
+                        out.addAll(t.encode(turnText(e, first, null, text, false)).toList()); first = false
+                        if (i + 1 < h.size && !h[i + 1].first) { out.addAll(t.encode(h[i + 1].second).toList()); end?.let { out += it }; i++ }
+                    }
+                    i++
+                }
+                return out.toIntArray()
+            }
+            var prompt = build(turns)
+            while (prompt.size + maxNew + 2 > eng.ctx && turns.size > 1) { turns = turns.drop(2); prompt = build(turns) }
+            if (prompt.isEmpty()) throw IllegalStateException("Nothing to answer.")
+            if (prompt.size + 16 > eng.ctx) throw IllegalStateException("That message is too long for this model.")
+            generate(e, eng, t, prompt, 0, -1, "", false, minOf(maxNew, eng.ctx - prompt.size - 2), false, sink)
+        } finally {
+            guestNote = null
+        }
     }
 
     // ================================================================ brain: concepts you can see and dials you can turn
@@ -795,15 +863,18 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
     }
 
     /** Before a reply: build the kit if peek or dials are in use, and push the current dial settings into the model. */
-    private suspend fun prepareBrain(e: ModelEntry, eng: LmEngine) {
-        if (!peekOn && !anyDial) {
+    private suspend fun prepareBrain(e: ModelEntry, eng: LmEngine,
+                                     dials: Map<String, Float> = dialValues.toMap(), obsessionText: String = obsession,
+                                     obsessionAmount: Float = obsessionLevel, wantPeek: Boolean = peekOn) {
+        val anyDial = dials.values.any { kotlin.math.abs(it) > 0.02f } || (obsessionText.isNotBlank() && obsessionAmount > 0.02f)
+        if (!wantPeek && !anyDial) {
             if (steerKey.isNotEmpty()) { eng.setSteers(IntArray(0), FloatArray(0), FloatArray(0)); steerKey = ""; convTokens.clear(); kvLen = 0 }
             return
         }
         val kit = ensureKit(e, eng)
-        val active = dialValues.filter { kotlin.math.abs(it.value) > 0.02f && kit.dials.containsKey(it.key) }
-        val obs = obsession.trim().takeIf { it.isNotEmpty() && obsessionLevel > 0.02f }
-        val key = e.id + active.entries.sortedBy { it.key }.joinToString { "${it.key}=${"%.2f".format(it.value)}" } + "|" + (obs ?: "") + "%.2f".format(obsessionLevel)
+        val active = dials.filter { kotlin.math.abs(it.value) > 0.02f && kit.dials.containsKey(it.key) }
+        val obs = obsessionText.trim().takeIf { it.isNotEmpty() && obsessionAmount > 0.02f }
+        val key = e.id + active.entries.sortedBy { it.key }.joinToString { "${it.key}=${"%.2f".format(it.value)}" } + "|" + (obs ?: "") + "%.2f".format(obsessionAmount)
         if (key == steerKey) return
         val vecs = ArrayList<FloatArray>(); val scales = ArrayList<Float>()
         for ((id, v) in active) { vecs += kit.dials.getValue(id); scales += v * 2.5f }
@@ -817,7 +888,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                 eng.captureLayer(-1); chatStatus = null
                 FloatArray(a.size) { a[it] - b[it] }
             }
-            vecs += ov; scales += obsessionLevel * 2.5f
+            vecs += ov; scales += obsessionAmount * 2.5f
         }
         val c = eng.hidden
         val flat = FloatArray(vecs.size * c); vecs.forEachIndexed { i, v -> System.arraycopy(v, 0, flat, i * c, c) }

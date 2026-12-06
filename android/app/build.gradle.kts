@@ -13,8 +13,8 @@ android {
         applicationId = "dev.gpt2interp"
         minSdk = 28
         targetSdk = 35
-        versionCode = 10
-        versionName = "7.0"
+        versionCode = 11
+        versionName = "8.0"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild { cmake { arguments += listOf("-DANDROID_STL=c++_static", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON") } }
     }
@@ -55,6 +55,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("org.nanohttpd:nanohttpd:2.3.1")   // Share to iPhone: tiny web server
+    implementation("com.google.zxing:core:3.5.3")     // Share to iPhone: QR code
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }

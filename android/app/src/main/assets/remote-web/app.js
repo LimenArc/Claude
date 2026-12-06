@@ -1,0 +1,822 @@
+/* Fold Lab remote: the page an iPhone opens to use the model running on the Fold.
+   Everything the model sends back is inserted with textContent, never as HTML. */
+'use strict';
+
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+const DEMO = /[?&]demo\b/.test(location.search);
+
+function el(tag, attrs, ...kids) {
+  const n = document.createElement(tag);
+  if (attrs) for (const k in attrs) {
+    const v = attrs[k];
+    if (k === 'class') n.className = v;
+    else if (k === 'text') n.textContent = v;
+    else if (k === 'style') n.setAttribute('style', v);
+    else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
+    else if (v !== false && v != null) n.setAttribute(k, v);
+  }
+  for (const c of kids) if (c != null) n.append(c);
+  return n;
+}
+function toast(msg, ms = 2600) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => t.classList.remove('show'), ms);
+}
+const pct = p => (p * 100 >= 10 ? (p * 100).toFixed(0) : (p * 100).toFixed(1)) + '%';
+const showTok = s => JSON.stringify(s).slice(1, -1).replace(/\\"/g, '"');
+
+/* ================= API ================= */
+const store = {
+  get token() { try { return localStorage.getItem('foldlab.token') || ''; } catch { return ''; } },
+  set token(v) { try { v ? localStorage.setItem('foldlab.token', v) : localStorage.removeItem('foldlab.token'); } catch {} },
+};
+
+class ApiError extends Error { constructor(status, msg, data) { super(msg); this.status = status; this.data = data; } }
+
+async function api(path, body, method) {
+  if (DEMO) return Demo.call(path, body);
+  const opts = { method: method || (body === undefined ? 'GET' : 'POST'), headers: {}, cache: 'no-store' };
+  if (store.token) opts.headers['X-Lab-Token'] = store.token;
+  if (body !== undefined) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
+  let res;
+  try { res = await fetch(path, opts); } catch (e) { throw new ApiError(0, "Can't reach the Fold. Check it's on the same Wi-Fi and the server is running."); }
+  let data = null;
+  try { data = await res.json(); } catch {}
+  if (res.status === 401 && path !== '/api/login') { lockOut('Enter the code again.'); }
+  if (!res.ok) throw new ApiError(res.status, (data && data.error) || `The Fold answered ${res.status}`, data);
+  return data;
+}
+
+/** POST that streams Server-Sent Events back; onEvent gets each parsed JSON event. */
+async function stream(path, body, onEvent, signal) {
+  if (DEMO) return Demo.stream(path, body, onEvent, signal);
+  const res = await fetch(path, {
+    method: 'POST', signal, cache: 'no-store',
+    headers: { 'Content-Type': 'application/json', 'X-Lab-Token': store.token, Accept: 'text/event-stream' },
+    body: JSON.stringify(body),
+  });
+  if (res.status === 401) { lockOut('Enter the code again.'); throw new ApiError(401, 'Signed out'); }
+  if (!res.ok) { let d = null; try { d = await res.json(); } catch {} throw new ApiError(res.status, (d && d.error) || `The Fold answered ${res.status}`); }
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf('\n\n')) >= 0) {
+      const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
+      for (const line of chunk.split('\n')) {
+        if (!line.startsWith('data:')) continue;
+        let ev; try { ev = JSON.parse(line.slice(5)); } catch { continue; }
+        onEvent(ev);
+      }
+    }
+  }
+}
+
+/* ================= Sign in ================= */
+function lockOut(msg) {
+  store.token = '';
+  $('#app').classList.add('hidden');
+  $('#gate').classList.remove('hidden');
+  setGateMsg(msg || '', false);
+  stopPolling();
+  setTimeout(() => $('#codeInput').focus(), 50);
+}
+function setGateMsg(m, err) { const g = $('#gateMsg'); g.textContent = m; g.classList.toggle('err', !!err); }
+function paintBoxes() {
+  const v = $('#codeInput').value;
+  $$('.boxes i').forEach((b, i) => { b.textContent = v[i] || ''; b.classList.toggle('on', i < v.length); b.classList.toggle('cur', i === v.length); });
+}
+async function tryLogin(code) {
+  setGateMsg('Checking…');
+  try {
+    const r = await api('/api/login', { code });
+    store.token = r.token;
+    enterApp();
+  } catch (e) {
+    $('#codeInput').value = ''; paintBoxes();
+    const f = $('#codeForm'); f.classList.remove('shake'); void f.offsetWidth; f.classList.add('shake');
+    setGateMsg(e.status === 401 ? "That code didn't match. Check the Fold's screen." : e.message, true);
+  }
+}
+function initGate() {
+  const inp = $('#codeInput');
+  inp.addEventListener('input', () => {
+    inp.value = inp.value.replace(/\D/g, '').slice(0, 6);
+    paintBoxes();
+    if (inp.value.length === 6) tryLogin(inp.value);
+  });
+  inp.addEventListener('focus', paintBoxes);
+  $('#codeForm').addEventListener('submit', e => { e.preventDefault(); if (inp.value.length === 6) tryLogin(inp.value); });
+  $('.code').addEventListener('click', () => inp.focus());
+  paintBoxes();
+}
+
+/* ================= App shell ================= */
+let INFO = null, pollTimer = null;
+async function enterApp() {
+  $('#gate').classList.add('hidden');
+  $('#app').classList.remove('hidden');
+  await refreshInfo();
+  if (!store.token) return; // the code was rejected while loading
+  buildDials(); buildPlay();
+  startPolling();
+}
+function startPolling() { stopPolling(); pollTimer = setInterval(refreshInfo, chat.glass ? 2000 : 5000); }
+function stopPolling() { if (pollTimer) clearInterval(pollTimer); pollTimer = null; }
+async function refreshInfo() {
+  const chip = $('#statusChip');
+  try {
+    INFO = await api('/api/info');
+    const q = INFO.queue || 0;
+    chip.className = 'chip status ' + (q > 0 ? 'busy' : 'ok');
+    const phone = INFO.phone || 'Fold';
+    chip.lastChild.textContent = q > 0 ? `${phone} · busy, ${q} waiting` : `${phone} · ready`;
+    if (INFO.vitals) paintVitals(INFO.vitals, null);
+  } catch (e) {
+    if (e.status === 401) return;
+    chip.className = 'chip status bad';
+    chip.lastChild.textContent = e.status === 0 ? 'Not reachable' : 'Problem';
+  }
+}
+function switchTab(name) {
+  $$('.tabbar button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+  $$('.tab').forEach(t => t.classList.toggle('active', t.id === 'tab-' + name));
+  if (name === 'brain') Brain.start(); else Brain.stop();
+}
+
+/* ================= Chat ================= */
+const chat = { messages: [], busy: false, ctrl: null, peek: false, glass: true, dials: {}, obsessed: '', live: null };
+const CONCEPT_COLORS = ['#ff9f5a', '#3ee0f0', '#9b7bff', '#ff6fae', '#5ee6a8', '#ffd166', '#7aa7ff', '#f97373', '#c084fc', '#34d399', '#fbbf24', '#60a5fa', '#f472b6', '#a3e635', '#fb7185'];
+function conceptOf(id) {
+  const list = (INFO && INFO.concepts) || [];
+  const i = list.findIndex(c => c.id === id);
+  return i < 0 ? null : { ...list[i], color: list[i].color || CONCEPT_COLORS[i % CONCEPT_COLORS.length] };
+}
+function addMsg(role, text) {
+  $('#chatEmpty')?.classList.add('hidden');
+  const m = el('div', { class: 'msg ' + (role === 'user' ? 'me' : 'ai') });
+  if (text) m.append(document.createTextNode(text));
+  $('#chatLog').append(m);
+  scrollChat();
+  return m;
+}
+function scrollChat() { const l = $('#chatLog'); l.scrollTop = l.scrollHeight; }
+function setSending(on) {
+  chat.busy = on;
+  const b = $('#sendBtn');
+  b.classList.toggle('stop', on);
+  b.setAttribute('aria-label', on ? 'Stop' : 'Send');
+  b.innerHTML = on ? '<svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>' : '<svg viewBox="0 0 24 24"><path d="M4 12l15-7-5 15-3-6-7-2z"/></svg>';
+}
+async function sendChat(text) {
+  text = (text || '').trim();
+  if (!text || chat.busy) return;
+  chat.messages.push({ role: 'user', text });
+  addMsg('user', text);
+  const bubble = addMsg('ai');
+  const about = el('span', { class: 'about hidden' });
+  const body = el('span');
+  const cur = el('span', { class: 'cursor' });
+  bubble.append(about, body, cur);
+  let reply = '';
+  setSending(true);
+  chat.ctrl = new AbortController();
+  const seen = new Map();
+  bubble.classList.toggle('glassy', chat.glass);
+  liveStart();
+  try {
+    await stream('/api/chat', { messages: chat.messages, dials: chat.dials, obsessed: chat.obsessed, peek: chat.peek }, ev => {
+      if (ev.error) throw new ApiError(500, ev.error);
+      if (ev.t != null) {
+        reply += ev.t;
+        const c = chat.peek && ev.c ? conceptOf(ev.c) : null;
+        if (c) seen.set(c.id, (seen.get(c.id) || 0) + 1);
+        body.append(wordSpan(ev, c));
+        liveTick();
+        scrollChat();
+      }
+      if (ev.done) {
+        const ids = ev.about || [...seen.entries()].sort((a, b) => b[1] - a[1]).map(e => e[0]);
+        const cs = ids.map(conceptOf).filter(Boolean).slice(0, 3);
+        if (chat.peek && cs.length) { about.textContent = 'Thinking about: ' + cs.map(c => `${c.emoji || ''} ${c.label}`).join(' · '); about.classList.remove('hidden'); }
+        if (ev.tps) { chat.lastTps = ev.tps; if (chat.glass) paintVitals(null, null); }
+        if (ev.tps) bubble.append(el('span', { class: 'meta', text: `${ev.tps.toFixed(1)} word pieces per second on the Fold` }));
+      }
+    }, chat.ctrl.signal);
+  } catch (e) {
+    if (e.name !== 'AbortError') { body.append(el('span', { class: 'muted', text: (reply ? '\n' : '') + '⚠️ ' + e.message })); }
+  } finally {
+    liveStop();
+    cur.remove();
+    if (reply) chat.messages.push({ role: 'assistant', text: reply });
+    else chat.messages.pop();
+    setSending(false);
+    chat.ctrl = null;
+  }
+}
+function initChat() {
+  const inp = $('#chatInput');
+  const grow = () => { inp.style.height = 'auto'; inp.style.height = Math.min(inp.scrollHeight, 140) + 'px'; };
+  inp.addEventListener('input', grow);
+  inp.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('#chatForm').requestSubmit(); } });
+  $('#chatForm').addEventListener('submit', e => {
+    e.preventDefault();
+    if (chat.busy) { chat.ctrl?.abort(); api('/api/chat/stop', {}).catch(() => {}); return; }
+    const t = inp.value; inp.value = ''; grow(); sendChat(t);
+  });
+  $$('.starter').forEach(b => b.addEventListener('click', () => sendChat(b.dataset.say)));
+  $('#peekBtn').addEventListener('click', () => setPeek(!chat.peek));
+  $('#glassBtn').addEventListener('click', () => setGlass(!chat.glass));
+  $('#wordClose').addEventListener('click', () => { closeSheet('#wordSheet'); $$('.w.sel').forEach(x => x.classList.remove('sel')); });
+  $('#wordSheet').addEventListener('click', e => { if (e.target.id === 'wordSheet') $('#wordClose').click(); });
+  $('#dialsBtn').addEventListener('click', () => openSheet('#sheet'));
+  $('#newChatBtn').addEventListener('click', () => {
+    if (chat.busy) chat.ctrl?.abort();
+    chat.messages = [];
+    $$('#chatLog .msg').forEach(m => m.remove());
+    $('#chatEmpty').classList.remove('hidden');
+  });
+}
+/* ---- glass box: every word lit by how sure the model was; tap for the words it nearly picked ---- */
+const WORDS = new WeakMap();
+function confColor(p) {
+  const u = Math.max(0, Math.min(1, 1 - p));
+  if (u < 0.12) return 'transparent';
+  const k = (u - 0.12) / 0.88;                       // amber → coral → red
+  const r = 255, g = Math.round(209 - k * 127), b = Math.round(102 - k * 20);
+  return `rgba(${r},${g},${b},${(0.16 + 0.5 * u).toFixed(2)})`;
+}
+function wordSpan(ev, c) {
+  const hasP = typeof ev.p === 'number';
+  const s = el('span', { class: 'w' + (hasP ? ' g' : ''), text: ev.t });
+  if (chat.glass && hasP) s.style.background = confColor(ev.p);
+  if (c) s.style.boxShadow = `inset 0 -2px 0 ${c.color}`;
+  if (hasP || c) {
+    WORDS.set(s, { t: ev.t, p: ev.p, a: ev.a || [], c });
+    s.addEventListener('click', () => openWord(s));
+  }
+  return s;
+}
+function openWord(s) {
+  const d = WORDS.get(s); if (!d) return;
+  $$('.w.sel').forEach(x => x.classList.remove('sel')); s.classList.add('sel');
+  const card = $('#wordBody'); card.textContent = '';
+  $('#wordTitle').textContent = '"' + showTok(d.t) + '"';
+  if (typeof d.p === 'number') {
+    card.append(el('div', { class: 'sure' }, el('span', { class: 'big', text: pct(d.p) }), el('span', { class: 'muted', text: d.p >= .8 ? ' sure: an easy word' : d.p >= .4 ? ' sure: a close call' : ' sure: it was guessing' })));
+    const rows = [[d.t, d.p, true], ...d.a.map(x => [x[0], x[1], false])];
+    const max = Math.max(1e-9, ...rows.map(r => r[1]));
+    const box = el('div', { class: 'bars' });
+    for (const [tok, p, picked] of rows) {
+      const fill = el('div', { class: 'fill' + (picked ? '' : ' warm'), style: 'width:0' });
+      box.append(el('div', { class: 'bar' + (picked ? ' picked' : '') }, el('span', { class: 'k', text: showTok(tok) }), el('div', { class: 'track' }, fill), el('span', { class: 'v', text: pct(p) })));
+      requestAnimationFrame(() => requestAnimationFrame(() => { fill.style.width = (p / max * 100) + '%'; }));
+    }
+    card.append(el('div', { class: 'muted sm', text: d.a.length ? 'What it picked, and the words it nearly said instead:' : 'No close second choice.' }), box);
+  }
+  if (d.c) card.append(el('div', { class: 'concept', text: `Thinking about ${d.c.emoji || ''} ${d.c.label}` }));
+  openSheet('#wordSheet');
+}
+function setGlass(on) {
+  chat.glass = on;
+  $('#glassBtn').setAttribute('aria-pressed', String(on));
+  $('#vitals').classList.toggle('hidden', !on);
+  $$('#chatLog .msg.ai').forEach(m => m.classList.toggle('glassy', on));
+  $$('#chatLog .w.g').forEach(s => { const d = WORDS.get(s); s.style.background = on && d ? confColor(d.p) : ''; });
+  if (on) refreshInfo();
+  startPolling();
+}
+/* live speed, counted here as the words arrive; memory comes from the Fold every couple of seconds */
+function liveStart() { chat.live = { t0: performance.now(), n: 0, last: 0 }; }
+function liveTick() { if (chat.live) { chat.live.n++; const s = (performance.now() - chat.live.t0) / 1000; if (s > .3) paintVitals(null, chat.live.n / s); } }
+function liveStop() { chat.live = null; }
+function idleSpeed() { return chat.lastTps ? `idle · last ${chat.lastTps.toFixed(1)}` : 'idle'; }
+function paintVitals(v, tps) {
+  if (v) {
+    const gb = mb => (mb / 1024).toFixed(1);
+    $('#vRam').textContent = v.appRamMb >= 0 ? gb(v.appRamMb) + ' GB' : '?';
+    $('#vFree').textContent = v.totalRamMb > 0 ? `${gb(v.freeRamMb)} / ${Math.round(v.totalRamMb / 1024)} GB` : '?';
+    const used = v.totalRamMb > 0 ? 1 - v.freeRamMb / v.totalRamMb : 0;
+    $('#vRamBar').style.width = Math.round(used * 100) + '%';
+    if (!chat.live) $('#vSpeed').textContent = v.busy && v.tps > 0 ? v.tps.toFixed(1) : idleSpeed();
+  }
+  if (v == null && tps == null && !chat.live) $('#vSpeed').textContent = idleSpeed();
+  if (tps != null) { $('#vSpeed').textContent = tps.toFixed(1); $('#vSpeedBar').style.width = Math.min(100, tps / 30 * 100) + '%'; }
+  if (v && !chat.live && !(v.busy && v.tps > 0)) $('#vSpeedBar').style.width = '0%';
+}
+
+function setPeek(on) {
+  chat.peek = on;
+  $('#peekBtn').setAttribute('aria-pressed', String(on));
+  toast(on ? 'Peek is on: words light up by the idea the model is focused on.' : 'Peek is off.');
+}
+
+/* ---- dials ---- */
+function buildDials() {
+  const box = $('#dialList'); box.textContent = '';
+  const dials = (INFO && INFO.dials) || [];
+  if (!dials.length) box.append(el('p', { class: 'muted sm', text: 'The Fold has no dials for this model yet.' }));
+  for (const d of dials) {
+    const r = el('input', { type: 'range', min: '-1', max: '1', step: '0.1', value: String(chat.dials[d.id] || 0), 'aria-label': `${d.left} to ${d.right}` });
+    r.addEventListener('input', () => { const v = +r.value; if (Math.abs(v) < 0.05) delete chat.dials[d.id]; else chat.dials[d.id] = v; updateDialBadge(); });
+    box.append(el('div', { class: 'dial' }, el('div', { class: 'ends' }, el('span', { text: d.left }), el('span', { text: d.right })), r));
+  }
+  $('#obsessInput').value = chat.obsessed;
+}
+function updateDialBadge() {
+  const n = Object.keys(chat.dials).length + (chat.obsessed ? 1 : 0);
+  const b = $('#dialsBadge'); b.textContent = n; b.classList.toggle('hidden', !n);
+}
+function initDials() {
+  $('#obsessInput').addEventListener('input', e => { chat.obsessed = e.target.value.trim().slice(0, 60); updateDialBadge(); });
+  $('#dialsReset').addEventListener('click', () => { chat.dials = {}; chat.obsessed = ''; buildDials(); updateDialBadge(); });
+  $('#dialsDone').addEventListener('click', () => closeSheet('#sheet'));
+}
+function openSheet(id) { $(id).classList.remove('hidden'); }
+function closeSheet(id) { $(id).classList.add('hidden'); }
+
+/* ================= Play ================= */
+const PLAY = [
+  { em: '🌉', t: 'Obsessed with bridges', d: 'Ask a normal question and watch it bend every answer toward one idea.', tool: 'Steering: adds a direction to its thoughts', art: 'radial-gradient(circle at 30% 30%,#ff9f5a,transparent 60%)',
+    go: () => { chat.dials = {}; chat.obsessed = 'the Golden Gate Bridge'; buildDials(); updateDialBadge(); switchTab('chat'); sendChat("What's your favorite food?"); } },
+  { em: '🏴‍☠️', t: 'Talk like a pirate', d: 'One dial turns plain answers into pirate speak without asking for it.', tool: 'Steering with a pirate direction', art: 'radial-gradient(circle at 70% 20%,#3ee0f0,transparent 60%)',
+    go: () => { chat.dials = { pirate: 0.8 }; chat.obsessed = ''; buildDials(); updateDialBadge(); switchTab('chat'); sendChat('Tell me about your day.'); } },
+  { em: '🧠', t: 'Read its mind', d: 'Words light up by the idea the model is focused on as it writes.', tool: 'Probes: reading concepts from its insides', art: 'radial-gradient(circle at 40% 70%,#9b7bff,transparent 60%)',
+    go: () => { if (!chat.peek) setPeek(true); switchTab('chat'); sendChat('Tell me about pizza and dogs.'); } },
+  { em: '🌧️', t: 'Make it gloomy', d: 'Turn the mood dial down and ask about something happy.', tool: 'Steering: cheerful to gloomy', art: 'radial-gradient(circle at 60% 60%,#7aa7ff,transparent 60%)',
+    go: () => { chat.dials = { cheerful: -0.8 }; chat.obsessed = ''; buildDials(); updateDialBadge(); switchTab('chat'); sendChat("How's the weekend looking?"); } },
+  { em: '🔎', t: 'Who gets the drink?', d: 'GPT-2 works out that Mary gets the drink. See which heads look back at her name.', tool: 'Attention heatmaps', art: 'radial-gradient(circle at 20% 80%,#5ee6a8,transparent 60%)',
+    go: () => { switchTab('lab'); labState.changes = []; renderChanges(); $('#labPrompt').value = 'When Mary and John went to the store, John gave a drink to'; runLab(9); } },
+  { em: '✂️', t: 'Switch off a head', d: 'Turn off head 9.9, one of the "name movers", and see Mary drop.', tool: 'Ablation: zeroing part of the model', art: 'radial-gradient(circle at 80% 70%,#ff6fae,transparent 60%)',
+    go: () => { switchTab('lab'); labState.changes = [{ kind: 'head', layer: 9, head: 9, how: 'zero' }]; renderChanges(); $('#labPrompt').value = 'When Mary and John went to the store, John gave a drink to'; runLab(9); } },
+  { em: '🔁', t: 'The copy machine', d: 'Find the heads that spot a repeat and copy what came next.', tool: 'Induction heads check', art: 'radial-gradient(circle at 50% 20%,#ffd166,transparent 60%)',
+    go: () => { switchTab('lab'); $$('#tab-lab details')[1].open = true; runInduction(); } },
+];
+function buildPlay() {
+  const box = $('#playCards'); box.textContent = '';
+  for (const p of PLAY) {
+    const c = el('button', { class: 'card', type: 'button', style: `--art:${p.art}` },
+      el('div', { class: 'em', text: p.em }), el('div', { class: 't', text: p.t }), el('div', { class: 'd', text: p.d }), el('div', { class: 'tool', text: p.tool }));
+    c.addEventListener('click', () => p.go());
+    box.append(c);
+  }
+}
+
+/* ================= Lab ================= */
+const labState = { changes: [], run: null, layer: 9, head: 9, pos: -1 };
+function describeChange(c) {
+  if (c.kind === 'head') return `Head ${c.layer}.${c.head} ${c.how === 'mean' ? 'averaged' : 'off'}`;
+  if (c.kind === 'neuron') return c.how === 'set' ? `Neuron ${c.layer}.${c.neuron} = ${c.value}` : `Neuron ${c.layer}.${c.neuron} off`;
+  if (c.kind === 'steer') return `Steer L${c.layer}: "${c.plus}" − "${c.minus}" ×${c.strength}`;
+  return '?';
+}
+function renderChanges() {
+  const box = $('#changeList'); box.textContent = '';
+  labState.changes.forEach((c, i) => {
+    const x = el('button', { type: 'button', 'aria-label': 'Remove', text: '×' });
+    x.addEventListener('click', () => { labState.changes.splice(i, 1); renderChanges(); });
+    box.append(el('span', { class: 'change' }, el('span', { text: describeChange(c) }), x));
+  });
+}
+let pendingKind = null;
+function openChange(kind) {
+  pendingKind = kind;
+  const f = $('#changeFields'); f.textContent = '';
+  const L = (INFO && INFO.lab && INFO.lab.layers) || 12, H = (INFO && INFO.lab && INFO.lab.heads) || 12, N = (INFO && INFO.lab && INFO.lab.neurons) || 3072;
+  const num = (id, label, val, max) => el('label', null, label, el('input', { id, type: 'number', inputmode: 'numeric', min: '0', max: String(max), value: String(val) }));
+  if (kind === 'head') {
+    $('#changeTitle').textContent = 'Switch off a head';
+    f.append(el('div', { class: 'row' }, num('cLayer', 'Layer', labState.layer, L - 1), num('cHead', 'Head', labState.head, H - 1)));
+    const sel = el('select', { id: 'cHow', class: 'btn' }, el('option', { value: 'zero', text: 'Zero (off)' }), el('option', { value: 'mean', text: 'Average over this prompt' }));
+    f.append(el('label', null, 'How', sel));
+  } else if (kind === 'neuron') {
+    $('#changeTitle').textContent = 'Switch off a neuron';
+    f.append(el('div', { class: 'row' }, num('cLayer', 'Layer', 0, L - 1), num('cNeuron', 'Neuron', 0, N - 1)));
+    f.append(el('label', null, 'Set to (leave empty to switch off)', el('input', { id: 'cValue', type: 'number', step: 'any', placeholder: 'off' })));
+  } else {
+    $('#changeTitle').textContent = 'Steer its thoughts';
+    f.append(el('p', { class: 'muted sm', text: 'Adds the difference between how it reads two words to every position, at one layer.' }));
+    f.append(el('div', { class: 'row' }, el('label', null, 'Toward', el('input', { id: 'cPlus', value: ' Love' })), el('label', null, 'Away from', el('input', { id: 'cMinus', value: ' Hate' }))));
+    f.append(el('div', { class: 'row' }, num('cLayer', 'Layer', 6, L - 1), el('label', null, 'Strength', el('input', { id: 'cStrength', type: 'number', step: '0.5', value: '4' }))));
+  }
+  openSheet('#changeSheet');
+}
+function clampInt(v, lo, hi) { v = Math.round(+v); return Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : lo; }
+function commitChange() {
+  const L = (INFO && INFO.lab && INFO.lab.layers) || 12, H = (INFO && INFO.lab && INFO.lab.heads) || 12, N = (INFO && INFO.lab && INFO.lab.neurons) || 3072;
+  const layer = clampInt($('#cLayer').value, 0, L - 1);
+  let c;
+  if (pendingKind === 'head') c = { kind: 'head', layer, head: clampInt($('#cHead').value, 0, H - 1), how: $('#cHow').value };
+  else if (pendingKind === 'neuron') {
+    const v = $('#cValue').value.trim();
+    c = v === '' ? { kind: 'neuron', layer, neuron: clampInt($('#cNeuron').value, 0, N - 1), how: 'zero' }
+                 : { kind: 'neuron', layer, neuron: clampInt($('#cNeuron').value, 0, N - 1), how: 'set', value: +v };
+  } else {
+    const s = +$('#cStrength').value;
+    c = { kind: 'steer', layer, plus: $('#cPlus').value.slice(0, 80), minus: $('#cMinus').value.slice(0, 80), strength: Number.isFinite(s) ? Math.max(-20, Math.min(20, s)) : 4 };
+    if (!c.plus) { toast('Type a word to steer toward.'); return; }
+  }
+  labState.changes.push(c);
+  renderChanges();
+  closeSheet('#changeSheet');
+}
+
+async function runLab(focusLayer) {
+  const prompt = $('#labPrompt').value.trim();
+  if (!prompt) return toast('Type a prompt first.');
+  const btn = $('#labForm button[type=submit]');
+  btn.disabled = true; btn.textContent = 'Looking…';
+  try {
+    const r = await api('/api/lab/run', { prompt, changes: labState.changes });
+    labState.run = r;
+    labState.pos = r.tokens.length - 1;
+    if (focusLayer != null) labState.layer = focusLayer;
+    $('#labOut').classList.remove('hidden');
+    renderNext(r);
+    renderTokens(r);
+    renderLayerSeg();
+    await loadAttention();
+    renderFocus(r.focus);
+    Brain.feed(r.focus && r.focus.neurons, r.focus && r.focus.edges);
+  } catch (e) { toast(e.message, 4000); }
+  finally { btn.disabled = false; btn.textContent = 'Look inside'; }
+}
+function renderNext(r) {
+  const box = $('#nextBars'); box.textContent = '';
+  const normal = r.next.normal || [], changed = r.next.changed;
+  const max = Math.max(1e-9, ...normal.map(x => x[1]), ...(changed || []).map(x => x[1]));
+  const changedMap = new Map((changed || []).map(x => [x[0], x[1]]));
+  const rows = changed ? changed : normal;
+  const normalMap = new Map(normal.map(x => [x[0], x[1]]));
+  for (const [tok, p] of rows.slice(0, 8)) {
+    const fill = el('div', { class: 'fill', style: 'width:0' });
+    const track = el('div', { class: 'track' }, fill);
+    let alt = null;
+    if (changed && normalMap.has(tok)) { alt = el('div', { class: 'fill alt', style: 'width:0' }); track.append(alt); }
+    box.append(el('div', { class: 'bar' }, el('span', { class: 'k', text: showTok(tok) }), track, el('span', { class: 'v', text: pct(p) })));
+    requestAnimationFrame(() => { fill.style.width = (p / max * 100) + '%'; if (alt) alt.style.width = (normalMap.get(tok) / max * 100) + '%'; });
+  }
+  $('#nextNote').textContent = changed ? ' with your changes' : '';
+  $('.legend', box.parentNode)?.remove();
+  if (changed) box.after(el('div', { class: 'legend' }, el('span', null, el('i', { style: 'background:linear-gradient(90deg,#3ee0f0,#9b7bff)' }), 'With your changes'), el('span', null, el('i', { style: 'background:#ff9f5a' }), 'Normal model')));
+}
+function renderTokens(r) {
+  const box = $('#tokRow'); box.textContent = '';
+  r.tokens.forEach((t, i) => {
+    const b = el('button', { type: 'button', class: 'tok' + (i === labState.pos ? ' on' : ''), text: showTok(t) });
+    b.addEventListener('click', () => focusPos(i));
+    box.append(b);
+  });
+}
+async function focusPos(i) {
+  labState.pos = i;
+  $$('#tokRow .tok').forEach((b, j) => b.classList.toggle('on', j === i));
+  drawBigAttention();
+  try {
+    const f = await api('/api/lab/focus', { run: labState.run.run, pos: i });
+    renderFocus(f);
+    Brain.feed(f.neurons, f.edges);
+  } catch (e) { toast(e.message); }
+}
+function renderLayerSeg() {
+  const seg = $('#attnLayers'); seg.textContent = '';
+  const L = (labState.run && labState.run.layers) || 12;
+  for (let l = 0; l < L; l++) {
+    const b = el('button', { type: 'button', class: l === labState.layer ? 'on' : '', text: 'L' + l });
+    b.addEventListener('click', () => { labState.layer = l; $$('#attnLayers button').forEach((x, j) => x.classList.toggle('on', j === l)); loadAttention(); });
+    seg.append(b);
+  }
+}
+let attnHeads = null;
+async function loadAttention() {
+  try {
+    const a = await api(`/api/lab/attn?run=${encodeURIComponent(labState.run.run)}&layer=${labState.layer}`);
+    attnHeads = a.heads; // [H][T*T]
+  } catch (e) { attnHeads = null; toast(e.message); }
+  const grid = $('#headGrid'); grid.textContent = '';
+  if (!attnHeads) return;
+  const T = labState.run.tokens.length;
+  attnHeads.forEach((m, h) => {
+    const c = el('canvas', { width: String(T), height: String(T), title: `Head ${labState.layer}.${h}` });
+    paintMatrix(c, m, T, T, 'attn');
+    c.classList.toggle('on', h === labState.head);
+    c.addEventListener('click', () => { labState.head = h; $$('#headGrid canvas').forEach((x, j) => x.classList.toggle('on', j === h)); drawBigAttention(); });
+    grid.append(c);
+  });
+  drawBigAttention();
+}
+// colour ramps
+function rampAttn(v) { v = Math.max(0, Math.min(1, v)); const g = Math.pow(v, .6); return [Math.round(11 + g * (62 - 11) + g * g * 120), Math.round(15 + g * 209), Math.round(28 + g * 212)]; }
+function rampDiv(v) { // -1..1 : orange <- dark -> cyan
+  v = Math.max(-1, Math.min(1, v)); const a = Math.abs(v);
+  return v >= 0 ? [Math.round(11 + a * 51), Math.round(15 + a * 209), Math.round(28 + a * 212)] : [Math.round(11 + a * 244), Math.round(15 + a * 144), Math.round(28 + a * 62)];
+}
+function paintMatrix(canvas, flat, rows, cols, mode) {
+  const ctx = canvas.getContext('2d');
+  const img = ctx.createImageData(cols, rows);
+  for (let i = 0; i < rows * cols; i++) {
+    const [r, g, b] = mode === 'attn' ? rampAttn(flat[i]) : rampDiv(flat[i]);
+    img.data[i * 4] = r; img.data[i * 4 + 1] = g; img.data[i * 4 + 2] = b; img.data[i * 4 + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  canvas.style.imageRendering = 'pixelated';
+}
+function drawBigAttention() {
+  const c = $('#attnCanvas');
+  if (!attnHeads || !labState.run) return;
+  const toks = labState.run.tokens, T = toks.length, m = attnHeads[labState.head];
+  const W = c.width, pad = 92, cell = (W - pad - 8) / T;
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, W, c.height);
+  ctx.font = `${Math.max(9, Math.min(15, cell * .8))}px ui-monospace,Menlo,monospace`;
+  for (let i = 0; i < T; i++) for (let j = 0; j <= i; j++) {
+    const [r, g, b] = rampAttn(m[i * T + j]);
+    ctx.fillStyle = `rgb(${r},${g},${b})`;
+    ctx.fillRect(pad + j * cell, pad + i * cell, Math.ceil(cell) - 1, Math.ceil(cell) - 1);
+  }
+  ctx.fillStyle = '#a3abc0'; ctx.textBaseline = 'middle';
+  for (let i = 0; i < T; i++) {
+    const s = showTok(toks[i]).slice(0, 9);
+    ctx.fillStyle = i === labState.pos ? '#3ee0f0' : '#a3abc0';
+    ctx.textAlign = 'right'; ctx.fillText(s, pad - 6, pad + (i + .5) * cell);
+    ctx.save(); ctx.translate(pad + (i + .5) * cell, pad - 6); ctx.rotate(-Math.PI / 2.6); ctx.textAlign = 'left'; ctx.fillText(s, 0, 0); ctx.restore();
+  }
+  if (labState.pos >= 0) { ctx.strokeStyle = '#3ee0f0'; ctx.lineWidth = 2; ctx.strokeRect(pad, pad + labState.pos * cell, (labState.pos + 1) * cell, cell); }
+  let best = 0, bj = 0; const row = labState.pos;
+  for (let j = 0; j <= row; j++) if (m[row * T + j] > best) { best = m[row * T + j]; bj = j; }
+  $('#attnCaption').textContent = `Head ${labState.layer}.${labState.head}: from "${showTok(toks[row])}" it looks most at "${showTok(toks[bj])}" (${pct(best)})`;
+}
+function renderFocus(f) {
+  if (!f) return;
+  const tok = labState.run.tokens[labState.pos];
+  const lens = $('#lensList'); lens.textContent = '';
+  (f.lens || []).forEach((entry, l) => {
+    const [t, p] = entry;
+    const name = l === f.lens.length - 1 ? 'Output' : 'Layer ' + l;
+    lens.append(el('div', { class: 'l' }, el('span', { class: 'n', text: name }), el('span', { class: 'k', text: showTok(t) }), el('span', { class: 'v', text: pct(p) })));
+  });
+  $('#neuronFor').textContent = `at "${showTok(tok)}"`;
+  const nl = $('#neuronList'); nl.textContent = '';
+  (f.neurons || []).forEach((list, l) => {
+    nl.append(el('div', { class: 'nl' }, el('span', { class: 'muted', text: 'Layer ' + l }),
+      el('div', { class: 'ns' }, ...list.slice(0, 6).map(([n, v]) => {
+        const b = el('button', { type: 'button', class: 'nb', text: `${n} · ${v.toFixed(2)}`, title: 'Tap to add a switch-off for this neuron' });
+        b.addEventListener('click', () => { labState.changes.push({ kind: 'neuron', layer: l, neuron: n, how: 'zero' }); renderChanges(); toast(`Added: neuron ${l}.${n} off. Tap Look inside to see the effect.`); });
+        return b;
+      }))));
+  });
+}
+async function generateLab() {
+  const prompt = $('#labPrompt').value.trim();
+  if (!prompt) return toast('Type a prompt first.');
+  const out = $('#genOut'); out.textContent = ''; out.classList.remove('muted');
+  $('#labOut').classList.remove('hidden');
+  out.append(document.createTextNode(prompt));
+  const gen = el('b'); out.append(gen);
+  const btn = $('#labGenBtn'); btn.disabled = true;
+  try {
+    await stream('/api/lab/generate', { prompt, changes: labState.changes, max: 40, temperature: 0.8 }, ev => {
+      if (ev.error) throw new ApiError(500, ev.error);
+      if (ev.t != null) gen.textContent += ev.t;
+      if (ev.done && ev.tps) out.append(el('div', { class: 'muted sm', text: `${ev.tps.toFixed(1)} tokens per second${labState.changes.length ? ' · with your changes' : ''}` }));
+    });
+  } catch (e) { toast(e.message); }
+  finally { btn.disabled = false; }
+}
+async function runPatch(e) {
+  e.preventDefault();
+  const body = { clean: $('#pClean').value, corrupt: $('#pCorrupt').value, answer: $('#pAns').value, wrong: $('#pWrong').value };
+  const note = $('#patchNote'); note.textContent = 'Running… this takes a while on a phone.';
+  try {
+    const r = await api('/api/lab/patch', body);
+    drawGrid($('#patchCanvas'), r.grid, r.tokens, (r.grid || []).map((_, l) => 'L' + l), 'div');
+    note.textContent = `Bright cyan = copying that spot from the clean run brings "${showTok(body.answer)}" back. Clean gap ${r.cleanDiff.toFixed(2)}, corrupted gap ${r.corruptDiff.toFixed(2)}.`;
+  } catch (err) { note.textContent = err.message; }
+}
+async function runInduction() {
+  const note = $('#inductionNote'); note.textContent = 'Running…';
+  try {
+    const r = await api('/api/lab/induction', {});
+    const H = r.grid[0].length;
+    drawGrid($('#inductionCanvas'), r.grid, Array.from({ length: H }, (_, h) => 'H' + h), r.grid.map((_, l) => 'L' + l), 'attn');
+    const top = [];
+    r.grid.forEach((row, l) => row.forEach((v, h) => top.push([v, l, h])));
+    top.sort((a, b) => b[0] - a[0]);
+    note.textContent = 'Top heads: ' + top.slice(0, 5).map(([v, l, h]) => `${l}.${h} (${v.toFixed(2)})`).join(', ');
+  } catch (e) { note.textContent = e.message; }
+}
+function drawGrid(c, grid, colLabels, rowLabels, mode) {
+  c.classList.remove('hidden');
+  const R = grid.length, C = grid[0].length;
+  const padL = 44, padT = 70, W = c.width, H = c.height;
+  const cw = (W - padL - 6) / C, ch = (H - padT - 6) / R;
+  const ctx = c.getContext('2d'); ctx.clearRect(0, 0, W, H);
+  for (let r = 0; r < R; r++) for (let k = 0; k < C; k++) {
+    const [a, b, d] = mode === 'attn' ? rampAttn(grid[r][k]) : rampDiv(grid[r][k]);
+    ctx.fillStyle = `rgb(${a},${b},${d})`;
+    ctx.fillRect(padL + k * cw, padT + r * ch, Math.ceil(cw) - 1, Math.ceil(ch) - 1);
+  }
+  ctx.font = '12px ui-monospace,Menlo,monospace'; ctx.fillStyle = '#a3abc0'; ctx.textBaseline = 'middle';
+  ctx.textAlign = 'right';
+  rowLabels.forEach((s, r) => ctx.fillText(s, padL - 6, padT + (r + .5) * ch));
+  colLabels.forEach((s, k) => { ctx.save(); ctx.translate(padL + (k + .5) * cw, padT - 6); ctx.rotate(-Math.PI / 3); ctx.textAlign = 'left'; ctx.fillText(showTok(s).slice(0, 10), 0, 0); ctx.restore(); });
+}
+function initLab() {
+  $('#labForm').addEventListener('submit', e => { e.preventDefault(); runLab(); });
+  $('#labGenBtn').addEventListener('click', generateLab);
+  $$('[data-add]').forEach(b => b.addEventListener('click', () => openChange(b.dataset.add)));
+  $('#changeAdd').addEventListener('click', commitChange);
+  $('#changeCancel').addEventListener('click', () => closeSheet('#changeSheet'));
+  $('#patchForm').addEventListener('submit', runPatch);
+  $('#inductionBtn').addEventListener('click', runInduction);
+  $$('.sheet').forEach(s => s.addEventListener('click', e => { if (e.target === s) s.classList.add('hidden'); }));
+}
+
+/* ================= Brain: neural web ================= */
+const Brain = (() => {
+  const L = 12, N = 3072, STEP = 4; // draw every 4th neuron as background dust
+  let canvas, ctx, raf = 0, ang = 0, spin = true, glow = [], edges = [], pulse = 0, dpr = 1, w = 0, h = 0;
+  const dir = new Float32Array(N * 3);
+  for (let i = 0; i < N; i++) { // Fibonacci sphere
+    const y = 1 - (i + .5) / N * 2, r = Math.sqrt(1 - y * y), t = i * 2.399963229728653;
+    dir[i * 3] = Math.cos(t) * r; dir[i * 3 + 1] = y; dir[i * 3 + 2] = Math.sin(t) * r;
+  }
+  const radius = l => .18 + l * .07;
+  function project(l, n) {
+    const R = radius(l) * Math.min(w, h) * .62;
+    let x = dir[n * 3] * R, y = dir[n * 3 + 1] * R, z = dir[n * 3 + 2] * R;
+    const c = Math.cos(ang), s = Math.sin(ang);
+    const x2 = x * c + z * s, z2 = -x * s + z * c;
+    const tilt = .38, ct = Math.cos(tilt), st = Math.sin(tilt);
+    const y2 = y * ct - z2 * st, z3 = y * st + z2 * ct;
+    const f = 900 / (900 + z3);
+    return [w / 2 + x2 * f, h * .42 + y2 * f, f];
+  }
+  function resize() {
+    dpr = Math.min(2, window.devicePixelRatio || 1);
+    w = canvas.clientWidth; h = canvas.clientHeight;
+    canvas.width = w * dpr; canvas.height = h * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  function frame() {
+    if (!w) resize();
+    ctx.clearRect(0, 0, w, h);
+    for (let l = 0; l < L; l++) {
+      const a = .10 + l * .012;
+      ctx.fillStyle = `rgba(${150 - l * 6},${170 + l * 4},255,${a})`;
+      for (let n = (l * 7) % STEP; n < N; n += STEP) {
+        const [x, y, f] = project(l, n);
+        const s = 1.1 * f; ctx.fillRect(x, y, s, s);
+      }
+    }
+    pulse = (pulse + .012) % 1;
+    if (edges.length) {
+      ctx.lineWidth = 1;
+      for (const [l1, n1, l2, n2, wgt] of edges) {
+        const [x1, y1] = project(l1, n1), [x2, y2] = project(l2, n2);
+        ctx.strokeStyle = `rgba(155,123,255,${Math.min(.5, .08 + Math.abs(wgt) * .4)})`;
+        ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+        const t = (pulse + (l1 * .07)) % 1;
+        ctx.fillStyle = 'rgba(62,224,240,.9)';
+        ctx.fillRect(x1 + (x2 - x1) * t - 1, y1 + (y2 - y1) * t - 1, 2.2, 2.2);
+      }
+    }
+    for (const [l, n, v] of glow) {
+      const [x, y, f] = project(l, n);
+      const r = (2 + v * 7) * f;
+      const g = ctx.createRadialGradient(x, y, 0, x, y, r * 2.4);
+      const hue = l / (L - 1);
+      const col = hue < .5 ? `62,224,240` : `255,${Math.round(159 - (hue - .5) * 80)},90`;
+      g.addColorStop(0, `rgba(255,255,255,${.9 * v + .1})`); g.addColorStop(.3, `rgba(${col},${.7 * v + .2})`); g.addColorStop(1, `rgba(${col},0)`);
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r * 2.4, 0, Math.PI * 2); ctx.fill();
+    }
+    if (spin) ang += .0025;
+    raf = requestAnimationFrame(frame);
+  }
+  return {
+    init() {
+      canvas = $('#brainCanvas'); ctx = canvas.getContext('2d');
+      window.addEventListener('resize', () => { w = 0; });
+      let dragX = null;
+      canvas.addEventListener('pointerdown', e => { dragX = e.clientX; canvas.setPointerCapture(e.pointerId); });
+      canvas.addEventListener('pointermove', e => { if (dragX != null) { ang += (e.clientX - dragX) * .008; dragX = e.clientX; } });
+      canvas.addEventListener('pointerup', () => { dragX = null; });
+      $('#brainSpin').addEventListener('click', e => { spin = !spin; e.target.textContent = spin ? 'Pause spin' : 'Spin'; });
+      $('#brainRun').addEventListener('click', () => {
+        if (!labState.run) { switchTab('lab'); toast('Type a prompt and tap Look inside. Then come back here.'); return; }
+        toast('Showing your last Lab run.');
+      });
+    },
+    feed(neurons, e) {
+      glow = [];
+      if (neurons) {
+        let mx = 1e-9;
+        neurons.forEach(list => list.forEach(([, v]) => { mx = Math.max(mx, Math.abs(v)); }));
+        neurons.forEach((list, l) => list.slice(0, 40).forEach(([n, v]) => glow.push([l, n, Math.abs(v) / mx])));
+      }
+      edges = e || [];
+      $('#brainNote').textContent = glow.length
+        ? `Glowing: the busiest neurons in each layer at "${showTok(labState.run.tokens[labState.pos])}".` + (edges.length ? ' Lines follow the real weights between them.' : '')
+        : 'All 36,864 MLP neurons of GPT-2 small. Layer 0 sits in the middle, layer 11 on the outside. Run a prompt in the Lab and the busiest neurons glow.';
+    },
+    start() { if (!raf) { w = 0; frame(); } },
+    stop() { if (raf) cancelAnimationFrame(raf); raf = 0; },
+  };
+})();
+
+/* ================= Demo mode (fake data, for previewing the page without the Fold) ================= */
+const Demo = (() => {
+  let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const words = s => s.match(/\s?\S+/g) || [];
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const runs = {};
+  function attnFor(T, l, h) {
+    const m = new Array(T * T).fill(0);
+    for (let i = 0; i < T; i++) {
+      let tot = 0; const row = [];
+      for (let j = 0; j <= i; j++) { const v = Math.exp(-Math.abs(i - j - ((l + h) % 3)) * (.5 + rnd())) + (j === 0 ? .6 : 0) + rnd() * .1; row.push(v); tot += v; }
+      row.forEach((v, j) => { m[i * T + j] = v / tot; });
+    }
+    return m;
+  }
+  function focus(T, pos) {
+    const neurons = Array.from({ length: 12 }, () => Array.from({ length: 40 }, () => [Math.floor(rnd() * 3072), rnd() * 4]).sort((a, b) => b[1] - a[1]));
+    const lens = Array.from({ length: 13 }, (_, l) => [l < 6 ? [' the', ' a', ' it', ',', ' and', ' of'][l] : [' Mary', ' her', ' Mary'][l % 3], Math.min(.95, .02 + l * .04 + rnd() * .05)]);
+    return { neurons, lens };
+  }
+  return {
+    async call(path, body) {
+      await sleep(250);
+      if (path === '/api/login') { if (body.code !== '123456') throw new ApiError(401, 'Wrong code'); return { token: 'demo' }; }
+      if (path === '/api/info') return {
+        phone: 'Galaxy Z Fold 7 (demo)', queue: 0, chat: { ready: true, model: 'Qwen3-1.7B' }, lab: { ready: true, model: 'GPT-2 small', layers: 12, heads: 12, neurons: 3072 },
+        dials: [{ id: 'cheerful', left: 'Gloomy', right: 'Cheerful' }, { id: 'formal', left: 'Casual', right: 'Formal' }, { id: 'pirate', left: 'Landlubber', right: 'Pirate' }, { id: 'poetic', left: 'Plain', right: 'Poetic' }],
+        vitals: { appRamMb: 2380 + Math.round(rnd() * 120), freeRamMb: 5100 + Math.round(rnd() * 300), totalRamMb: 11800, tps: 0, busy: false },
+        concepts: [['food', '🍕', 'food'], ['animals', '🐾', 'animals'], ['jokes', '😂', 'jokes'], ['sarcasm', '🙄', 'sarcasm'], ['money', '💰', 'money'], ['sadness', '😢', 'sadness']].map(([id, emoji, label]) => ({ id, emoji, label })),
+      };
+      if (path === '/api/lab/run') {
+        const tokens = words(body.prompt); const T = tokens.length; const id = 'r' + Date.now();
+        runs[id] = { T };
+        const normal = [[' Mary', .446], [' them', .07], [' the', .05], [' her', .04], [' John', .03], [' a', .02]];
+        const changed = body.changes.length ? [[' Mary', .21], [' John', .12], [' them', .09], [' the', .06], [' her', .05], [' a', .02]] : null;
+        return { run: id, tokens, layers: 12, heads: 12, next: { normal, changed }, focus: focus(T, T - 1) };
+      }
+      if (path.startsWith('/api/lab/attn')) {
+        const q = new URLSearchParams(path.split('?')[1]); const T = runs[q.get('run')].T; const l = +q.get('layer');
+        return { heads: Array.from({ length: 12 }, (_, h) => attnFor(T, l, h)) };
+      }
+      if (path === '/api/lab/focus') return focus(runs[body.run].T, body.pos);
+      if (path === '/api/lab/patch') {
+        const T = words(body.clean).length;
+        await sleep(800);
+        return { tokens: words(body.clean), cleanDiff: 3.1, corruptDiff: -2.4, grid: Array.from({ length: 12 }, (_, l) => Array.from({ length: T }, (_, t) => (t === 9 && l < 8 ? .9 - l * .05 : t === T - 1 && l > 7 ? .3 + (l - 8) * .2 : rnd() * .1 - .05))) };
+      }
+      if (path === '/api/lab/induction') {
+        await sleep(600);
+        const g = Array.from({ length: 12 }, () => Array.from({ length: 12 }, () => rnd() * .15));
+        g[5][1] = .89; g[5][5] = .91; g[6][9] = .92; g[7][10] = .91; g[7][2] = .84;
+        return { grid: g };
+      }
+      if (path === '/api/chat/stop') return {};
+      throw new ApiError(404, 'Not in demo');
+    },
+    async stream(path, body, onEvent, signal) {
+      const text = path === '/api/chat'
+        ? (body.dials.pirate ? "Arr, me day be fine! I sailed past a pizza shop and a scruffy dog barked at me parrot." : "Sure! Pizza is a warm, cheesy food, and dogs are loyal animals who'd happily share it with you.")
+        : ' and she said thank you.';
+      const tags = { pizza: 'food', cheesy: 'food', food: 'food', dog: 'animals', dogs: 'animals', parrot: 'animals', animals: 'animals' };
+      const t0 = performance.now(); let n = 0;
+      for (const wd of words(text)) {
+        if (signal && signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+        await sleep(70); n++;
+        const key = wd.trim().toLowerCase().replace(/[^a-z]/g, '');
+        const p = key.length > 5 ? .25 + rnd() * .4 : .7 + rnd() * .29;
+        const alts = [[' really', p * .4], [' very', p * .2], [' so', p * .1]].map(([w, q]) => [w, Math.min(q, 1 - p)]);
+        onEvent({ t: wd, c: tags[key] || null, p, a: alts });
+      }
+      onEvent({ done: true, tps: n / ((performance.now() - t0) / 1000) });
+    },
+  };
+})();
+
+/* ================= Boot ================= */
+function boot() {
+  $$('.tabbar button').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
+  $('#statusChip').addEventListener('click', refreshInfo);
+  initGate(); initChat(); initDials(); initLab(); Brain.init();
+  if (DEMO) document.body.append(el('div', { class: 'demo-banner', text: 'DEMO · fake data, code 123456' }));
+  // A QR code or shared link can carry the code after #code=
+  const m = location.hash.match(/code=(\d{6})/);
+  if (m) { history.replaceState(null, '', location.pathname + location.search); tryLogin(m[1]); return; }
+  if (store.token) enterApp().catch(() => lockOut());
+  else lockOut();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();

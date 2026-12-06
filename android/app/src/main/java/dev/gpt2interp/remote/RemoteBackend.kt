@@ -1,0 +1,104 @@
+package dev.gpt2interp.remote
+
+/**
+ * What the iPhone page can ask the Fold to do. The server only talks to this interface,
+ * so the HTTP, access-code and streaming code stays separate from the model engine.
+ * V7Backend adapts the app's existing engine (GPT-2 lab + chat model) to it.
+ */
+interface RemoteBackend {
+    fun info(): BackendInfo
+
+    /**
+     * Streams a chat reply. [emit] gets each word piece with how sure the model was of it, the words it nearly
+     * picked (glass box) and, when Peek is on, the concept id lighting up.
+     */
+    fun chat(req: ChatRequest, emit: (ChatPiece) -> Unit, cancelled: () -> Boolean): StreamDone
+
+    /** One full pass over the prompt with the GPT-2 lab, normal and (if any) with the changes. */
+    fun labRun(prompt: String, changes: List<Change>): LabRun
+
+    /** Logit lens and busiest neurons at one token position, with the same changes applied. */
+    fun labFocus(prompt: String, changes: List<Change>, pos: Int): Focus
+
+    fun labGenerate(prompt: String, changes: List<Change>, maxTokens: Int, temperature: Float,
+                    emit: (text: String) -> Unit, cancelled: () -> Boolean): StreamDone
+
+    fun labPatch(clean: String, corrupt: String, answer: String, wrong: String): PatchResult
+
+    /** Induction score per [layer][head]. */
+    fun labInduction(): Array<FloatArray>
+}
+
+data class BackendInfo(
+    val phone: String,
+    val chatReady: Boolean,
+    val chatModel: String?,
+    val labReady: Boolean,
+    val labModel: String,
+    val layers: Int,
+    val heads: Int,
+    val neurons: Int,
+    val dials: List<Dial>,
+    val concepts: List<Concept>,
+    val vitals: Vitals,
+)
+
+/** Live numbers for the glass box panel. Memory in megabytes; -1 when unknown. */
+data class Vitals(val appRamMb: Int, val freeRamMb: Int, val totalRamMb: Int, val tokensPerSecond: Float, val busy: Boolean)
+
+data class ChatPiece(val text: String, val p: Float, val nearMisses: List<Scored>, val concept: String?)
+
+data class Dial(val id: String, val left: String, val right: String)
+data class Concept(val id: String, val emoji: String, val label: String)
+
+data class ChatMessage(val role: String, val text: String)
+data class ChatRequest(
+    val messages: List<ChatMessage>,
+    /** dial id -> value in [-1, 1] */
+    val dials: Map<String, Float>,
+    val obsessed: String,
+    val peek: Boolean,
+)
+
+data class StreamDone(val tokensPerSecond: Double, val about: List<String> = emptyList())
+
+sealed class Change {
+    abstract val layer: Int
+    data class Head(override val layer: Int, val head: Int, val mean: Boolean) : Change()
+    /** value == null means switch the neuron off. */
+    data class Neuron(override val layer: Int, val neuron: Int, val value: Float?) : Change()
+    data class Steer(override val layer: Int, val plus: String, val minus: String, val strength: Float) : Change()
+}
+
+data class Scored(val token: String, val p: Float)
+
+data class LabRun(
+    val tokens: List<String>,
+    val nextNormal: List<Scored>,
+    val nextChanged: List<Scored>?,
+    /** [layer][head][T*T] attention pattern, row = query position, column = key position. */
+    val attention: Array<Array<FloatArray>>,
+    val focus: Focus,
+)
+
+data class Focus(
+    /** One entry per layer (resid_pre of each block), then the final output. */
+    val lens: List<Scored>,
+    /** [layer] -> busiest neurons (index, activation), largest first. */
+    val neurons: List<List<Pair<Int, Float>>>,
+    /** Optional real wiring between glowing neurons: layerA, neuronA, layerB, neuronB, weight. */
+    val edges: List<Edge> = emptyList(),
+)
+
+data class Edge(val l1: Int, val n1: Int, val l2: Int, val n2: Int, val weight: Float)
+
+data class PatchResult(
+    val tokens: List<String>,
+    /** [layer][position], 1 = fully restores the clean answer, 0 = no effect. */
+    val grid: Array<FloatArray>,
+    val cleanDiff: Float,
+    val corruptDiff: Float,
+)
+
+/** A message the page can show as-is (bad input, model not ready). */
+class UserFacingException(message: String) : Exception(message)

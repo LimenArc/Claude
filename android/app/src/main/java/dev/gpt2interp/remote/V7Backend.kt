@@ -1,0 +1,101 @@
+package dev.gpt2interp.remote
+
+import android.app.ActivityManager
+import android.content.Context
+import android.os.Build
+import dev.gpt2interp.LmHub
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.withLock
+import java.io.File
+import java.util.concurrent.LinkedBlockingQueue
+
+/** Memory and speed for the glass box panel, read cheaply (no engine lock). */
+object VitalsReader {
+    /** Resident memory of this app in MB (includes the model weights it has paged in). */
+    fun appRamMb(): Int = runCatching {
+        File("/proc/self/status").useLines { lines ->
+            lines.first { it.startsWith("VmRSS:") }.filter(Char::isDigit).toLong().div(1024).toInt()
+        }
+    }.getOrDefault(-1)
+
+    fun read(ctx: Context, tokensPerSecond: Float, busy: Boolean): Vitals {
+        val mi = ActivityManager.MemoryInfo()
+        runCatching { (ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(mi) }
+        return Vitals(appRamMb(), (mi.availMem / (1 shl 20)).toInt(), (mi.totalMem / (1 shl 20)).toInt(), tokensPerSecond, busy)
+    }
+}
+
+/**
+ * Connects the shared link to the app's existing engine: chat goes to [LmHub] (the phone's chat model with its
+ * Peek concepts and dials), the Research lab goes to [GuestLab] (the GPT-2 engine). Calls arrive on the web
+ * server's threads, which are allowed to block, so the suspend functions are run with runBlocking.
+ */
+class V7Backend(
+    private val ctx: Context,
+    private val hub: LmHub,
+    private val lab: GuestLab,
+    private val labReady: () -> Boolean,
+    private val lock: kotlinx.coroutines.sync.Mutex,
+) : RemoteBackend {
+
+    private val dials: List<Dial> by lazy {
+        hub.dialDefs.map { Dial(it.getString("id"), it.getString("low").replaceFirstChar(Char::uppercase), it.getString("high").replaceFirstChar(Char::uppercase)) }
+    }
+    private val concepts: List<Concept> by lazy {
+        val a = hub.conceptDefs.getJSONArray("peek")
+        List(a.length()) { a.getJSONObject(it).let { o -> Concept(o.getString("label"), o.getString("emoji"), o.getString("label")) } }
+    }
+
+    override fun info(): BackendInfo {
+        val model = hub.guestModelLabel()
+        return BackendInfo(
+            phone = Build.MODEL ?: "Android",
+            chatReady = model != null, chatModel = model,
+            labReady = labReady(), labModel = "GPT-2 small", layers = 12, heads = 12, neurons = 3072,
+            dials = dials, concepts = concepts,
+            vitals = VitalsReader.read(ctx, hub.liveSpeed, lock.isLocked),
+        )
+    }
+
+    override fun chat(req: ChatRequest, emit: (ChatPiece) -> Unit, cancelled: () -> Boolean): StreamDone {
+        if (hub.guestModelLabel() == null) throw UserFacingException("No chat model on the Fold yet. Download one in the app first.")
+        val counts = HashMap<String, Int>()
+        // The reply is written on the main thread like the app's own chat (it updates on-screen state) and handed over
+        // through a queue, so a slow network never holds up the Fold's screen.
+        val queue = LinkedBlockingQueue<Any>()
+        val done = Any()
+        val sink = LmHub.GuestSink(req.peek, cancelled) { piece, info, c ->
+            val concept = if (c >= 0) concepts.getOrNull(c)?.id else null
+            queue.put(ChatPiece(piece, info.p, info.alts.map { Scored(it.first, it.second) }, concept))
+        }
+        val history = req.messages.map { (it.role == "user") to it.text }
+        val job = CoroutineScope(Dispatchers.Main).launch {
+            try { lock.withLock { hub.guestReply(history, req.dials, req.obsessed, sink) }; queue.put(done) }
+            catch (t: Throwable) { queue.put(t) }
+        }
+        try {
+            while (true) {
+                when (val x = queue.take()) {
+                    done -> break
+                    is ChatPiece -> { x.concept?.let { counts[it] = (counts[it] ?: 0) + 1 }; emit(x) }
+                    is IllegalStateException -> throw UserFacingException(x.message ?: "The Fold couldn't answer.")
+                    is Throwable -> throw x
+                }
+            }
+        } finally {
+            if (cancelled()) job.cancel()
+        }
+        return StreamDone(sink.tokensPerSecond.toDouble(), counts.entries.sortedByDescending { it.value }.take(3).map { it.key })
+    }
+
+    override fun labRun(prompt: String, changes: List<Change>) = runBlocking { lab.run(prompt, changes) }
+    override fun labFocus(prompt: String, changes: List<Change>, pos: Int) = runBlocking { lab.focusAt(prompt, changes, pos) }
+    override fun labGenerate(prompt: String, changes: List<Change>, maxTokens: Int, temperature: Float,
+                             emit: (String) -> Unit, cancelled: () -> Boolean) =
+        runBlocking { lab.generate(prompt, changes, maxTokens, temperature, emit, cancelled) }
+    override fun labPatch(clean: String, corrupt: String, answer: String, wrong: String) = runBlocking { lab.patch(clean, corrupt, answer, wrong) }
+    override fun labInduction(): Array<FloatArray> = runBlocking { lab.induction() }
+}
