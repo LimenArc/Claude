@@ -46,8 +46,11 @@ else:
     tok = AutoTokenizer.from_pretrained(src)
     prompt = tok.apply_chat_template([{"role": "user", "content": "Name three colours of the rainbow."}], add_generation_prompt=True,
                                      tokenize=True, enable_thinking=False)
-    if isinstance(prompt, dict): prompt = prompt["input_ids"]
-    prompt = list(prompt)
+    if hasattr(prompt, "keys"): prompt = prompt["input_ids"]          # transformers 5 returns a BatchEncoding
+    if hasattr(prompt, "tolist"): prompt = prompt.tolist()
+    if prompt and isinstance(prompt[0], (list, tuple)): prompt = prompt[0]
+    prompt = [int(t) for t in prompt]
+    print("prompt:", len(prompt), "tokens:", tok.decode(prompt)[:200].replace("\n", "\\n"))
 
 files = sorted(glob.glob(os.path.join(work, "*.safetensors")))
 rp = tcfg.rope_parameters
