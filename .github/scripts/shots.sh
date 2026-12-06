@@ -40,6 +40,7 @@ for disp in "inner 1968x2184 420" "cover 1080x2520 420"; do
     else break; fi
   done
   adb logcat -d | grep -E "FoldShots|AndroidRuntime|FATAL" | tail -20 || true
+  adb logcat -d | grep -A12 "ANR in" | head -40 || true
   # 2. The other screens.
   for screen in welcome download play models; do
     adb shell pm clear $PKG >/dev/null
