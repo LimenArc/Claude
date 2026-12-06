@@ -227,7 +227,7 @@ body{background:radial-gradient(120% 80% at 50% -10%,#0d1430 0,var(--bg) 60%)}
 .hello{font-size:30px;font-weight:800;letter-spacing:-.03em;line-height:1.15}
 .brand{font-size:44px;font-weight:800;letter-spacing:-.035em}
 .brand-sm{font-size:21px;font-weight:800;letter-spacing:-.02em}
-.brand-sm::before{display:none;content:"";display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;margin-right:9px;border-radius:10px;background:var(--grad);color:#0a0d18;font-size:13px;font-weight:900;vertical-align:-6px}
+.brand-sm::before{content:none}
 /* lit edges for anything that's on */
 .pill[aria-pressed="true"],.seg button.on,.tok.on,.tabbar button.active,.composer:focus-within,.boxes i.cur{border:1px solid transparent;background:var(--lit);box-shadow:0 0 22px rgba(62,224,240,.16)}
 .pill{padding:8px 14px;font-size:13.5px}
@@ -401,3 +401,6 @@ html,body{font-feature-settings:"cv11","ss01","ss03";letter-spacing:-.011em}
   #tab-chat:has(.stage.full) .convo{display:none}
   #tab-chat .legend{display:flex}
 }
+.chat-log{-webkit-mask-image:linear-gradient(transparent,#000 22px);mask-image:linear-gradient(transparent,#000 22px)}
+#tab-chat:has(#chatEmpty:not(.hidden)) #vitals{display:none}
+@media (max-height:760px){.stage{flex-basis:38%}}
