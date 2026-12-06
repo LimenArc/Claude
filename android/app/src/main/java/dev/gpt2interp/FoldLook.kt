@@ -61,7 +61,7 @@ object Fold {
 
 /** A frosted panel with a hairline edge (or a lit gradient edge). */
 fun Modifier.glass(shape: Shape = RoundedCornerShape(22.dp), lit: Boolean = false): Modifier =
-    clip(shape).background(Fold.Glass, shape).border(1.dp, if (lit) Brush.linearGradient(listOf(Fold.Cyan.copy(alpha = .55f),
+    clip(shape).background(Fold.Bg.copy(alpha = .5f), shape).background(Fold.Glass, shape).border(1.dp, if (lit) Brush.linearGradient(listOf(Fold.Cyan.copy(alpha = .55f),
         Fold.Violet.copy(alpha = .35f), Fold.Orange.copy(alpha = .45f))) else SolidColor(Fold.Line), shape)
 
 /** Slow coloured light drifting behind everything. */
