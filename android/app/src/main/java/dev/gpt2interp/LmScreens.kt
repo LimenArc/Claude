@@ -84,6 +84,7 @@ fun TaskBar(hub: LmHub) {
 }
 
 // ---------------------------------------------------------------- Device
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DeviceScreen(vm: AppViewModel, goChat: () -> Unit) {
     val hub = vm.hub
@@ -130,11 +131,11 @@ fun DeviceScreen(vm: AppViewModel, goChat: () -> Unit) {
                         if (d != null) { VerdictChip(Estimator.verdict(run, d.budget), "Chat: "); VerdictChip(Estimator.verdict(train, d.budget), "Train: ") }
                         Text("needs ${Estimator.gb(run)}" + (Estimator.tokensPerSecond(e.need(2048).weights, d)?.let { " · ~%.0f tokens/s".format(it) } ?: ""), fontSize = 12.sp)
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Button(onClick = { hub.selectChat(e.id, null); goChat() }) { Text("Chat") }
-                        if (e.dtype != "I8") OutlinedButton(onClick = { hub.compress(e) }, enabled = hub.task == null) { Text("Compress to 8-bit") }
-                        OutlinedButton(onClick = { if (confirm == e.id) { hub.delete(e); confirm = null } else confirm = e.id }) {
-                            Text(if (confirm == e.id) "Tap again to delete" else "Delete")
+                    androidx.compose.foundation.layout.FlowRow(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PrimaryButton("Chat", small = true) { hub.selectChat(e.id, null); goChat() }
+                        if (e.dtype != "I8") QuietButton("Compress to 8-bit", enabled = hub.task == null) { hub.compress(e) }
+                        QuietButton(if (confirm == e.id) "Tap again to delete" else "Delete", accent = Fold.Pink, selected = confirm == e.id) {
+                            if (confirm == e.id) { hub.delete(e); confirm = null } else confirm = e.id
                         }
                     }
                 }
