@@ -174,6 +174,10 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                 ?.takeIf { e -> e.files.all { File(d, it).exists() } }
         }?.sortedBy { it.params } ?: emptyList()
         installed.clear(); installed += list
+        if (DebugShots.skipWelcome && installed.isEmpty()) {
+            installed += DebugShots.demoEntry()
+            if (chatMessages.isEmpty()) chatMessages += DebugShots.demoChat
+        }
         agents.clear()
         agents += File(root, "agents").listFiles()?.mapNotNull { d -> runCatching { Agent.fromJson(JSONObject(File(d, "agent.json").readText())) }.getOrNull() }
             ?.sortedBy { it.name } ?: emptyList()
@@ -489,8 +493,15 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         newChat()
     }
 
+    // ================================================================ read aloud (phone's own text-to-speech)
+    private val speaker by lazy { Speaker(app) }
+    var speakOn by mutableStateOf(prefs.getBoolean("speak", true)); private set
+    fun toggleSpeak() { speakOn = !speakOn; prefs.edit().putBoolean("speak", speakOn).apply(); if (!speakOn) speaker.stop() }
+    fun stopSpeaking() { speaker.stop() }
+
     fun newChat() {
         if (chatBusy) return
+        speaker.stop()
         chatMessages.clear(); convTokens.clear(); kvLen = 0; liveBrain = null
         chatId = "chat-" + System.currentTimeMillis()
     }
@@ -578,6 +589,8 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         val temp = if (temperature >= 0f) temperature else if (think) 0.6f else 0.7f
         val tp = if (topP > 0f) topP else if (think) 0.95f else 0.8f
         val t0 = System.nanoTime()
+        val voice = guest == null && speakOn && !label.startsWith("Base model")
+        if (voice) speaker.begin()
         var prefillMs = 0.0
         fun show(done: Boolean) {
             val s = (System.nanoTime() - t0) / 1e9 - prefillMs / 1000
@@ -585,6 +598,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
             liveSpeed = rate.toFloat()
             if (guest != null) { guest.tokensPerSecond = rate.toFloat(); return }
             val (th, ans) = splitThinking((if (think && e.hybrid) "<think>" else "") + t.decode(gen.toIntArray()))
+            if (voice) speaker.feed(ans, done)
             chatMessages[index] = ChatMsg(false, th, ans, "${gen.size} tokens · %.1f tok/s · prompt %.0f ms".format(gen.size / maxOf(s, 1e-3), prefillMs),
                 done, label, if (wantConf) conf.toList() else emptyList(), peekToks.toList())
         }
@@ -961,7 +975,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         sendChat(ch.prompt)
     }
 
-    fun stopChat() { chatJob?.cancel() }
+    fun stopChat() { chatJob?.cancel(); speaker.stop() }
 
     // ================================================================ agent sharing
     fun exportAgent(a: Agent): String {

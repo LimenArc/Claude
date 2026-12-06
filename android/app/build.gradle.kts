@@ -15,7 +15,8 @@ android {
         targetSdk = 35
         versionCode = 11
         versionName = "8.0-qwen3.5"
-        ndk { abiFilters += "arm64-v8a" }
+        // Phones are arm64; CI adds x86_64 (-PfoldAbis=x86_64) only for the emulator that takes design screenshots.
+        ndk { abiFilters += ((project.findProperty("foldAbis") as String?) ?: "arm64-v8a").split(",") }
         externalNativeBuild { cmake { arguments += listOf("-DANDROID_STL=c++_static", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON") } }
     }
 

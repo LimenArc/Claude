@@ -1,6 +1,15 @@
 package dev.gpt2interp
 
 import android.content.Intent
+import android.content.ActivityNotFoundException
+import android.speech.RecognizerIntent
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -105,8 +114,9 @@ fun ChatScreen(vm: AppViewModel, goModels: () -> Unit) {
         Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) {
                 TextButton(onClick = { picker = true }) {
-                    Text(agent?.let { "◆ ${it.name}" } ?: e?.label ?: "No model", fontWeight = FontWeight.SemiBold, fontSize = 17.sp, maxLines = 1)
-                    Icon(Icons.Filled.ArrowDropDown, null)
+                    Text(agent?.let { "◆ ${it.name}" } ?: e?.label ?: "No model", fontWeight = FontWeight.Bold, fontSize = 20.sp, maxLines = 1,
+                        color = Fold.Ink, letterSpacing = (-0.3).sp)
+                    Icon(Icons.Filled.ArrowDropDown, null, tint = Fold.Cyan)
                 }
                 DropdownMenu(picker, { picker = false }) {
                     for (m in hub.installed) DropdownMenuItem(text = { Text("${m.label}  ·  ${m.sizeLabel}") }, onClick = { hub.selectChat(m.id, null); picker = false })
@@ -135,7 +145,9 @@ fun ChatScreen(vm: AppViewModel, goModels: () -> Unit) {
             }
         }
         var dialsOpen by remember { mutableStateOf(false) }
-        if (e != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(start = 8.dp, bottom = 4.dp)) {
+        if (e != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+            .padding(start = 4.dp, end = 4.dp, bottom = 6.dp)) {
+            Pill(if (hub.speakOn) "🔊 Read aloud" else "🔇 Read aloud", hub.speakOn) { hub.toggleSpeak() }
             Pill(if (hub.peekOn) "🧠 Peek: on" else "🧠 Peek", hub.peekOn) { hub.togglePeek() }
             Pill(if (hub.anyDial) "🎛️ Dials: on" else "🎛️ Dials", hub.anyDial || dialsOpen) { dialsOpen = !dialsOpen }
             Pill(if (hub.showConfidence) "🔍 Glass box: on" else "🔍 Glass box", hub.showConfidence) { hub.toggleGlass() }
@@ -159,12 +171,14 @@ fun ChatScreen(vm: AppViewModel, goModels: () -> Unit) {
                 Spacer(Modifier.height(12.dp))
                 androidx.compose.material3.Button(onClick = goModels) { Text("Choose a model") }
             } else {
-                Text(if (agent != null) "Talk to ${agent.name}" else "What can I help with?", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                Orb(null, Modifier.size(96.dp))
+                Spacer(Modifier.height(18.dp))
+                Text(if (agent != null) "Talk to ${agent.name}" else "What can I help with?", style = MaterialTheme.typography.headlineMedium, color = Fold.Ink)
                 Text("${e.label} · runs on this phone, offline", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                 Spacer(Modifier.height(16.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for ((label, prompt) in SUGGESTIONS) Text(label, modifier = Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(16.dp))
-                        .clickable(enabled = !hub.chatBusy) { hub.sendChat(prompt) }.padding(horizontal = 16.dp, vertical = 12.dp), fontSize = 15.sp)
+                    for ((label, prompt) in SUGGESTIONS) Text(label, modifier = Modifier.glass(RoundedCornerShape(18.dp))
+                        .clickable(enabled = !hub.chatBusy) { hub.sendChat(prompt) }.padding(horizontal = 16.dp, vertical = 12.dp), fontSize = 15.sp, color = Fold.Ink)
                 }
             }
         }
@@ -187,15 +201,31 @@ fun ChatScreen(vm: AppViewModel, goModels: () -> Unit) {
         }
     }
 
+    val listen = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val said = r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        if (!said.isNullOrBlank()) hub.sendChat(said)
+    }
+    fun talk() {
+        hub.stopSpeaking()
+        try {
+            listen.launch(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(RecognizerIntent.EXTRA_PROMPT, "Talk to ${agent?.name ?: e?.label ?: "the model"}"))
+        } catch (x: ActivityNotFoundException) {
+            Toast.makeText(ctx, "No speech recognizer on this phone. Use the keyboard's mic key instead.", Toast.LENGTH_LONG).show()
+        }
+    }
     val input: @Composable () -> Unit = {
-        Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextField(hub.chatInput, { hub.chatInput = it }, Modifier.weight(1f), placeholder = { Text("Message") }, maxLines = 5,
-                shape = RoundedCornerShape(26.dp), colors = TextFieldDefaults.colors(
+        Row(Modifier.fillMaxWidth().padding(vertical = 10.dp).glass(RoundedCornerShape(30.dp), lit = hub.chatBusy).padding(start = 4.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            TextField(hub.chatInput, { hub.chatInput = it }, Modifier.weight(1f), placeholder = { Text("Message", color = Fold.Ink3) }, maxLines = 5,
+                colors = TextFieldDefaults.colors(
                     focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent, disabledIndicatorColor = Color.Transparent,
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh))
-            Spacer(Modifier.size(8.dp))
-            if (hub.chatBusy) FilledIconButton(onClick = hub::stopChat) { Icon(Icons.Filled.Close, "Stop") }
-            else FilledIconButton(onClick = { hub.sendChat() }, enabled = hub.chatInput.isNotBlank() && e != null) { Icon(Icons.Filled.Send, "Send") }
+                    focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent, disabledContainerColor = Color.Transparent,
+                    cursorColor = Fold.Cyan, focusedTextColor = Fold.Ink, unfocusedTextColor = Fold.Ink))
+            if (!hub.chatBusy && hub.chatInput.isBlank()) RoundAction("🎙️", "Talk", enabled = e != null, lit = false) { talk() }
+            Spacer(Modifier.size(6.dp))
+            if (hub.chatBusy) RoundAction("■", "Stop", enabled = true, lit = true) { hub.stopChat() }
+            else RoundAction("➤", "Send", enabled = hub.chatInput.isNotBlank() && e != null, lit = true) { hub.sendChat() }
         }
     }
 
@@ -226,8 +256,11 @@ private fun MessageView(m: ChatMsg, confidence: Boolean, peek: Boolean, kit: LmH
     if (m.user) {
         Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.CenterEnd) {
             SelectionContainer {
-                Text(m.text, modifier = Modifier.widthIn(max = 560.dp).background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp))
-                    .padding(horizontal = 14.dp, vertical = 10.dp), color = MaterialTheme.colorScheme.onPrimaryContainer)
+                val shape = RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp)
+                Text(m.text, modifier = Modifier.widthIn(max = 560.dp).clip(shape)
+                    .background(Brush.linearGradient(listOf(Fold.Cyan.copy(alpha = .26f), Fold.Violet.copy(alpha = .30f))), shape)
+                    .border(1.dp, Fold.Cyan.copy(alpha = .30f), shape)
+                    .padding(horizontal = 16.dp, vertical = 11.dp), color = Fold.Ink, fontSize = 16.sp, lineHeight = 23.sp)
             }
         }
         return
@@ -236,7 +269,7 @@ private fun MessageView(m: ChatMsg, confidence: Boolean, peek: Boolean, kit: LmH
         if (m.label.isNotEmpty()) Text(m.label, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
         if (m.thinking.isNotEmpty()) {
             var open by remember { mutableStateOf(!m.done) }
-            Column(Modifier.fillMaxWidth().padding(vertical = 4.dp).background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(14.dp))
+            Column(Modifier.fillMaxWidth().padding(vertical = 4.dp).glass(RoundedCornerShape(14.dp))
                 .clickable { open = !open }.padding(12.dp)) {
                 Text((if (open) "▾ " else "▸ ") + if (!m.done && m.text.isEmpty()) "Thinking…" else "Thought process",
                     fontWeight = FontWeight.Medium, fontSize = 13.sp, color = MaterialTheme.colorScheme.tertiary)
@@ -268,7 +301,7 @@ private fun MessageView(m: ChatMsg, confidence: Boolean, peek: Boolean, kit: LmH
                     fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 4.dp))
             }
             Text("Coloured words show the idea the AI was most focused on as it wrote them. Tap a word.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else if (m.text.isNotEmpty()) SelectionContainer { Text(m.text, fontSize = 15.sp, lineHeight = 22.sp) }
+        } else if (m.text.isNotEmpty()) SelectionContainer { Text(m.text, fontSize = 16.sp, lineHeight = 24.sp, color = Fold.Ink) }
         if (m.done && m.text.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = { clip.setText(AnnotatedString(m.text)) }) { Text("Copy", fontSize = 12.sp) }
             TextButton(onClick = onShare) { Text("Share", fontSize = 12.sp) }
@@ -281,7 +314,7 @@ private fun MessageView(m: ChatMsg, confidence: Boolean, peek: Boolean, kit: LmH
 
 @Composable
 private fun HistoryPanel(hub: LmHub, close: () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp).background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(16.dp)).padding(8.dp)) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp).glass(RoundedCornerShape(16.dp)).padding(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Recent chats", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 8.dp))
             IconButton(onClick = close) { Icon(Icons.Filled.Close, "Close") }
@@ -297,7 +330,7 @@ private fun HistoryPanel(hub: LmHub, close: () -> Unit) {
 
 @Composable
 private fun GenSettings(hub: LmHub, close: () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp).background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(16.dp)).padding(12.dp)) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp).glass(RoundedCornerShape(16.dp)).padding(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Generation settings", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
             TextButton(onClick = { hub.temperature = -1f; hub.topP = -1f; hub.topK = 20; hub.maxTokens = 0; hub.systemPrompt = "" }) { Text("Reset") }
@@ -325,16 +358,29 @@ private fun GenSettings(hub: LmHub, close: () -> Unit) {
 
 @Composable
 private fun Pill(text: String, on: Boolean, onClick: () -> Unit) {
-    Text(text, fontSize = 13.sp, fontWeight = FontWeight.Medium,
-        color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-        modifier = Modifier.background(if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(50))
+    val shape = RoundedCornerShape(50)
+    Text(text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+        color = if (on) Fold.Ink else Fold.Ink2,
+        modifier = Modifier.glass(shape, lit = on).background(if (on) Brush.linearGradient(listOf(Fold.Cyan.copy(alpha = .18f), Fold.Violet.copy(alpha = .22f)))
+            else Brush.linearGradient(listOf(Color.Transparent, Color.Transparent)), shape)
             .clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 7.dp))
+}
+
+/** A round button in the composer: gradient when [lit], glass otherwise. */
+@Composable
+private fun RoundAction(symbol: String, label: String, enabled: Boolean, lit: Boolean, onClick: () -> Unit) {
+    val shape = CircleShape
+    Box(Modifier.size(46.dp).clip(shape).then(if (lit && enabled) Modifier.background(Fold.grad, shape) else Modifier.glass(shape))
+        .clickable(enabled = enabled, onClickLabel = label, onClick = onClick), contentAlignment = Alignment.Center) {
+        Text(symbol, fontSize = if (symbol.length > 1) 20.sp else 18.sp, fontWeight = FontWeight.Bold,
+            color = if (lit && enabled) Fold.Bg else if (enabled) Fold.Ink else Fold.Ink3)
+    }
 }
 
 /** Sliders that push one idea up or down inside the model's brain (steering vectors). */
 @Composable
 private fun DialsPanel(hub: LmHub, close: () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp).background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(18.dp)).padding(14.dp)) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp).glass(RoundedCornerShape(18.dp)).padding(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Turn the dials", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
             TextButton(onClick = hub::resetDials) { Text("Reset") }
@@ -388,7 +434,7 @@ private fun GlassBoxText(m: ChatMsg, kit: LmHub.BrainKit?) {
     }
     if (sel in m.tokens.indices) {
         val t = m.tokens[sel]
-        Column(Modifier.fillMaxWidth().padding(top = 6.dp).background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(12.dp)).padding(12.dp)) {
+        Column(Modifier.fillMaxWidth().padding(top = 6.dp).glass(RoundedCornerShape(12.dp)).padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("\"${visible(t.text)}\"", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 Text("%.0f%% sure".format(t.p * 100), fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
@@ -426,7 +472,7 @@ private fun VitalsStrip(hub: LmHub) {
         }
     }
     val x = v ?: return
-    Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 4.dp).background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(14.dp))
+    Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 4.dp).glass(RoundedCornerShape(14.dp))
         .padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
         @Composable fun cell(label: String, value: String) = Column {
             Text(label, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)

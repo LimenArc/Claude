@@ -1,0 +1,38 @@
+package dev.gpt2interp
+
+import android.app.Activity
+import android.content.pm.ApplicationInfo
+
+/**
+ * Screenshot mode for debug builds only (CI takes the design screenshots with it).
+ * `adb shell am start -n <pkg>/dev.gpt2interp.MainActivity --es shot chat|play|advanced|welcome|download`
+ * Release builds ignore it: [read] checks the debuggable flag first.
+ */
+object DebugShots {
+    var shot: String? = null; private set
+    val skipWelcome get() = shot == "chat" || shot == "play" || shot == "advanced"
+    /** The download screen part-way, for its screenshot. */
+    val fakeTask: TaskState? get() = if (shot == "download") TaskState("Downloading Qwen3.5 2B", .42f, 955_109_000L, 2_274_069_824L) else null
+    val tab: String? get() = when (shot) { "play" -> "Play"; "advanced" -> "Advanced"; "chat" -> "Chat"; else -> null }
+
+    fun read(a: Activity) {
+        if (a.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) return
+        shot = a.intent?.getStringExtra("shot")
+    }
+
+    /** A stand-in model entry (no weights) so the chat screen can be drawn without a 2 GB download. */
+    fun demoEntry() = ModelEntry("demo--Qwen3.5-2B", "Qwen/Qwen3.5-2B", "Qwen3.5 2B", emptyList(), 2_274_069_824L, "BF16",
+        "Qwen3_5ForConditionalGeneration", floatArrayOf(10_000_000f, 1e-6f, 0f, 1f, 1f, 4f, 262144f, 8f, 256f, .25f, 128f),
+        listOf(248046, 248044), "chatml", true, "qwen-assets", 24, 2048, 6144, 8, 2, 256, 248320, 262144, attnLayers = 6)
+
+    /** Sample text for the screenshot only; marked as a sample in the report. */
+    val demoChat = listOf(
+        ChatMsg(true, "", "Explain what you are, in two sentences."),
+        ChatMsg(false, "", "I'm Qwen3.5, a 2-billion-parameter language model running entirely on this Fold, with no internet needed. " +
+            "Every word I write is chosen by the numbers inside me, and this app lets you watch and change them.",
+            stats = "41 tokens · 9.8 tok/s"),
+        ChatMsg(true, "", "Can you read that out loud?"),
+        ChatMsg(false, "", "Yes. Read aloud is on, so I speak each sentence as soon as I finish writing it. Tap the speaker pill to mute me.",
+            stats = "28 tokens · 10.1 tok/s"),
+    )
+}

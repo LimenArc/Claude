@@ -63,7 +63,7 @@ fun SectionTitle(t: String) = Text(t.uppercase(), color = HUD, fontFamily = Font
 fun TaskBar(hub: LmHub) {
     val speed = rememberSpeed { hub.task?.done ?: 0L }
     hub.task?.let { t ->
-        Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        GlassCard(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
             Column(Modifier.padding(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(t.label.substringBefore(" ("), Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
@@ -122,7 +122,7 @@ fun DeviceScreen(vm: AppViewModel, goChat: () -> Unit) {
         for (e in hub.installed) {
             val run = e.need(2048).run
             val train = e.need(1024).weights + e.need(1024).training
-            Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+            GlassCard(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
                 Column(Modifier.padding(12.dp)) {
                     Text(e.label, fontWeight = FontWeight.Bold)
                     Text("${e.sizeLabel} parameters · ${e.dtype} · ${e.layers} layers · ${e.template}", fontSize = 12.sp, fontFamily = FontFamily.Monospace)
@@ -173,7 +173,7 @@ fun LibraryScreen(vm: AppViewModel) {
             val v16 = d?.let { Estimator.verdict(n16.run, it.budget) }
             val v8 = d?.let { Estimator.verdict(n8.run, it.budget) }
             val installed = hub.installed.any { it.repo == m.repo }
-            Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+            GlassCard(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
                 Column(Modifier.padding(12.dp)) {
                     Text(m.repo, fontWeight = FontWeight.Bold)
                     Text("${m.sizeLabel} · ${m.dtype} · ${m.arch.removeSuffix("ForCausalLM")} · ${m.downloads} downloads" + if (m.gated) " · gated" else "",
@@ -251,7 +251,7 @@ fun AgentsScreen(vm: AppViewModel, goChat: () -> Unit, goLibrary: () -> Unit) {
             }
             for (a in hub.agents) {
                 val base = hub.installed.firstOrNull { it.id == a.base }
-                Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                GlassCard(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
                     Column(Modifier.padding(12.dp)) {
                         Text(a.name, fontWeight = FontWeight.Bold)
                         Text("on ${base?.label ?: "${a.base} (not installed)"} · ${a.trainedSteps} training steps" +

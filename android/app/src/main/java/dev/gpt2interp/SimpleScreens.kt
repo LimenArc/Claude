@@ -20,6 +20,8 @@ import kotlinx.coroutines.delay
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -73,7 +75,7 @@ private val WELCOME_FACTS = listOf(
 @Composable
 fun WelcomeScreen(vm: AppViewModel, onDone: (String) -> Unit) {
     val hub = vm.hub
-    var target by rememberSaveable { mutableStateOf<String?>(null) }
+    var target by rememberSaveable { mutableStateOf<String?>(if (DebugShots.shot == "download") "Chat" else null) }
     val next = LocalContext.current.packageName.endsWith(".next")
     LaunchedEffect(Unit) { hub.refreshDevice() }
     // When the download has finished, go where they wanted.
@@ -81,9 +83,9 @@ fun WelcomeScreen(vm: AppViewModel, onDone: (String) -> Unit) {
         val t = target ?: return@LaunchedEffect
         if (hub.task == null && hub.installed.any { it.template != "plain" }) { hub.finishOnboarding(); onDone(t) }
     }
-    val t = hub.task
+    val t = hub.task ?: DebugShots.fakeTask
     val working = target != null && (t != null || hub.taskError != null)
-    val speed = rememberSpeed { hub.task?.done ?: 0L }
+    val speed = rememberSpeed { (hub.task ?: DebugShots.fakeTask)?.done ?: 0L }
     val orbSize by animateDpAsState(if (working) 176.dp else 132.dp, tween(700), label = "orb")
     Box(Modifier.fillMaxSize().background(Fold.Bg)) {
         Aurora()
@@ -136,7 +138,7 @@ fun WelcomeScreen(vm: AppViewModel, onDone: (String) -> Unit) {
 
 @Composable
 private fun DownloadPanel(hub: LmHub, speed: Float, onCancel: () -> Unit) {
-    val t = hub.task
+    val t = hub.task ?: DebugShots.fakeTask
     val p = t?.progress
     val err = hub.taskError
     val step = when {
@@ -199,9 +201,10 @@ private fun StepChip(name: String, done: Boolean, now: Boolean) {
 }
 
 @Composable
-private fun GradientButton(label: String, onClick: () -> Unit) {
+fun GradientButton(label: String, enabled: Boolean = true, onClick: () -> Unit) {
     val shape = RoundedCornerShape(50)
-    Box(Modifier.clip(shape).background(Fold.gradH, shape).clickable(onClick = onClick).padding(horizontal = 22.dp, vertical = 12.dp)) {
+    Box(Modifier.alpha(if (enabled) 1f else .35f).clip(shape).background(Fold.gradH, shape).clickable(enabled = enabled, onClick = onClick)
+        .padding(horizontal = 22.dp, vertical = 12.dp)) {
         Text(label, color = Fold.Bg, fontWeight = FontWeight.Bold, fontSize = 15.sp)
     }
 }
@@ -224,40 +227,77 @@ private fun GlassChoice(emoji: String, title: String, sub: String, accent: Color
     }
 }
 
+// ---------------------------------------------------------------- shared headings
+/** A big screen title: plain words then a gradient word, with a softer line under it. */
+@Composable
+fun ScreenTitle(lead: String, glow: String, sub: String? = null) {
+    Column(Modifier.padding(top = 18.dp, bottom = 10.dp, start = 4.dp)) {
+        Row(verticalAlignment = Alignment.Bottom) {
+            if (lead.isNotEmpty()) Text(lead, color = Fold.Ink, fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.8).sp)
+            Text(glow, style = TextStyle(brush = Fold.grad, fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.8).sp))
+        }
+        if (sub != null) Text(sub, color = Fold.Ink2, fontSize = 15.sp, lineHeight = 21.sp, modifier = Modifier.padding(top = 6.dp).widthIn(max = 620.dp))
+    }
+}
+
+/** An emoji on a softly lit glass tile. */
+@Composable
+fun EmojiTile(emoji: String, size: Int = 52, accent: Color = Fold.Cyan) {
+    val shape = RoundedCornerShape((size * .32f).dp)
+    Box(Modifier.size(size.dp).clip(shape).background(Brush.linearGradient(listOf(accent.copy(alpha = .22f), Fold.Violet.copy(alpha = .14f))), shape)
+        .border(1.dp, accent.copy(alpha = .28f), shape), contentAlignment = Alignment.Center) {
+        Text(emoji, fontSize = (size * .5f).sp)
+    }
+}
+
 // ---------------------------------------------------------------- play: guided challenges
 @Composable
 fun PlayScreen(vm: AppViewModel, goChat: () -> Unit) {
     val hub = vm.hub
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Text("Play with its brain", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
-        Text("Each card changes something inside the AI, then asks it a question so you can see what happened.",
-            color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
-        Spacer(Modifier.height(8.dp))
-        val ready = hub.installed.any { it.template != "plain" }
-        if (!ready) SoftCard {
-            Text("First, your AI needs to download (once).", fontWeight = FontWeight.SemiBold)
-            hub.task?.let { t -> if (t.progress != null) LinearProgressIndicator(progress = { t.progress }, modifier = Modifier.fillMaxWidth()) else LinearProgressIndicator(Modifier.fillMaxWidth()) }
-            if (hub.task == null) Button(onClick = { hub.oneTapChatReady() }) { Text("Download it") }
-        }
-        for (ch in hub.challenges) SoftCard {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(ch.emoji, fontSize = 34.sp)
-                Spacer(Modifier.size(14.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(ch.title, fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                    Text(ch.teaches, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("It will ask: \"${ch.prompt}\"", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+    val accents = listOf(Fold.Cyan, Fold.Violet, Fold.Orange, Fold.Pink, Fold.Green)
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val cols = if (maxWidth >= 600.dp) 2 else 1
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            ScreenTitle("Play with its ", "brain", "Each card changes something inside the AI, then asks it a question so you can see what happened.")
+            val ready = hub.installed.any { it.template != "plain" }
+            if (!ready) SoftCard {
+                Text("First, your AI needs to download (once).", fontWeight = FontWeight.SemiBold, color = Fold.Ink, fontSize = 16.sp)
+                Spacer(Modifier.height(12.dp))
+                val t = hub.task
+                if (t != null) GradientBar(t.progress, Modifier.fillMaxWidth()) else GradientButton("Download it") { hub.oneTapChatReady() }
+            }
+            hub.challenges.chunked(cols).forEachIndexed { r, row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    row.forEachIndexed { c, ch ->
+                        SoftCard(Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                EmojiTile(ch.emoji, 56, accents[(r * cols + c) % accents.size])
+                                Spacer(Modifier.size(14.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(ch.title, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Fold.Ink, letterSpacing = (-0.2).sp)
+                                    Text(ch.teaches, fontSize = 14.sp, color = Fold.Ink2, lineHeight = 19.sp)
+                                }
+                            }
+                            Text("It will ask: \u201C${ch.prompt}\u201D", fontSize = 13.sp, color = Fold.Cyan.copy(alpha = .9f),
+                                modifier = Modifier.padding(top = 12.dp, bottom = 12.dp))
+                            GradientButton("Try it", enabled = ready && !hub.chatBusy) { hub.startChallenge(ch); goChat() }
+                        }
+                    }
+                    if (row.size < cols) Spacer(Modifier.weight(1f))
                 }
             }
-            Button(onClick = { hub.startChallenge(ch); goChat() }, enabled = ready && !hub.chatBusy, modifier = Modifier.padding(top = 8.dp)) { Text("Try it") }
+            SoftCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    EmojiTile("🎛️", 48, Fold.Orange)
+                    Spacer(Modifier.size(14.dp))
+                    Text("Make your own", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Fold.Ink)
+                }
+                Text("In Chat, tap Dials: slide \"cheerful\", \"formal\", \"pirate\" or \"poetic\", or type anything into \"Obsessed with\". " +
+                    "Tap Peek to see what it's thinking about.", fontSize = 14.sp, color = Fold.Ink2, lineHeight = 20.sp, modifier = Modifier.padding(top = 10.dp))
+                TextButton(onClick = { hub.resetDials(); goChat() }) { Text("Reset everything and go to Chat", color = Fold.Cyan) }
+            }
+            Spacer(Modifier.height(24.dp))
         }
-        SoftCard {
-            Text("🎛️  Make your own", fontWeight = FontWeight.Bold, fontSize = 17.sp)
-            Text("In Chat, tap Dials: slide \"cheerful\", \"formal\", \"pirate\" or \"poetic\", or type anything into \"Obsessed with\". " +
-                "Tap Peek to see what it's thinking about.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            TextButton(onClick = { hub.resetDials(); goChat() }) { Text("Reset everything and go to Chat") }
-        }
-        Spacer(Modifier.height(24.dp))
     }
 }
 
@@ -269,9 +309,9 @@ fun AdvancedScreen(vm: AppViewModel, goChat: () -> Unit) {
     val ctx = LocalContext.current
     if (page != null) {
         Column(Modifier.fillMaxSize()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { page = null }) { Icon(Icons.Filled.ArrowBack, "Back") }
-                Text(page!!, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
+                IconButton(onClick = { page = null }) { Icon(Icons.Filled.ArrowBack, "Back", tint = Fold.Cyan) }
+                Text(page!!, color = Fold.Ink, fontSize = 22.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp)
             }
             Box(Modifier.weight(1f)) {
                 when (page) {
@@ -285,15 +325,35 @@ fun AdvancedScreen(vm: AppViewModel, goChat: () -> Unit) {
         }
         return
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Text("Advanced", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(vertical = 12.dp))
-        MenuRow("📦", "Models", "Download other AI models, see what fits this phone") { page = "Models" }
-        MenuRow("🤖", "Agents", "Create and train your own AI characters") { page = "Agents" }
-        MenuRow("🔬", "Research lab", "GPT-2 internals, neuron web, training, self-test, device details") { page = "Research lab" }
-        MenuRow("⚙️", "Settings", "Theme, research tools in chat, Hugging Face token") { page = "Settings" }
-        MenuRow("📡", "Share to iPhone", if (dev.gpt2interp.remote.RemoteHost.running) "On · code ${dev.gpt2interp.remote.RemoteHost.code} · ${dev.gpt2interp.remote.RemoteHost.people} connected"
-            else "Use this Fold's AI from an iPhone or another phone, in Safari") { page = "Share to iPhone" }
-        MenuRow("📲", "Share this app", "Send it to a friend in a couple of taps") { share = true }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val cols = if (maxWidth >= 600.dp) 2 else 1
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            ScreenTitle("", "Advanced", "Models, your own AI characters, the research lab, and sharing to an iPhone.")
+            val sharing = dev.gpt2interp.remote.RemoteHost.running
+            val rows = listOf<Triple<String, String, String>>(
+                Triple("📦", "Models", "Download other AI models, see what fits this phone"),
+                Triple("🤖", "Agents", "Create and train your own AI characters"),
+                Triple("📡", "Share to iPhone", if (sharing) "On · code ${dev.gpt2interp.remote.RemoteHost.code} · ${dev.gpt2interp.remote.RemoteHost.people} connected"
+                    else "Use this Fold's AI from an iPhone or another phone, in Safari"),
+                Triple("🔬", "Research lab", "GPT-2 internals, neuron web, training, self-test, device details"),
+                Triple("⚙️", "Settings", "Research tools in chat, Hugging Face token, storage"),
+                Triple("📲", "Share this app", "Send it to a friend in a couple of taps"),
+            )
+            val accents = listOf(Fold.Cyan, Fold.Violet, Fold.Green, Fold.Orange, Fold.Ink2, Fold.Pink)
+            rows.chunked(cols).forEachIndexed { r, row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    row.forEachIndexed { c, (emoji, title, sub) ->
+                        Box(Modifier.weight(1f)) {
+                            MenuRow(emoji, title, sub, accents[(r * cols + c) % accents.size], lit = title == "Share to iPhone" && sharing) {
+                                if (title == "Share this app") share = true else page = title
+                            }
+                        }
+                    }
+                    if (row.size < cols) Spacer(Modifier.weight(1f))
+                }
+            }
+            Spacer(Modifier.height(24.dp))
+        }
     }
     if (share) AlertDialog(onDismissRequest = { share = false },
         confirmButton = { Button(onClick = { share = false; shareApk(ctx) }) { Text("Share the app") } },
@@ -306,16 +366,16 @@ fun AdvancedScreen(vm: AppViewModel, goChat: () -> Unit) {
 }
 
 @Composable
-private fun MenuRow(emoji: String, title: String, sub: String, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp).background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(18.dp))
+private fun MenuRow(emoji: String, title: String, sub: String, accent: Color, lit: Boolean, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp).glass(RoundedCornerShape(24.dp), lit = lit)
         .clickable(onClick = onClick).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(emoji, fontSize = 26.sp)
+        EmojiTile(emoji, 50, accent)
         Spacer(Modifier.size(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-            Text(sub, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(title, fontWeight = FontWeight.Bold, fontSize = 17.sp, color = Fold.Ink)
+            Text(sub, fontSize = 13.sp, color = Fold.Ink2, lineHeight = 18.sp)
         }
-        Icon(Icons.Filled.KeyboardArrowRight, null)
+        Icon(Icons.Filled.KeyboardArrowRight, null, tint = Fold.Ink3)
     }
 }
 

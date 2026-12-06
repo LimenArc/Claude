@@ -202,3 +202,11 @@ fun speedLine(speed: Float, done: Long, total: Long): String {
     val eta = when { left < 45 -> "under a minute left"; left < 90 * 60 -> "about ${(left + 30) / 60} min left"; else -> "about %.1f h left".format(left / 3600f) }
     return "%.1f MB/s · %s".format(speed / 1e6f, eta)
 }
+
+/** A Material card dressed as glass, for lists that already use Card. */
+@Composable
+fun GlassCard(modifier: Modifier = Modifier, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+    androidx.compose.material3.Card(modifier, shape = RoundedCornerShape(22.dp),
+        colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = Fold.Glass, contentColor = Fold.Ink),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Fold.Line), content = content)
+}

@@ -114,6 +114,10 @@ label{display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--ink2
 .send{flex:none;width:42px;height:42px;border-radius:50%;border:0;background:var(--grad);display:flex;align-items:center;justify-content:center}
 .send svg{width:19px;height:19px;fill:#0a0d18}
 .send.stop{background:#ff6b6b}
+.mic{flex:none;width:42px;height:42px;border-radius:50%;border:1px solid var(--line);background:var(--glass);font-size:19px;display:flex;align-items:center;justify-content:center;margin-right:6px}
+.mic.on{border-color:rgba(62,224,240,.7);box-shadow:0 0 18px rgba(62,224,240,.35)}
+.tools-row{overflow-x:auto;scrollbar-width:none}.tools-row::-webkit-scrollbar{display:none}
+.tools-row .pill{flex:none}
 
 /* ---------- play ---------- */
 .cards{display:grid;grid-template-columns:1fr;gap:14px}
