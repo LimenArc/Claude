@@ -93,7 +93,7 @@ jobs:
           disk-size: 8G
           cores: 4
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          script: REAL_MODEL=Qwen/Qwen3-0.6B bash .github/scripts/shots.sh
+          script: PKG=dev.gpt2interp REAL_MODEL=Qwen/Qwen3-0.6B bash .github/scripts/shots.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:

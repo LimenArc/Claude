@@ -2,7 +2,7 @@
 # Takes the design screenshots on the emulator: each screen on the Fold 7's inner screen and its cover screen.
 # Uses the debug-only "shot" launch extra (see DebugShots.kt); release builds ignore it.
 set -euo pipefail
-PKG=dev.gpt2interp.next
+PKG=${PKG:-dev.gpt2interp.next}
 APK=android/app/build/outputs/apk/debug/app-debug.apk
 adb install -r "$APK"
 adb shell pm grant $PKG android.permission.POST_NOTIFICATIONS 2>/dev/null || true

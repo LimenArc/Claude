@@ -133,9 +133,9 @@ fun Segments(items: List<String>, selected: Int, onSelect: (Int) -> Unit) {
         items.forEachIndexed { i, s ->
             val sel = i == selected
             val shape = RoundedCornerShape(50)
-            Box(Modifier.weight(1f).clip(shape).then(if (sel) Modifier.background(Fold.gradH, shape) else Modifier)
+            Box(Modifier.weight(1f).clip(shape).then(if (sel) Modifier.background(Fold.Ink.copy(alpha = .1f), shape) else Modifier)
                 .clickable { onSelect(i) }.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
-                Text(s, color = if (sel) Fold.Bg else Fold.Ink2, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                Text(s, color = if (sel) Fold.Ink else Fold.Ink3, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
             }
         }
     }

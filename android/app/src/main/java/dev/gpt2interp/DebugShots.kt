@@ -13,7 +13,9 @@ object DebugShots {
     val skipWelcome get() = shot != null && shot != "welcome" && shot != "download" && realRepo == null
     val firstRun get() = shot == "welcome" || shot == "download"
     /** The download screen part-way, for its screenshot. */
-    val fakeTask: TaskState? get() = if (shot == "download") TaskState("Downloading Qwen3 1.7B", .42f, 853_330_000L, 2_031_739_904L) else null
+    /** Bytes of the model the download screenshot pretends to fetch (set from the model the screen offers). */
+    var fakeTotal = 1_747_000_000L
+    val fakeTask: TaskState? get() = if (shot == "download") TaskState("Downloading", .42f, (fakeTotal * .42).toLong(), fakeTotal) else null
     val tab: Int? get() = when (shot) { "chat", "live", "word", "layer" -> 0; "play" -> 1; "advanced", "models" -> 2; else -> null }
     val labPage: String? get() = if (shot == "models") "Models" else null
 

@@ -90,15 +90,21 @@ fun App(vm: AppViewModel) {
 
     Surface(Modifier.fillMaxSize(), color = Fold.Bg) {
         Backdrop(Modifier.fillMaxSize())
-        if (DebugShots.firstRun || (!hub.onboarded && !ready && !DebugShots.skipWelcome)) {
+        if (DebugShots.firstRun || (!hub.onboarded && !ready && !DebugShots.skipWelcome && !DebugShots.real)) {
             FirstRun(hub) { hub.finishOnboarding(); tab = 0 }
             return@Surface
         }
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-            Row(Modifier.fillMaxWidth().padding(start = Sp.x5, end = Sp.x3, top = Sp.x2), verticalAlignment = Alignment.CenterVertically) {
-                Wordmark()
-                Spacer(Modifier.width(Sp.x5))
-                TabBar(listOf("Live", "Experiments", "Lab"), tab, Modifier.weight(1f)) { tab = it; if (it != 2) labPage = null }
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val pick: (Int) -> Unit = { tab = it; if (it != 2) labPage = null }
+                if (maxWidth >= 560.dp) Row(Modifier.fillMaxWidth().padding(start = Sp.x5, end = Sp.x3, top = Sp.x2), verticalAlignment = Alignment.CenterVertically) {
+                    Wordmark()
+                    Spacer(Modifier.width(Sp.x5))
+                    TabBar(listOf("Live", "Experiments", "Lab"), tab, Modifier.weight(1f), pick)
+                } else Column(Modifier.fillMaxWidth().padding(start = Sp.x5, end = Sp.x5, top = Sp.x2)) {
+                    Wordmark()
+                    TabBar(listOf("Live", "Experiments", "Lab"), tab, Modifier.fillMaxWidth(), pick)
+                }
             }
             Box(Modifier.weight(1f)) {
                 AnimatedContent(tab, transitionSpec = { fadeIn(tween(260)) togetherWith fadeOut(tween(160)) }, label = "tab") { t ->
@@ -157,6 +163,7 @@ fun FirstRun(hub: LmHub, done: () -> Unit) {
     LaunchedEffect(started, hub.installed.size, hub.task) {
         if (started && hub.task == null && hub.taskError == null && hub.installed.any { it.template != "plain" }) done()
     }
+    if (DebugShots.firstRun) DebugShots.fakeTotal = m.params * 2
     val t = hub.task ?: DebugShots.fakeTask
     val downloading = started && (t != null || hub.taskError != null)
     // The web assembles itself over the first two seconds.
