@@ -208,7 +208,7 @@ function setSpeak(on) {
   try { localStorage.setItem('foldlab.speak', on ? '1' : '0'); } catch {}
   const b = $('#speakBtn');
   b.setAttribute('aria-pressed', String(voice.on));
-  b.textContent = voice.on ? '🔊 Read aloud' : '🔇 Read aloud';
+  b.textContent = voice.on ? '🔊 Voice' : '🔇 Voice';
   if (!voice.on) speakStop(); else speakUnlock();
 }
 function initVoice() {
