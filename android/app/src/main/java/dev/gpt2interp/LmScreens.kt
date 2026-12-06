@@ -37,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -60,12 +61,22 @@ fun SectionTitle(t: String) = Text(t.uppercase(), color = HUD, fontFamily = Font
 
 @Composable
 fun TaskBar(hub: LmHub) {
+    val speed = rememberSpeed { hub.task?.done ?: 0L }
     hub.task?.let { t ->
         Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-            Column(Modifier.padding(12.dp)) {
-                Text(t.label)
-                if (t.progress != null) LinearProgressIndicator(progress = { t.progress }, modifier = Modifier.fillMaxWidth()) else LinearProgressIndicator(Modifier.fillMaxWidth())
-                TextButton(onClick = hub::cancelTask) { Text("Cancel") }
+            Column(Modifier.padding(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(t.label.substringBefore(" ("), Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                    if (t.progress != null) Text("${(t.progress * 100).toInt()}%", style = TextStyle(brush = Fold.grad, fontWeight = FontWeight.Bold, fontSize = 18.sp))
+                }
+                Spacer(Modifier.height(10.dp))
+                GradientBar(t.progress, track = MaterialTheme.colorScheme.onSurface.copy(alpha = .08f))
+                Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val info = listOf(if (t.total > 0) "${Estimator.gb(t.done)} of ${Estimator.gb(t.total)}" else "", speedLine(speed, t.done, t.total))
+                        .filter { it.isNotEmpty() }.joinToString(" · ")
+                    Text(info, Modifier.weight(1f), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TextButton(onClick = hub::cancelTask) { Text("Cancel") }
+                }
             }
         }
     }

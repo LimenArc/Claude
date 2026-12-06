@@ -38,7 +38,7 @@ data class TokInfo(val text: String, val p: Float, val alts: List<Pair<String, F
 data class PeekTok(val text: String, val concept: Int)
 data class ChatMsg(val user: Boolean, val thinking: String, val text: String, val stats: String = "", val done: Boolean = true,
                    val label: String = "", val tokens: List<TokInfo> = emptyList(), val peek: List<PeekTok> = emptyList())
-data class TaskState(val label: String, val progress: Float? = null)
+data class TaskState(val label: String, val progress: Float? = null, val done: Long = 0L, val total: Long = 0L)
 
 /** A model installed on the phone (filesDir/models/<id>/meta.json). */
 data class ModelEntry(
@@ -306,7 +306,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                     val final = File(d, name)
                     if (final.length() == size) { done += size; continue }
                     val part = File(d, "$name.part")
-                    ModelFiles.download(part, url(name), size, hfToken) { task = TaskState("Downloading ${m.repo} (${Estimator.gb(done + it)} of ${Estimator.gb(total)})", (done + it).toFloat() / total) }
+                    ModelFiles.download(part, url(name), size, hfToken) { task = TaskState("Downloading ${m.repo} (${Estimator.gb(done + it)} of ${Estimator.gb(total)})", (done + it).toFloat() / total, done + it, total) }
                     if (sha != null) {
                         val h = ModelFiles.sha256(part) { task = TaskState("Checking $name…", it) }
                         if (h != sha) { part.delete(); error("$name was corrupted during download and has been deleted. Please try again.") }
