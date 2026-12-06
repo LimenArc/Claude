@@ -167,6 +167,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
     fun sharedSettingsIntent(): Intent =
         Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + app.packageName))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    private val prefs = app.getSharedPreferences("lmhub", Context.MODE_PRIVATE)
     var sharedAsked by mutableStateOf(prefs.getBoolean("shared_asked", false)); private set
     fun markSharedAsked() { sharedAsked = true; prefs.edit().putBoolean("shared_asked", true).apply() }
 
@@ -245,7 +246,6 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
             } finally { task = null; refreshInstalled() }
         }
     }
-    private val prefs = app.getSharedPreferences("lmhub", Context.MODE_PRIVATE)
 
     // ================================================================ device
     var device by mutableStateOf<DeviceProfile?>(null); private set

@@ -340,7 +340,7 @@ class RemoteServer(
     }
 
     private val mime = mapOf("html" to "text/html; charset=utf-8", "js" to "text/javascript; charset=utf-8", "css" to "text/css; charset=utf-8",
-        "svg" to "image/svg+xml", "webmanifest" to "application/manifest+json", "png" to "image/png", "json" to "application/json")
+        "svg" to "image/svg+xml", "woff2" to "font/woff2", "webmanifest" to "application/manifest+json", "png" to "image/png", "json" to "application/json")
 
     private fun staticFile(path: String): Response {
         val name = if (path == "/" || path.isEmpty()) "index.html" else path.removePrefix("/")

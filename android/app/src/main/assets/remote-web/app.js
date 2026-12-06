@@ -140,6 +140,7 @@ async function refreshInfo() {
     const phone = INFO.phone || 'Fold';
     chip.lastChild.textContent = q > 0 ? `${phone} · busy, ${q} waiting` : `${phone} · ready`;
     if (INFO.vitals) paintVitals(INFO.vitals, null);
+    if (INFO.chat) { $('#modelName').textContent = INFO.chat.model || 'No chat model'; if (INFO.chat.kinds && INFO.chat.kinds.length) { Web3D.setKinds(INFO.chat.kinds); if (!Web3D.trace) setCaption(); } }
   } catch (e) {
     if (e.status === 401) return;
     chip.className = 'chip status bad';
@@ -150,6 +151,7 @@ function switchTab(name) {
   $$('.tabbar button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
   $$('.tab').forEach(t => t.classList.toggle('active', t.id === 'tab-' + name));
   if (name === 'brain') Brain.start(); else Brain.stop();
+  document.body.classList.toggle('on-live', name === 'chat');
 }
 
 /* ================= Chat ================= */
@@ -208,7 +210,7 @@ function setSpeak(on) {
   try { localStorage.setItem('foldlab.speak', on ? '1' : '0'); } catch {}
   const b = $('#speakBtn');
   b.setAttribute('aria-pressed', String(voice.on));
-  b.textContent = voice.on ? '🔊 Voice' : '🔇 Voice';
+  b.classList.toggle('muted-ico', !voice.on);
   if (!voice.on) speakStop(); else speakUnlock();
 }
 function initVoice() {
@@ -247,7 +249,7 @@ async function sendChat(text) {
   chat.ctrl = new AbortController();
   const seen = new Map();
   bubble.classList.toggle('glassy', chat.glass);
-  liveStart();
+  liveStart(); chat.wordsLive = 0; $('#liveDot').classList.add('on');
   try {
     await stream('/api/chat', { messages: chat.messages, dials: chat.dials, obsessed: chat.obsessed, peek: chat.peek }, ev => {
       if (ev.error) throw new ApiError(500, ev.error);
@@ -256,6 +258,7 @@ async function sendChat(text) {
         const c = chat.peek && ev.c ? conceptOf(ev.c) : null;
         if (c) seen.set(c.id, (seen.get(c.id) || 0) + 1);
         body.append(wordSpan(ev, c));
+        if (ev.web) { Web3D.show(ev.web, true); chat.wordsLive = (chat.wordsLive || 0) + 1; setCaption('live · word ' + chat.wordsLive); }
         speakFeed(ev.t, false);
         liveTick();
         scrollChat();
@@ -264,16 +267,17 @@ async function sendChat(text) {
         speakFeed('', true);
         const ids = ev.about || [...seen.entries()].sort((a, b) => b[1] - a[1]).map(e => e[0]);
         const cs = ids.map(conceptOf).filter(Boolean).slice(0, 3);
-        if (chat.peek && cs.length) { about.textContent = 'Thinking about: ' + cs.map(c => `${c.emoji || ''} ${c.label}`).join(' · '); about.classList.remove('hidden'); }
+        if (chat.peek && cs.length) { about.textContent = 'Thinking about: ' + cs.map(c => c.label).join(' · '); about.classList.remove('hidden'); }
         if (ev.tps) { chat.lastTps = ev.tps; if (chat.glass) paintVitals(null, null); }
-        if (ev.tps) bubble.append(el('span', { class: 'meta', text: `${ev.tps.toFixed(1)} word pieces per second on the Fold` }));
+        if (ev.tps) bubble.append(el('span', { class: 'meta', text: `${ev.tps.toFixed(1)} tok/s on the Fold` }));
       }
     }, chat.ctrl.signal);
   } catch (e) {
     if (e.name === 'AbortError') speakStop();
-    if (e.name !== 'AbortError') { body.append(el('span', { class: 'muted', text: (reply ? '\n' : '') + '⚠️ ' + e.message })); }
+    if (e.name !== 'AbortError') { body.append(el('span', { class: 'err-line', text: (reply ? '\n' : '') + e.message })); }
   } finally {
-    liveStop();
+    liveStop(); $('#liveDot').classList.remove('on');
+    if (Web3D.trace) setCaption('last word \u201C' + Web3D.word(Web3D.trace.text) + '\u201D · tap the web to explore');
     cur.remove();
     if (reply) chat.messages.push({ role: 'assistant', text: reply });
     else chat.messages.pop();
@@ -295,7 +299,7 @@ function initChat() {
   initVoice();
   $('#peekBtn').addEventListener('click', () => setPeek(!chat.peek));
   $('#glassBtn').addEventListener('click', () => setGlass(!chat.glass));
-  $('#wordClose').addEventListener('click', () => { closeSheet('#wordSheet'); $$('.w.sel').forEach(x => x.classList.remove('sel')); });
+  $('#wordClose').addEventListener('click', () => { closeSheet('#wordSheet'); Web3D.select(-1); $$('.w.sel').forEach(x => x.classList.remove('sel')); });
   $('#wordSheet').addEventListener('click', e => { if (e.target.id === 'wordSheet') $('#wordClose').click(); });
   $('#dialsBtn').addEventListener('click', () => openSheet('#sheet'));
   $('#newChatBtn').addEventListener('click', () => {
@@ -308,20 +312,28 @@ function initChat() {
 }
 /* ---- glass box: every word lit by how sure the model was; tap for the words it nearly picked ---- */
 const WORDS = new WeakMap();
-function confColor(p) {
-  const u = Math.max(0, Math.min(1, 1 - p));
-  if (u < 0.12) return 'transparent';
-  const k = (u - 0.12) / 0.88;                       // amber → coral → red
-  const r = 255, g = Math.round(209 - k * 127), b = Math.round(102 - k * 20);
-  return `rgba(${r},${g},${b},${(0.16 + 0.5 * u).toFixed(2)})`;
+const CERT = [[0, [255, 77, 141]], [.25, [255, 154, 82]], [.55, [185, 166, 255]], [.8, [158, 239, 255]], [1, [243, 246, 255]]];
+function certainty(p) {
+  p = Math.max(0, Math.min(1, p));
+  for (let i = 1; i < CERT.length; i++) {
+    const [a, ca] = CERT[i - 1], [b, cb] = CERT[i];
+    if (p <= b) { const f = (p - a) / (b - a); return ca.map((v, k) => Math.round(v + (cb[k] - v) * f)); }
+  }
+  return CERT[CERT.length - 1][1];
+}
+function paintWord(s, p, on) {
+  if (!on || typeof p !== 'number') { s.style.color = ''; s.style.textShadow = ''; return; }
+  const c = certainty(p), glow = Math.max(0, 1 - p);
+  s.style.color = `rgb(${c})`;
+  s.style.textShadow = glow > .35 ? `0 0 ${Math.round(14 * glow)}px rgba(${c},${(.6 * glow).toFixed(2)})` : '';
 }
 function wordSpan(ev, c) {
   const hasP = typeof ev.p === 'number';
   const s = el('span', { class: 'w' + (hasP ? ' g' : ''), text: ev.t });
-  if (chat.glass && hasP) s.style.background = confColor(ev.p);
+  if (hasP) paintWord(s, ev.p, chat.glass);
   if (c) s.style.boxShadow = `inset 0 -2px 0 ${c.color}`;
   if (hasP || c) {
-    WORDS.set(s, { t: ev.t, p: ev.p, a: ev.a || [], c });
+    WORDS.set(s, { t: ev.t, p: ev.p, a: ev.a || [], c, web: ev.web || null });
     s.addEventListener('click', () => openWord(s));
   }
   return s;
@@ -330,7 +342,9 @@ function openWord(s) {
   const d = WORDS.get(s); if (!d) return;
   $$('.w.sel').forEach(x => x.classList.remove('sel')); s.classList.add('sel');
   const card = $('#wordBody'); card.textContent = '';
-  $('#wordTitle').textContent = '"' + showTok(d.t) + '"';
+  $('#wordTitle').textContent = '\u201C' + Web3D.word(d.t) + '\u201D';
+  if (typeof d.p === 'number') $('#wordTitle').style.color = `rgb(${certainty(d.p)})`;
+  if (d.web) { Web3D.show(d.web, true); Web3D.select(-1); setCaption('word \u201C' + Web3D.word(d.t) + '\u201D · tap the web to explore'); }
   if (typeof d.p === 'number') {
     card.append(el('div', { class: 'sure' }, el('span', { class: 'big', text: pct(d.p) }), el('span', { class: 'muted', text: d.p >= .8 ? ' sure: an easy word' : d.p >= .4 ? ' sure: a close call' : ' sure: it was guessing' })));
     const rows = [[d.t, d.p, true], ...d.a.map(x => [x[0], x[1], false])];
@@ -343,15 +357,62 @@ function openWord(s) {
     }
     card.append(el('div', { class: 'muted sm', text: d.a.length ? 'What it picked, and the words it nearly said instead:' : 'No close second choice.' }), box);
   }
-  if (d.c) card.append(el('div', { class: 'concept', text: `Thinking about ${d.c.emoji || ''} ${d.c.label}` }));
+  if (d.web) wordWhy(card, d.web);
+  if (d.c) card.append(el('div', { class: 'concept', text: `Thinking about ${d.c.label}` }));
   openSheet('#wordSheet');
+}
+function wordWhy(card, w) {
+  const L = w.L, dla = w.dla.slice(0, L), m = Math.max(1e-6, ...dla.map(Math.abs));
+  const bars = el('div', { class: 'dla' });
+  dla.forEach((v, l) => {
+    const f = Math.abs(v) / m;
+    bars.append(el('i', { class: v >= 0 ? 'up' : 'down', style: `height:${Math.max(2, f * 50).toFixed(1)}%;opacity:${(.35 + .65 * f).toFixed(2)}`, title: `layer ${l + 1}: ${v.toFixed(2)}` }));
+  });
+  const top = [...dla.keys()].sort((a, b) => dla[b] - dla[a]).slice(0, 3).filter(l => dla[l] > 0);
+  card.append(el('div', { class: 'over', text: 'Layers that chose it' }), bars,
+    el('div', { class: 'muted sm', text: (top.length ? 'Strongest push: ' + top.map(l => 'layer ' + (l + 1)).join(', ') + '. ' : '') + 'Each bar is that layer\u2019s direct effect on this word\u2019s score (gold for, pink against).' }));
+  const s = new Float32Array(w.W); let n = 0;
+  for (let l = 0; l < L; l++) if (w.kind[l] === 0 && w.at[l]) { n++; for (let i = 0; i < w.W; i++) s[i] += w.at[l][i]; }
+  if (n) {
+    const idx = [...s.keys()].filter(i => w.ctx[i]).sort((a, b) => s[b] - s[a]).slice(0, 4);
+    if (idx.length) card.append(el('div', { class: 'over', text: 'It looked back at' }),
+      el('div', { class: 'looked' }, ...idx.map(i => el('span', { text: `\u201C${Web3D.word(w.ctx[i])}\u201D ${Math.round(s[i] / n * 100)}%` }))));
+  }
+}
+const LAYER_WHAT = {
+  0: 'Full attention: looks back at every earlier word and pulls in what matters for the next one. The threads under the web show where it looked.',
+  1: 'Linear attention (Gated DeltaNet): instead of looking back at each word, it keeps a running memory that it updates word by word. Fast and small, but it has no per-word weights, so it draws no threads.',
+};
+function openLayer(pick) {
+  const w = Web3D.trace, kinds = Web3D.kinds, l = pick.layer, kind = (w ? w.kind[l] : kinds[l]) || 0;
+  Web3D.select(l);
+  const card = $('#wordBody'); card.textContent = '';
+  $('#wordTitle').style.color = kind === 1 ? '#3ee0f0' : '#a78bff';
+  if (w && pick.slot != null && pick.slot < w.K) {
+    $('#wordTitle').textContent = `Neuron #${w.n[l][pick.slot]} · layer ${l + 1}`;
+    card.append(el('div', { class: 'sure' }, el('span', { class: 'big', text: (w.a[l][pick.slot] >= 0 ? '+' : '') + w.a[l][pick.slot].toFixed(2) }), el('span', { class: 'muted', text: ' fired, rank ' + (pick.slot + 1) + ' in this layer' })),
+      el('p', { class: 'muted sm', text: `One of the MLP units in this layer: it multiplies a gate by a value and writes the result into the stream. This is its real output for \u201C${Web3D.word(w.text)}\u201D. A single neuron rarely means one thing on its own.` }));
+  } else {
+    $('#wordTitle').textContent = `Layer ${l + 1} of ${kinds.length} · ${kind === 1 ? 'linear attention' : 'full attention'}`;
+    card.append(el('p', { class: 'muted sm', text: LAYER_WHAT[kind] + ' Then its MLP adds what it knows; the dots on the ring are the neurons that fired hardest for this word.' }));
+    if (w) card.append(el('div', { class: 'triple' },
+      el('div', null, el('span', { class: 'k', text: 'push on word' }), el('b', { text: (w.dla[l] >= 0 ? '+' : '') + w.dla[l].toFixed(2) })),
+      el('div', null, el('span', { class: 'k', text: kind === 1 ? 'memory adds' : 'attention adds' }), el('b', { text: w.mix[l].toFixed(1) })),
+      el('div', null, el('span', { class: 'k', text: 'mlp adds' }), el('b', { text: w.mlp[l].toFixed(1) }))),
+      el('p', { class: 'muted sm', text: 'Push: this layer\u2019s direct effect on the chosen word\u2019s score. Adds: the size of what it wrote into the stream.' }));
+    else card.append(el('p', { class: 'muted sm', text: 'Send a message to see this layer\u2019s real numbers.' }));
+  }
+  openSheet('#wordSheet');
+}
+function setCaption(t) {
+  const k = Web3D.kinds, a = k.filter(x => x === 0).length, lin = k.length - a;
+  $('#webCaption').textContent = t || `${k.length} layers${lin ? ` · ${lin} linear, ${a} attention` : ''} · waiting for a word`;
 }
 function setGlass(on) {
   chat.glass = on;
   $('#glassBtn').setAttribute('aria-pressed', String(on));
-  $('#vitals').classList.toggle('hidden', !on);
   $$('#chatLog .msg.ai').forEach(m => m.classList.toggle('glassy', on));
-  $$('#chatLog .w.g').forEach(s => { const d = WORDS.get(s); s.style.background = on && d ? confColor(d.p) : ''; });
+  $$('#chatLog .w.g').forEach(s => { const d = WORDS.get(s); paintWord(s, d && d.p, on); });
   if (on) refreshInfo();
   startPolling();
 }
@@ -359,19 +420,32 @@ function setGlass(on) {
 function liveStart() { chat.live = { t0: performance.now(), n: 0, last: 0 }; }
 function liveTick() { if (chat.live) { chat.live.n++; const s = (performance.now() - chat.live.t0) / 1000; if (s > .3) paintVitals(null, chat.live.n / s); } }
 function liveStop() { chat.live = null; }
-function idleSpeed() { return chat.lastTps ? `idle · last ${chat.lastTps.toFixed(1)}` : 'idle'; }
+const hist = { speed: [], ram: [] };
+function spark(id, vals, rgb) {
+  const c = $(id); if (!c) return;
+  const w = c.clientWidth, h = c.clientHeight, d = Math.min(2, devicePixelRatio || 1);
+  if (!w || !h) return;
+  c.width = w * d; c.height = h * d; const x = c.getContext('2d'); x.setTransform(d, 0, 0, d, 0, 0); x.clearRect(0, 0, w, h);
+  if (vals.length < 2) return;
+  const m = Math.max(1e-6, ...vals), pts = vals.map((v, i) => [i / (vals.length - 1) * w, h - 2 - (v / m) * (h - 4)]);
+  const g = x.createLinearGradient(0, 0, 0, h); g.addColorStop(0, `rgba(${rgb},.35)`); g.addColorStop(1, `rgba(${rgb},0)`);
+  x.beginPath(); pts.forEach(([a, b], i) => i ? x.lineTo(a, b) : x.moveTo(a, b)); x.lineTo(w, h); x.lineTo(0, h); x.closePath(); x.fillStyle = g; x.fill();
+  x.beginPath(); pts.forEach(([a, b], i) => i ? x.lineTo(a, b) : x.moveTo(a, b)); x.strokeStyle = `rgb(${rgb})`; x.lineWidth = 1.6; x.lineJoin = 'round'; x.stroke();
+}
 function paintVitals(v, tps) {
   if (v) {
-    const gb = mb => (mb / 1024).toFixed(1);
-    $('#vRam').textContent = v.appRamMb >= 0 ? gb(v.appRamMb) + ' GB' : '?';
-    $('#vFree').textContent = v.totalRamMb > 0 ? `${gb(v.freeRamMb)} / ${Math.round(v.totalRamMb / 1024)} GB` : '?';
+    const gb = mb => (mb / 1024).toFixed(2);
+    $('#vRam').textContent = v.appRamMb >= 0 ? gb(v.appRamMb) : '?';
+    $('#vFree').textContent = v.totalRamMb > 0 ? (v.freeRamMb / 1024).toFixed(1) : '?';
     const used = v.totalRamMb > 0 ? 1 - v.freeRamMb / v.totalRamMb : 0;
     $('#vRamBar').style.width = Math.round(used * 100) + '%';
-    if (!chat.live) $('#vSpeed').textContent = v.busy && v.tps > 0 ? v.tps.toFixed(1) : idleSpeed();
+    if (v.appRamMb > 0) { hist.ram.push(v.appRamMb / 1024); if (hist.ram.length > 60) hist.ram.shift(); spark('#sparkRam', hist.ram, '167,139,255'); }
+    if (!chat.live) $('#vSpeed').textContent = v.busy && v.tps > 0 ? v.tps.toFixed(1) : (chat.lastTps ? chat.lastTps.toFixed(1) : '–');
   }
-  if (v == null && tps == null && !chat.live) $('#vSpeed').textContent = idleSpeed();
-  if (tps != null) { $('#vSpeed').textContent = tps.toFixed(1); $('#vSpeedBar').style.width = Math.min(100, tps / 30 * 100) + '%'; }
-  if (v && !chat.live && !(v.busy && v.tps > 0)) $('#vSpeedBar').style.width = '0%';
+  if (tps != null) {
+    $('#vSpeed').textContent = tps.toFixed(1);
+    hist.speed.push(tps); if (hist.speed.length > 80) hist.speed.shift(); spark('#sparkSpeed', hist.speed, '62,224,240');
+  }
 }
 
 function setPeek(on) {
@@ -425,7 +499,7 @@ function buildPlay() {
   const box = $('#playCards'); box.textContent = '';
   for (const p of PLAY) {
     const c = el('button', { class: 'card', type: 'button', style: `--art:${p.art}` },
-      el('div', { class: 'em', text: p.em }), el('div', { class: 't', text: p.t }), el('div', { class: 'd', text: p.d }), el('div', { class: 'tool', text: p.tool }), el('div', { class: 'go', text: 'Try it →' }));
+      el('div', { class: 'art' }), el('div', { class: 't', text: p.t }), el('div', { class: 'd', text: p.d }), el('div', { class: 'tool', text: p.tool }), el('div', { class: 'go', text: 'Try it' }));
     c.addEventListener('click', () => p.go());
     box.append(c);
   }
@@ -813,12 +887,20 @@ const Demo = (() => {
     const lens = Array.from({ length: 13 }, (_, l) => [l < 6 ? [' the', ' a', ' it', ',', ' and', ' of'][l] : [' Mary', ' her', ' Mary'][l % 3], Math.min(.95, .02 + l * .04 + rnd() * .05)]);
     return { neurons, lens };
   }
+  function demoWeb(text, ctxw, n) {
+    const L = 24, K = 12, W = 48, kind = Array.from({ length: L }, (_, l) => ((l + 1) % 4 ? 1 : 0));
+    const ctx = Array.from({ length: W }, (_, i) => ctxw[ctxw.length - W - 1 + i] || '');
+    const at = kind.map((k, l) => { if (k) return null; const r = ctx.map((w, i) => (w ? Math.exp(-((W - 2 - i) % (5 + l)) * .6) + (i === W - 2 ? 1.2 : 0) + rnd() * .2 : 0)); const s = r.reduce((a, b) => a + b, 0) || 1; return r.map(v => +(v / s).toFixed(3)); });
+    return { L, K, W, pos: n, kind, res: kind.map((_, l) => 8 + l * 3 + rnd() * 4), mix: kind.map((_, l) => 2 + rnd() * 6 + (l > 18 ? 6 : 0)), mlp: kind.map((_, l) => 3 + rnd() * 8 + (l > 20 ? 10 : 0)),
+      n: kind.map(() => Array.from({ length: K }, () => Math.floor(rnd() * 6144))), a: kind.map((_, l) => Array.from({ length: K }, (_, j) => +((rnd() < .15 ? -1 : 1) * (4 - j * .25) * (.4 + l / L)).toFixed(2))),
+      at, ctx, dla: kind.map((_, l) => +((l > 15 ? 1.5 : .3) * (rnd() - .25) * (l / 6)).toFixed(2)), text };
+  }
   return {
     async call(path, body) {
       await sleep(250);
       if (path === '/api/login') { if (body.code !== '123456') throw new ApiError(401, 'Wrong code'); return { token: 'demo' }; }
       if (path === '/api/info') return {
-        phone: 'Galaxy Z Fold 7 (demo)', queue: 0, chat: { ready: true, model: 'Qwen3-1.7B' }, lab: { ready: true, model: 'GPT-2 small', layers: 12, heads: 12, neurons: 3072 },
+        phone: 'Galaxy Z Fold 7 (demo)', queue: 0, chat: { ready: true, model: 'Qwen3.5 2B (demo)', kinds: Array.from({ length: 24 }, (_, l) => ((l + 1) % 4 ? 1 : 0)) }, lab: { ready: true, model: 'GPT-2 small', layers: 12, heads: 12, neurons: 3072 },
         dials: [{ id: 'cheerful', left: 'Gloomy', right: 'Cheerful' }, { id: 'formal', left: 'Casual', right: 'Formal' }, { id: 'pirate', left: 'Landlubber', right: 'Pirate' }, { id: 'poetic', left: 'Plain', right: 'Poetic' }],
         vitals: { appRamMb: 2380 + Math.round(rnd() * 120), freeRamMb: 5100 + Math.round(rnd() * 300), totalRamMb: 11800, tps: 0, busy: false },
         concepts: [['food', '🍕', 'food'], ['animals', '🐾', 'animals'], ['jokes', '😂', 'jokes'], ['sarcasm', '🙄', 'sarcasm'], ['money', '💰', 'money'], ['sadness', '😢', 'sadness']].map(([id, emoji, label]) => ({ id, emoji, label })),
@@ -854,14 +936,14 @@ const Demo = (() => {
         ? (body.dials.pirate ? "Arr, me day be fine! I sailed past a pizza shop and a scruffy dog barked at me parrot." : "Sure! Pizza is a warm, cheesy food, and dogs are loyal animals who'd happily share it with you.")
         : ' and she said thank you.';
       const tags = { pizza: 'food', cheesy: 'food', food: 'food', dog: 'animals', dogs: 'animals', parrot: 'animals', animals: 'animals' };
-      const t0 = performance.now(); let n = 0;
+      const t0 = performance.now(); let n = 0; const ctxw = [...words(body.messages[body.messages.length - 1].text)];
       for (const wd of words(text)) {
         if (signal && signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
         await sleep(70); n++;
         const key = wd.trim().toLowerCase().replace(/[^a-z]/g, '');
         const p = key.length > 5 ? .25 + rnd() * .4 : .7 + rnd() * .29;
         const alts = [[' really', p * .4], [' very', p * .2], [' so', p * .1]].map(([w, q]) => [w, Math.min(q, 1 - p)]);
-        onEvent({ t: wd, c: tags[key] || null, p, a: alts });
+        ctxw.push(wd); onEvent({ t: wd, c: tags[key] || null, p, a: alts, web: demoWeb(wd, ctxw, n) });
       }
       onEvent({ done: true, tps: n / ((performance.now() - t0) / 1000) });
     },
@@ -873,7 +955,11 @@ function boot() {
   $$('.tabbar button').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
   $('#statusChip').addEventListener('click', refreshInfo);
   initGate(); initChat(); initDials(); initLab(); Brain.init();
-  if (DEMO) document.body.append(el('div', { class: 'demo-banner', text: 'DEMO · fake data, code 123456' }));
+  Web3D.init($('#webCanvas'), p => { if (p) openLayer(p); else Web3D.select(-1); });
+  setCaption(); document.body.classList.add('on-live');
+  $('#webExpand').addEventListener('click', () => $('#stage').classList.toggle('full'));
+  $('#wordSheet').addEventListener('click', e => { if (e.target.id === 'wordSheet') Web3D.select(-1); });
+  if (DEMO) document.body.append(el('div', { class: 'demo-banner', text: 'DEMO · sample numbers, not a real model · code 123456' }));
   // A QR code or shared link can carry the code after #code=
   const m = location.hash.match(/code=(\d{6})/);
   if (m) { history.replaceState(null, '', location.pathname + location.search); tryLogin(m[1]); return; }
