@@ -55,6 +55,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
@@ -224,18 +226,18 @@ fun LiveScreen(vm: AppViewModel, goModels: () -> Unit) {
                 LiveStats(hub, ram, Modifier.fillMaxWidth().padding(horizontal = Sp.x3, vertical = Sp.x2), compact)
             }
         }
-        // Size from the window itself, so the chat panel can never be pushed off the right edge.
-        val screenW = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp
-        val fullW = if (screenW > 0.dp) minOf(maxWidth, screenW) else maxWidth
-        if (DebugShots.real) LaunchedEffect(maxWidth, screenW) { android.util.Log.i("FoldShots", "layout maxWidth=$maxWidth screen=$screenW wide=$wide") }
-        if (wide) Row(Modifier.width(fullW).fillMaxHeight().padding(Sp.x3)) {
-            val inner = fullW - Sp.x3 * 2
-            val webW = if (webOnly) inner else (inner - Sp.x3) * .6f
-            stage(Modifier.width(webW).fillMaxHeight().panel(RoundedCornerShape(28.dp), depth = false), false)
-            if (!webOnly) {
-                Spacer(Modifier.width(Sp.x3))
-                conversation(Modifier.width(inner - Sp.x3 - webW).fillMaxHeight().panel(RoundedCornerShape(28.dp)))
-            }
+        // Unfolded: web and chat side by side, split by hand from this box's own size so neither can be pushed off screen.
+        if (wide) Layout(content = {
+            stage(Modifier.fillMaxSize().panel(RoundedCornerShape(28.dp), depth = false), false)
+            if (!webOnly) conversation(Modifier.fillMaxSize().panel(RoundedCornerShape(28.dp)))
+        }, modifier = Modifier.fillMaxSize().padding(Sp.x3)) { ms, c ->
+            val w = c.maxWidth; val hgt = c.maxHeight; val gap = Sp.x3.roundToPx()
+            val sw = if (ms.size < 2) w else ((w - gap) * .6f).toInt()
+            val a = ms[0].measure(Constraints.fixed(sw, hgt))
+            val b = ms.getOrNull(1)?.measure(Constraints.fixed(w - gap - sw, hgt))
+            val msg = "split w=$w stage=${a.width} chat=${b?.width} density=$density"
+            if (DebugShots.real && msg != lastSplitLog) { lastSplitLog = msg; android.util.Log.i("FoldShots", msg) }
+            layout(w, hgt) { a.place(0, 0); b?.place(sw + gap, 0) }
         } else Column(Modifier.fillMaxSize()) {
             val webH by animateFloatAsState(if (webOnly) 1f else .5f, spring(Spring.DampingRatioNoBouncy, Spring.StiffnessLow), label = "webH")
             stage(Modifier.fillMaxWidth().weight(webH), true)
@@ -244,6 +246,8 @@ fun LiveScreen(vm: AppViewModel, goModels: () -> Unit) {
         if (!wide) InspectorOverlay(hub, inspect, trace, Modifier.align(Alignment.BottomCenter).padding(Sp.x3)) { inspect = null }
     }
 }
+
+private var lastSplitLog = ""
 
 // ---------------------------------------------------------------- pieces of Live
 
