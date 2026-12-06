@@ -81,7 +81,7 @@ jobs:
         working-directory: android
         run: chmod +x gradlew && ./gradlew --no-daemon assembleDebug -PfoldAbis=x86_64
       - name: Take screenshots
-        timeout-minutes: 45
+        timeout-minutes: 70
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34

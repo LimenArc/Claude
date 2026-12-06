@@ -225,7 +225,7 @@ fun LiveScreen(vm: AppViewModel, goModels: () -> Unit) {
                         inspect = when (p) { is WebPick.Layer -> Inspect.Layer(p.layer); is WebPick.Neuron -> Inspect.Neuron(p.layer, p.slot); null -> null }
                     })
                     if (wide) InspectorOverlay(hub, inspect, trace, Modifier.align(Alignment.BottomEnd).padding(Sp.x4).widthIn(max = 400.dp)) { inspect = null }
-                    if (webOnly && inspect == null) Column(Modifier.align(Alignment.BottomCenter).widthIn(max = 640.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (webOnly && inspect == null) Column(Modifier.align(Alignment.BottomCenter).padding(bottom = if (trace != null) 30.dp else 0.dp).widthIn(max = 640.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                         if (hub.chatMessages.isEmpty()) Text(if (e != null) "Ask it anything. Every word lights up the layers that chose it." else "Get a model, then ask it anything.",
                             style = Type.callout.copy(color = Fold.Ink2), modifier = Modifier.padding(horizontal = Sp.x6))
                         Composer(hub, e != null, ::talk, solid = true)
