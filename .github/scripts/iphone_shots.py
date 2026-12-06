@@ -34,8 +34,10 @@ with sync_playwright() as p:
         else:
             page.locator("#codeInput").type("123456", delay=40)
         page.wait_for_selector("#app:not(.hidden)", timeout=15000)
-        shot(page, f"{label}-2-chat-empty")
-        page.locator(".starter").first.click()
+        page.wait_for_timeout(1500)
+        shot(page, f"{label}-2-home")
+        page.locator("#chatInput").fill("Tell me a joke")
+        page.locator("#chatForm").evaluate("f => f.requestSubmit()")
         page.wait_for_timeout(6000)
         shot(page, f"{label}-3-live")
         try:
