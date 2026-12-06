@@ -13,8 +13,8 @@ android {
         applicationId = "dev.gpt2interp"
         minSdk = 28
         targetSdk = 35
-        versionCode = 11
-        versionName = "8.0"
+        versionCode = 12
+        versionName = "8.1"
         // Phones are arm64; CI adds x86_64 (-PfoldAbis=x86_64) only for the emulator that takes design screenshots.
         ndk { abiFilters += ((project.findProperty("foldAbis") as String?) ?: "arm64-v8a").split(",") }
         externalNativeBuild { cmake { arguments += listOf("-DANDROID_STL=c++_static", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON") } }

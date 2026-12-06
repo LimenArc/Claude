@@ -46,6 +46,18 @@ int main(int argc, char** argv) {
         auto& c = m.config();
         printf("layers %d hidden %d mlp %d heads %d/%d headDim %d vocab %d qkNorm %d qkvBias %d\n", c.layers, c.hidden, c.inter, c.heads, c.kvHeads, c.headDim, c.vocab, c.qkNorm, c.qkvBias);
         inference(m, "bf16 model", true);
+        {   // live trace for the neural web: per-layer attribution must add up to the logit of the chosen word
+            auto toks = get<int>("inf.tokens"); std::vector<float> lg;
+            m.traceOn = true; m.forward(toks.data(), (int)toks.size(), 0, lg); m.traceOn = false;
+            int best = argmax(lg); auto a = m.attribute(best);
+            int L = c.layers; bool shape = (int)m.trace.size() == 4 + L * (4 + 2 * m.traceK + m.traceW) && (int)a.size() == L + 2;
+            if (!shape) { printf("trace shape FAIL\n"); fails++; }
+            else {
+                check("trace: layer attribution sums to the logit", std::fabs(a[L + 1] - lg[best]) / std::max(1.f, std::fabs(lg[best])), 1e-3);
+                float am = 0; for (int i = 0; i < m.traceW; i++) am += m.trace[4 + (size_t)L * (4 + 2 * m.traceK) + (size_t)(L - 1) * m.traceW + i];
+                printf("  trace: last layer kind %.0f, attention mass %.3f\n", m.trace[4 + (size_t)(L - 1) * 4], am);
+            }
+        }
         // LoRA
         auto toks = get<int>("train.tokens"); auto tg = get<int>("train.targets");
         m.loraInit(4, 8.f, 0);

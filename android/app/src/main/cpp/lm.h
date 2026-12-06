@@ -2,6 +2,9 @@
 // RMSNorm, RoPE (default or llama3 scaling), grouped-query attention, optional q/k RMSNorm (Qwen3),
 // optional q/k/v bias (Qwen2), SwiGLU MLP, tied or separate LM head. Weights are memory-mapped from
 // safetensors in F32, F16, BF16 or I8 (+ per-row F32 scale, written by quantizeToInt8). Math is float32.
+// Also Qwen3.5 text (hybrid): 3 of every 4 layers are Gated DeltaNet (linear attention with a recurrent state and a
+// short causal conv), the rest gated full attention (output gate from q_proj, partial RoPE); RMSNorms are zero-centred
+// (1 + w). Vision weights in the same files are ignored (text only).
 // Optional LoRA adapters on q,k,v,o,gate,up,down, with an exact LoRA trainer (forward + backward + AdamW).
 #pragma once
 #include <cstdint>
@@ -27,6 +30,11 @@ struct Config {
     int ropeType = 0;  // 0 = default, 1 = llama3 scaling
     float ropeFactor = 1.f, lowFreq = 1.f, highFreq = 4.f, origCtx = 8192.f;
     bool qkNorm = false, qkvBias = false;
+    // Qwen3.5 hybrid
+    bool hybrid = false, attnGate = false, zeroNorm = false;
+    int rotDim = 0;                                 // RoPE dims per head (0 = headDim)
+    int lkH = 0, lvH = 0, lkD = 0, lvD = 0, convK = 0;  // linear-attention heads and dims, conv kernel
+    std::vector<int> kind;                          // per layer: 0 = full attention, 1 = linear attention
 };
 
 constexpr int NT = 7;  // LoRA targets per layer
@@ -58,6 +66,14 @@ public:
     // Residual stream after layer captureLayer (incl. steering) for every position of the last forward() call.
     int captureLayer = -1;
     std::vector<float> lastResid;  // [n][hidden]
+    // Live trace of the newest token (for the neural web): per-layer signal sizes, the most active MLP neurons,
+    // head-averaged attention over the last traceW positions, and each layer's output for direct logit attribution.
+    bool traceOn = false;
+    int traceK = 32, traceW = 48;
+    // [L, K, W, pos, then L x {kind, |resid|, |mixer out|, |mlp out|}, then L x K x {neuron, act}, then L x W attention]
+    std::vector<float> trace;
+    // Contribution of each layer to the logit of `tok` (the word picked from the last forward): L layers, then the input embedding, then the sum (= the logit when no steering).
+    std::vector<float> attribute(int tok) const;
 
     // LoRA
     void loraInit(int r, float alpha, uint32_t seed);  // A ~ U(+-1/sqrt(in)), B = 0 (PEFT default)
@@ -73,10 +89,17 @@ public:
     const std::vector<float>& gradB() const { return gB_; }
     int trainSteps() const { return tStep_; }
 
-    struct Layer { W q, k, v, o, qb, kb, vb, qn, kn, in, post, gate, up, down; };
+    struct Layer {
+        W q, k, v, o, qb, kb, vb, qn, kn, in, post, gate, up, down;
+        W qkv, z, bp, ap, outp, gn, dtb, alog;  // Gated DeltaNet (linear attention) layers
+        const float* conv = nullptr;              // [convDim][convK]
+    };
 
 private:
     W tensor(const std::string& name, std::string& err, bool optional = false);
+    W plusOne(const W& w);  // float copy of a vector with 1 added (zero-centred RMSNorm)
+    std::string run(const int* tokens, int n, int start, std::vector<float>* logits);
+    void resetState();
     void linear(const float* x, int T, const W& w, const W* bias, float* y, int layer, int target) const;
     float trainForwardBackward(const int* tokens, const int* targets, int T);
     Config c_;
@@ -86,7 +109,12 @@ private:
     std::vector<std::vector<char>> copies_;
     std::vector<Layer> L_;
     W embed_, norm_, head_;
+    std::vector<float> trOut_;   // [L+1][hidden] each layer's attention/mixer + MLP output of the newest token, then its embedding
+    float trRinv_ = 0.f;         // 1 / rms of the final residual of the newest token
     std::vector<float> kc_, vc_, invFreq_;
+    std::vector<int> attnIdx_;          // layer -> index among full-attention layers (KV cache slot), -1 for linear
+    std::vector<float> convSt_, delta_;  // hybrid: per linear layer conv history [(convK-1)][convDim] and state [lvH][lkD][lvD]
+    std::vector<int> hist_;             // hybrid: tokens behind the recurrent state (to rebuild it after a rewind)
     int ctx_ = 0, len_ = 0;
     Lora lora_;
     std::vector<float> gA_, gB_, mA_, vA_, mB_, vB_;

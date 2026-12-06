@@ -37,7 +37,27 @@ with sync_playwright() as p:
         shot(page, f"{label}-2-chat-empty")
         page.locator(".starter").first.click()
         page.wait_for_timeout(6000)
-        shot(page, f"{label}-3-chat")
+        shot(page, f"{label}-3-live")
+        try:
+            page.locator("#chatLog .w.g").nth(3).click()
+            page.wait_for_timeout(1500)
+            shot(page, f"{label}-3b-word")
+            page.locator("#wordClose").click()
+            page.wait_for_timeout(600)
+            box = page.locator("#webCanvas").bounding_box()
+            for dx in (0.5, 0.42, 0.58, 0.35, 0.65):
+                page.mouse.click(box["x"] + box["width"] * dx, box["y"] + box["height"] * 0.5)
+                page.wait_for_timeout(700)
+                if page.locator("#wordSheet:not(.hidden)").count():
+                    break
+            shot(page, f"{label}-3c-layer")
+            page.locator("#wordClose").click()
+            page.locator("#webExpand").click()
+            page.wait_for_timeout(1200)
+            shot(page, f"{label}-3d-web")
+            page.locator("#webExpand").click()
+        except Exception as e:
+            print("inspect shots skipped:", e, flush=True)
         page.locator('.tabbar button[data-tab="play"]').click()
         shot(page, f"{label}-4-play")
         page.locator("#playCards .card", has_text="Switch off a head").click()

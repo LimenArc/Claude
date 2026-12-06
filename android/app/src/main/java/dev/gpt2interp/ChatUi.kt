@@ -314,7 +314,7 @@ private fun MessageView(m: ChatMsg, confidence: Boolean, peek: Boolean, kit: LmH
 }
 
 @Composable
-private fun HistoryPanel(hub: LmHub, close: () -> Unit) {
+fun HistoryPanel(hub: LmHub, close: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp).glass(RoundedCornerShape(16.dp)).padding(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Recent chats", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 8.dp))
@@ -330,7 +330,7 @@ private fun HistoryPanel(hub: LmHub, close: () -> Unit) {
 }
 
 @Composable
-private fun GenSettings(hub: LmHub, close: () -> Unit) {
+fun GenSettings(hub: LmHub, close: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp).glass(RoundedCornerShape(16.dp)).padding(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Generation settings", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
@@ -380,7 +380,7 @@ private fun RoundAction(symbol: String, label: String, enabled: Boolean, lit: Bo
 
 /** Sliders that push one idea up or down inside the model's brain (steering vectors). */
 @Composable
-private fun DialsPanel(hub: LmHub, close: () -> Unit) {
+fun DialsPanel(hub: LmHub, close: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp).glass(RoundedCornerShape(18.dp)).padding(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Turn the dials", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))

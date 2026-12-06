@@ -1,0 +1,546 @@
+package dev.gpt2interp
+
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.speech.RecognizerIntent
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlin.math.abs
+
+private val STARTERS = listOf(
+    "Tell me a joke" to "Tell me a joke.",
+    "Why is the sky blue?" to "Explain in simple words why the sky is blue.",
+    "Write a text to a friend" to "Help me write a short, friendly text to a friend asking if they want to get coffee this weekend.",
+    "Three dinner ideas" to "Give me three quick dinner ideas.",
+)
+
+/**
+ * Smooth confidence colour for a word: unsure words burn magenta-orange and glow, sure words settle to clean white.
+ * The scale is continuous (no buckets), so a sentence reads as a gradient of certainty.
+ */
+fun certainty(p: Float): Color {
+    val stops = listOf(0f to Color(0xFFFF4D8D), .25f to Color(0xFFFF9A52), .55f to Color(0xFFB9A6FF), .8f to Color(0xFF9EEFFF), 1f to Color(0xFFF3F6FF))
+    val x = p.coerceIn(0f, 1f)
+    for (i in 1 until stops.size) {
+        val (a, ca) = stops[i - 1]; val (b, cb) = stops[i]
+        if (x <= b) { val f = (x - a) / (b - a); return Color(ca.red + (cb.red - ca.red) * f, ca.green + (cb.green - ca.green) * f, ca.blue + (cb.blue - ca.blue) * f) }
+    }
+    return stops.last().second
+}
+
+/** What is open in the inspector. */
+private sealed class Inspect {
+    data class Word(val msg: Int, val tok: Int) : Inspect()
+    data class Layer(val layer: Int) : Inspect()
+    data class Neuron(val layer: Int, val slot: Int) : Inspect()
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun LiveScreen(vm: AppViewModel, goModels: () -> Unit) {
+    val hub = vm.hub
+    val ctx = LocalContext.current
+    val h = rememberHaptics()
+    val e = hub.chatEntry()
+    val agent = hub.chatAgent()?.takeIf { it.base == e?.id }
+    var inspect by remember { mutableStateOf<Inspect?>(null) }
+    var panel by remember { mutableStateOf<String?>(null) }   // dials, history, models, settings
+    var webOnly by remember { mutableStateOf(false) }
+    val camera = remember { WebCamera() }
+
+    // Which word the web shows: the one being written, or the one you tapped.
+    val inspectedTrace: TokenTrace? = when (val i = inspect) {
+        is Inspect.Word -> hub.chatMessages.getOrNull(i.msg)?.tokens?.getOrNull(i.tok)?.trace
+        else -> null
+    }
+    val trace = inspectedTrace ?: hub.liveTrace ?: hub.chatMessages.lastOrNull { !it.user }?.tokens?.lastOrNull { it.trace != null }?.trace
+    val kinds = trace?.kinds ?: hub.webKinds() ?: IntArray(28)
+    val selLayer = when (val i = inspect) { is Inspect.Layer -> i.layer; is Inspect.Neuron -> i.layer; else -> -1 }
+    // Live: follow new words; while inspecting, hold still.
+    LaunchedEffect(hub.chatBusy) { if (hub.chatBusy) inspect = null }
+
+    // CI only (debug builds): a real model answers a real question, and the screen is captured at each stage.
+    LaunchedEffect(Unit) {
+        val repo = DebugShots.realRepo ?: return@LaunchedEffect
+        val id = repo.replace("/", "--")
+        if (hub.speakOn) hub.toggleSpeak()
+        if (hub.installed.none { it.id == id }) hub.starters.firstOrNull { it.repo == repo }?.let { hub.install(it, false) }
+        while (hub.installed.none { it.id == id }) { delay(1000); hub.taskError?.let { DebugShots.ready("error $it"); return@LaunchedEffect } }
+        hub.selectChat(id, null); hub.chatThink = false
+        delay(1500)
+        hub.sendChat(DebugShots.prompt)
+        var w = 0; while (!hub.chatBusy && w++ < 150) delay(200)
+        while (hub.chatBusy && hub.replyTraces.size < 9) delay(100)
+        DebugShots.ready("thinking")
+        while (hub.chatBusy) delay(200)
+        delay(1500); DebugShots.ready("live")
+        delay(7000)
+        val mi = hub.chatMessages.indexOfLast { !it.user }
+        val toks = hub.chatMessages.getOrNull(mi)?.tokens.orEmpty()
+        val ti = toks.indices.filter { toks[it].trace != null && toks[it].text.isNotBlank() }.minByOrNull { toks[it].p } ?: -1
+        if (ti >= 0) {
+            inspect = Inspect.Word(mi, ti); delay(1200); DebugShots.ready("word"); delay(7000)
+            val tr = toks[ti].trace!!
+            val l = (0 until tr.layers).filter { tr.kinds[it] == 0 }.maxByOrNull { tr.dla[it] } ?: tr.topLayers(1).first()
+            inspect = Inspect.Layer(l); delay(1200); DebugShots.ready("layer"); delay(7000)
+        }
+        inspect = null; webOnly = true; camera.zoom = 1.25f; delay(1500); DebugShots.ready("web"); delay(7000)
+        DebugShots.ready("done")
+    }
+
+    // Memory sampled once a second for the sparkline.
+    val ram = remember { mutableStateListOf<Float>() }
+    LaunchedEffect(Unit) {
+        while (true) {
+            val v = dev.gpt2interp.remote.VitalsReader.read(ctx, hub.liveSpeed, hub.chatBusy)
+            if (v.appRamMb > 0) { ram += v.appRamMb / 1024f; if (ram.size > 90) ram.removeAt(0) }
+            delay(1000)
+        }
+    }
+
+    val web: @Composable (Modifier) -> Unit = { m ->
+        Box(m) {
+            NeuralWeb3D(kinds, trace, hub.tracePulse, Modifier.fillMaxSize(), camera, selLayer, onPick = { p ->
+                h.tick()
+                inspect = when (p) { is WebPick.Layer -> Inspect.Layer(p.layer); is WebPick.Neuron -> Inspect.Neuron(p.layer, p.slot); null -> null }
+            })
+            WebHeader(hub, e, agent?.name, trace, inspectedTrace != null, Modifier.align(Alignment.TopStart).padding(Sp.x4)) { panel = if (panel == "models") null else "models" }
+            Row(Modifier.align(Alignment.TopEnd).padding(Sp.x3), horizontalArrangement = Arrangement.spacedBy(Sp.x2)) {
+                RoundGlyph(Glyph.Expand, if (webOnly) "Show chat" else "Full screen web", size = 38.dp, lit = webOnly) { webOnly = !webOnly }
+            }
+        }
+    }
+
+    val listen = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val said = r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        if (!said.isNullOrBlank()) hub.sendChat(said)
+    }
+    fun talk() {
+        hub.stopSpeaking()
+        try {
+            listen.launch(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM))
+        } catch (x: ActivityNotFoundException) {
+            Toast.makeText(ctx, "No speech recognizer on this phone. Use the keyboard's mic key instead.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    val conversation: @Composable (Modifier) -> Unit = { m ->
+        Column(m) {
+            Toolbar(hub, e, panel) { panel = if (panel == it) null else it }
+            AnimatedVisibility(panel == "dials") { DialsPanel(hub) { panel = null } }
+            AnimatedVisibility(panel == "history") { HistoryPanel(hub) { panel = null } }
+            AnimatedVisibility(panel == "settings" && hub.devMode) { GenSettings(hub) { panel = null } }
+            AnimatedVisibility(panel == "models") { ModelPicker(hub, goModels) { panel = null } }
+            hub.chatStatus?.let { Text(it, style = Type.caption.copy(color = Fold.Cyan), modifier = Modifier.padding(horizontal = Sp.x4, vertical = Sp.x1)) }
+            hub.guestNote?.let { Text(it, style = Type.caption.copy(color = Fold.Violet), modifier = Modifier.padding(horizontal = Sp.x4)) }
+            val scroll = rememberScrollState()
+            LaunchedEffect(hub.chatMessages.size, hub.chatMessages.lastOrNull()?.text?.length) { if (inspect == null) scroll.animateScrollTo(scroll.maxValue) }
+            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal = Sp.x4)) {
+                if (hub.chatMessages.isEmpty()) EmptyLive(hub, e, agent?.name, goModels)
+                val lastAnswer = hub.chatMessages.indexOfLast { !it.user }
+                hub.chatMessages.forEachIndexed { i, msg ->
+                    if (msg.user) UserLine(msg.text)
+                    else AnswerBlock(msg, i, hub.showConfidence, (inspect as? Inspect.Word)?.takeIf { it.msg == i }?.tok ?: -1,
+                        isLast = i == lastAnswer && !hub.chatBusy, kit = if (hub.peekOn) hub.brainKit else null,
+                        onWord = { t -> h.tick(); inspect = Inspect.Word(i, t) }, onRegenerate = hub::regenerate,
+                        onShare = { ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, msg.text), "Share")) })
+                }
+                Spacer(Modifier.height(Sp.x3))
+            }
+            Composer(hub, e != null, ::talk)
+        }
+    }
+
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val wide = maxWidth >= 640.dp
+        if (wide) Row(Modifier.fillMaxSize().padding(Sp.x3), horizontalArrangement = Arrangement.spacedBy(Sp.x3)) {
+            Box(Modifier.weight(if (webOnly) 1f else 1.55f).fillMaxHeight().panel(RoundedCornerShape(28.dp), depth = false)) {
+                web(Modifier.fillMaxSize())
+                LiveStats(hub, ram, Modifier.align(Alignment.BottomStart).padding(Sp.x4).width(300.dp))
+                InspectorOverlay(hub, inspect, trace, Modifier.align(Alignment.BottomEnd).padding(Sp.x4).widthIn(max = 380.dp)) { inspect = null }
+            }
+            if (!webOnly) conversation(Modifier.weight(1f).fillMaxHeight().panel(RoundedCornerShape(28.dp)))
+        } else Column(Modifier.fillMaxSize()) {
+            val webH by animateFloatAsState(if (webOnly) 1f else .46f, spring(Spring.DampingRatioNoBouncy, Spring.StiffnessLow), label = "webH")
+            Box(Modifier.fillMaxWidth().weight(webH)) {
+                web(Modifier.fillMaxSize())
+                LiveStats(hub, ram, Modifier.align(Alignment.BottomStart).padding(horizontal = Sp.x3, vertical = Sp.x2).fillMaxWidth(), compact = true)
+            }
+            if (webH < .99f) conversation(Modifier.fillMaxWidth().weight(1f - webH).panel(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)))
+        }
+        if (!wide) InspectorOverlay(hub, inspect, trace, Modifier.align(Alignment.BottomCenter).padding(Sp.x3)) { inspect = null }
+    }
+}
+
+// ---------------------------------------------------------------- pieces of Live
+
+@Composable
+private fun WebHeader(hub: LmHub, e: ModelEntry?, agent: String?, trace: TokenTrace?, holding: Boolean, modifier: Modifier, onModel: () -> Unit) {
+    Column(modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onModel).padding(end = 6.dp)) {
+            val live = hub.chatBusy
+            val pulse by animateFloatAsState(if (live) 1f else .35f, tween(400), label = "dot")
+            Box(Modifier.size(8.dp).graphicsLayer { alpha = pulse }.clip(RoundedCornerShape(50)).background(if (live) Fold.Green else Fold.Ink3))
+            Spacer(Modifier.width(8.dp))
+            Text(agent ?: e?.label ?: "No model yet", style = Type.title3.copy(fontSize = 15.sp), maxLines = 1)
+            GlyphIcon(Glyph.Chevron, Fold.Ink3, 14.dp, Modifier.padding(start = 4.dp).graphicsLayer { rotationZ = 90f })
+        }
+        val what = when {
+            trace == null -> if (e == null) "architecture preview" else "${kindsSummary(hub.webKinds())} · waiting for a word"
+            holding -> "word “${wordOf(trace.text)}” · tap the web to explore"
+            hub.chatBusy -> "live · word ${hub.replyTraces.size}"
+            else -> "last word “${wordOf(trace.text)}”"
+        }
+        Text(what, style = Type.caption.copy(color = Fold.Ink2), modifier = Modifier.padding(start = 16.dp, top = 2.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+fun kindsSummary(k: IntArray?): String {
+    if (k == null) return ""
+    val a = k.count { it == 0 }; val l = k.size - a
+    return if (l == 0) "${k.size} layers" else "${k.size} layers · $l linear, $a attention"
+}
+
+@Composable
+private fun Toolbar(hub: LmHub, e: ModelEntry?, open: String?, toggle: (String) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(start = Sp.x3, end = Sp.x3, top = Sp.x3, bottom = Sp.x2), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Sp.x2)) {
+        Row(Modifier.weight(1f).horizontalScrollSafe(), horizontalArrangement = Arrangement.spacedBy(Sp.x2)) {
+            QuietButton("Voice", glyph = if (hub.speakOn) Glyph.Speaker else Glyph.SpeakerOff, selected = hub.speakOn) { hub.toggleSpeak() }
+            QuietButton("Glass", glyph = Glyph.Eye, selected = hub.showConfidence) { hub.toggleGlass() }
+            QuietButton("Dials", glyph = Glyph.Sliders, selected = hub.anyDial || open == "dials", accent = Fold.Orange) { toggle("dials") }
+            QuietButton("Peek", glyph = Glyph.Spark, selected = hub.peekOn, accent = Fold.Violet) { hub.togglePeek() }
+            if (e?.think == true) QuietButton("Think", glyph = Glyph.Layers, selected = hub.chatThink) { hub.chatThink = !hub.chatThink }
+            if (hub.devMode) QuietButton("Sampling", glyph = Glyph.Gear, selected = open == "settings") { toggle("settings") }
+        }
+        RoundGlyph(Glyph.Clock, "History", size = 36.dp, lit = open == "history") { hub.refreshHistory(); toggle("history") }
+        RoundGlyph(Glyph.Plus, "New chat", size = 36.dp, enabled = !hub.chatBusy) { hub.newChat() }
+    }
+}
+
+/** Horizontal scroll for the tool row (keeps every chip whole on the narrow cover screen). */
+@Composable
+private fun Modifier.horizontalScrollSafe(): Modifier = this.horizontalScroll(rememberScrollState())
+
+@Composable
+private fun ModelPicker(hub: LmHub, goModels: () -> Unit, close: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = Sp.x3, vertical = Sp.x1).panel(RoundedCornerShape(20.dp), depth = false).padding(Sp.x2)) {
+        for (m in hub.installed) PickRow(m.label, "${m.sizeLabel} · ${m.dtype} · ${kindsSummary(TokenTrace.kindsOf(m))}", m.id == hub.chatEntry()?.id && hub.chatAgentId == null) { hub.selectChat(m.id, null); close() }
+        for (a in hub.agents.filter { a -> hub.installed.any { it.id == a.base } }) PickRow(a.name, "your agent", hub.chatAgentId == a.id) { hub.selectChat(a.base, a.id); close() }
+        PickRow("Get more models", "download, compare, see what fits", false) { close(); goModels() }
+    }
+}
+
+@Composable
+private fun PickRow(title: String, sub: String, on: Boolean, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(if (on) Fold.Cyan.copy(alpha = .1f) else Color.Transparent)
+        .clickable(onClick = onClick).padding(horizontal = Sp.x3, vertical = Sp.x2 + 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = Type.title3.copy(fontSize = 15.sp))
+            Text(sub, style = Type.caption)
+        }
+        if (on) GlyphIcon(Glyph.Check, Fold.Cyan, 18.dp)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun EmptyLive(hub: LmHub, e: ModelEntry?, agent: String?, goModels: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(top = Sp.x4)) {
+        if (e == null) {
+            Text("No model on this Fold yet", style = Type.title2)
+            Text("Download one to see the web light up.", style = Type.callout, modifier = Modifier.padding(top = Sp.x1, bottom = Sp.x4))
+            PrimaryButton("Choose a model", small = true, onClick = goModels)
+            return@Column
+        }
+        Text(if (agent != null) "Talk to $agent." else "Ask it anything.", style = Type.title2)
+        Text("Every word it writes fires through the web above, from the real numbers inside ${e.label}.", style = Type.callout,
+            modifier = Modifier.padding(top = Sp.x1, bottom = Sp.x4))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(Sp.x2), verticalArrangement = Arrangement.spacedBy(Sp.x2)) {
+            for ((label, prompt) in STARTERS) QuietButton(label, enabled = !hub.chatBusy) { hub.sendChat(prompt) }
+        }
+    }
+}
+
+@Composable
+private fun UserLine(text: String) {
+    Box(Modifier.fillMaxWidth().padding(top = Sp.x4, bottom = Sp.x1), contentAlignment = Alignment.CenterEnd) {
+        Text(text, style = Type.body.copy(color = Fold.Ink), modifier = Modifier.widthIn(max = 520.dp)
+            .clip(RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp))
+            .background(Brush.linearGradient(listOf(Color(0xFF243055), Color(0xFF1A2140))))
+            .border(1.dp, Color.White.copy(alpha = .08f), RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp))
+            .padding(horizontal = Sp.x4, vertical = Sp.x2 + 2.dp))
+    }
+}
+
+/** An answer: plain text, or the glass box (each word lit by certainty, tap a word to open it). */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AnswerBlock(m: ChatMsg, index: Int, glass: Boolean, selected: Int, isLast: Boolean, kit: LmHub.BrainKit?,
+                        onWord: (Int) -> Unit, onRegenerate: () -> Unit, onShare: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(top = Sp.x3).animateContentSize()) {
+        if (m.label.isNotEmpty()) Overline(m.label, color = Fold.Violet, modifier = Modifier.padding(bottom = Sp.x1))
+        if (m.thinking.isNotBlank()) {
+            var open by remember { mutableStateOf(false) }
+            Text(if (open) m.thinking.trim() else "Thought for ${m.thinking.length / 4} tokens  ›", style = Type.caption.copy(color = Fold.Ink3),
+                modifier = Modifier.clickable { open = !open }.padding(bottom = Sp.x2), maxLines = if (open) 200 else 1)
+        }
+        val toks = m.tokens
+        if (glass && toks.isNotEmpty()) {
+            val starts = remember(toks.size) { IntArray(toks.size + 1).also { a -> for (i in toks.indices) a[i + 1] = a[i] + toks[i].text.length } }
+            val text: AnnotatedString = remember(toks.size, selected) {
+                buildAnnotatedString {
+                    toks.forEachIndexed { i, t ->
+                        val c = certainty(t.p)
+                        val glow = (1f - t.p).coerceIn(0f, 1f)
+                        withStyle(SpanStyle(color = c, shadow = if (glow > .35f) Shadow(c.copy(alpha = .55f * glow), blurRadius = 18f * glow) else null,
+                            background = if (i == selected) Fold.Cyan.copy(alpha = .22f) else Color.Unspecified)) { append(t.text) }
+                    }
+                }
+            }
+            var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+            Text(text, style = Type.body.copy(fontSize = 16.5.sp, lineHeight = 26.sp), onTextLayout = { layout = it },
+                modifier = Modifier.pointerInput(toks.size) {
+                    detectTapGestures { pos ->
+                        val off = layout?.getOffsetForPosition(pos) ?: return@detectTapGestures
+                        var t = starts.indexOfLast { it <= off }.coerceIn(0, toks.size - 1)
+                        if (toks[t].text.isBlank() && t > 0) t--
+                        onWord(t)
+                    }
+                })
+        } else Text(m.text.ifEmpty { if (!m.done) "…" else "" }, style = Type.body.copy(fontSize = 16.5.sp, lineHeight = 26.sp))
+        if (kit != null && m.peek.isNotEmpty()) {
+            val top = m.peek.groupingBy { it.concept }.eachCount().entries.filter { it.key >= 0 }.sortedByDescending { it.value }.take(4)
+            if (top.isNotEmpty()) FlowRow(Modifier.padding(top = Sp.x2), horizontalArrangement = Arrangement.spacedBy(Sp.x1 + 2.dp)) {
+                Overline("thinking about", modifier = Modifier.padding(top = 5.dp, end = Sp.x1))
+                for ((c, n) in top) Text("${kit.labels.getOrNull(c) ?: "?"} $n", style = Type.caption.copy(color = Fold.Violet),
+                    modifier = Modifier.chip(true, Fold.Violet).padding(horizontal = 10.dp, vertical = 4.dp))
+            }
+        }
+        if (m.done && m.stats.isNotEmpty()) Row(Modifier.padding(top = Sp.x2), verticalAlignment = Alignment.CenterVertically) {
+            Text(m.stats, style = Type.code.copy(fontSize = 11.sp, color = Fold.Ink3), modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (isLast) {
+                RoundGlyph(Glyph.Share, "Share", size = 30.dp, onClick = onShare)
+                Spacer(Modifier.width(6.dp))
+                RoundGlyph(Glyph.Spark, "Ask again", size = 30.dp, onClick = onRegenerate)
+            }
+        }
+        if (glass && toks.isNotEmpty() && isLast && index >= 0) Text("Tap any word to see what it nearly said and which layers chose it.",
+            style = Type.caption, modifier = Modifier.padding(top = Sp.x1))
+    }
+}
+
+@Composable
+private fun Composer(hub: LmHub, ready: Boolean, talk: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(Sp.x3).clip(RoundedCornerShape(28.dp))
+        .background(Color.White.copy(alpha = .05f)).border(1.dp, if (hub.chatBusy) Fold.Cyan.copy(alpha = .5f) else Color.White.copy(alpha = .1f), RoundedCornerShape(28.dp))
+        .padding(start = Sp.x4, end = 6.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f).padding(vertical = Sp.x2)) {
+            if (hub.chatInput.isEmpty()) Text(if (ready) "Message" else "Download a model first", style = Type.body.copy(color = Fold.Ink3))
+            BasicTextField(hub.chatInput, { hub.chatInput = it }, Modifier.fillMaxWidth().heightIn(max = 140.dp), enabled = ready,
+                textStyle = Type.body, cursorBrush = SolidColor(Fold.Cyan), maxLines = 6)
+        }
+        if (!hub.chatBusy && hub.chatInput.isBlank()) { RoundGlyph(Glyph.Mic, "Talk", enabled = ready, onClick = talk); Spacer(Modifier.width(6.dp)) }
+        if (hub.chatBusy) RoundGlyph(Glyph.Stop, "Stop", lit = true) { hub.stopChat() }
+        else RoundGlyph(Glyph.Send, "Send", lit = true, enabled = ready && hub.chatInput.isNotBlank()) { hub.sendChat() }
+    }
+}
+
+/** Speed, memory and context, live, with sparklines. */
+@Composable
+private fun LiveStats(hub: LmHub, ram: List<Float>, modifier: Modifier, compact: Boolean = false) {
+    val speed = hub.speedHistory.lastOrNull() ?: hub.liveSpeed
+    Row(modifier.panel(RoundedCornerShape(20.dp), depth = false).padding(horizontal = Sp.x4, vertical = if (compact) Sp.x2 else Sp.x3),
+        horizontalArrangement = Arrangement.spacedBy(Sp.x4)) {
+        Stat("speed", if (speed > 0f) "%.1f".format(speed) else "–", "tok/s", Modifier.weight(1f), spark = hub.speedHistory.toList(), color = Fold.Cyan)
+        Stat("memory", ram.lastOrNull()?.let { "%.2f".format(it) } ?: "–", "GB", Modifier.weight(1f), spark = ram.toList(), color = Fold.Violet)
+        if (!compact || hub.contextSize > 0) Stat("context", if (hub.contextSize > 0) "${hub.contextUsed}" else "–",
+            if (hub.contextSize > 0) "/ ${hub.contextSize / 1024}k" else "", Modifier.weight(1f),
+            spark = if (compact) null else listOf(0f, hub.contextUsed.toFloat()), color = Fold.Orange, sparkMax = hub.contextSize.toFloat().coerceAtLeast(1f))
+    }
+}
+
+// ---------------------------------------------------------------- inspector
+
+@Composable
+private fun InspectorOverlay(hub: LmHub, inspect: Inspect?, trace: TokenTrace?, modifier: Modifier, close: () -> Unit) {
+    AnimatedVisibility(inspect != null, modifier, enter = slideInVertically(spring(Spring.DampingRatioLowBouncy, Spring.StiffnessMediumLow)) { it / 2 } + fadeIn(tween(180)),
+        exit = slideOutVertically(tween(200)) { it / 2 } + fadeOut(tween(160))) {
+        val i = inspect ?: return@AnimatedVisibility
+        Column(Modifier.fillMaxWidth().panel(RoundedCornerShape(26.dp), lit = Fold.Cyan).padding(Sp.x5)) {
+            Row(verticalAlignment = Alignment.Top) {
+                Column(Modifier.weight(1f)) {
+                    when (i) {
+                        is Inspect.Word -> WordCard(hub.chatMessages.getOrNull(i.msg)?.tokens?.getOrNull(i.tok))
+                        is Inspect.Layer -> LayerCard(i.layer, trace, hub.chatEntry())
+                        is Inspect.Neuron -> NeuronCard(i.layer, i.slot, trace, hub.chatEntry())
+                    }
+                }
+                RoundGlyph(Glyph.Close, "Close", size = 32.dp, onClick = close)
+            }
+        }
+    }
+}
+
+@Composable
+private fun WordCard(t: TokInfo?) {
+    if (t == null) { Text("That word has no record (older replies keep only the text).", style = Type.callout); return }
+    Overline("word")
+    Row(verticalAlignment = Alignment.Bottom) {
+        Text("“${wordOf(t.text)}”", style = Type.title1.copy(color = certainty(t.p)))
+        Spacer(Modifier.width(Sp.x3))
+        Text("${(t.p * 100).toInt()}% sure", style = Type.num.copy(fontSize = 15.sp, color = Fold.Ink2), modifier = Modifier.padding(bottom = 5.dp))
+    }
+    Spacer(Modifier.height(Sp.x3))
+    Overline("it nearly said")
+    val all = listOf(t.text to t.p) + t.alts
+    val top = all.maxOf { it.second }.coerceAtLeast(1e-6f)
+    for ((w, p) in all) {
+        val f by animateFloatAsState(p / top, spring(Spring.DampingRatioLowBouncy, Spring.StiffnessLow), label = "alt")
+        Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(wordOf(w).ifEmpty { "␣" }, style = Type.callout.copy(color = if (w == t.text) Fold.Ink else Fold.Ink2, fontWeight = FontWeight(if (w == t.text) 650 else 450)),
+                modifier = Modifier.width(96.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Box(Modifier.weight(1f).height(8.dp).clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = .06f))) {
+                Box(Modifier.fillMaxHeight().fillMaxWidth(f.coerceIn(.02f, 1f)).clip(RoundedCornerShape(50))
+                    .background(if (w == t.text) Fold.gradH else Brush.horizontalGradient(listOf(Fold.Ink3, Fold.Ink2))))
+            }
+            Text("%.0f%%".format(p * 100), style = Type.code, modifier = Modifier.width(44.dp).padding(start = 8.dp))
+        }
+    }
+    val tr = t.trace ?: return
+    Spacer(Modifier.height(Sp.x4))
+    Overline("layers that chose it")
+    DlaBars(tr, Modifier.fillMaxWidth().height(54.dp).padding(top = 6.dp))
+    val tops = tr.topLayers(3).filter { tr.dla[it] > 0f }
+    if (tops.isNotEmpty()) Text("Strongest push: " + tops.joinToString(", ") { "layer ${it + 1}" } +
+        ". Bars show each layer's direct effect on this word's score (gold for, pink against).", style = Type.caption, modifier = Modifier.padding(top = 6.dp))
+    val att = tr.topAttended(4).filter { it.first.isNotBlank() }
+    if (att.isNotEmpty()) {
+        Spacer(Modifier.height(Sp.x3))
+        Overline("it looked back at")
+        Text(att.joinToString("   ") { "“${wordOf(it.first)}” ${(it.second * 100).toInt()}%" }, style = Type.callout.copy(color = WebInk.Attn), modifier = Modifier.padding(top = 4.dp))
+    }
+}
+
+@Composable
+private fun DlaBars(tr: TokenTrace, modifier: Modifier) {
+    androidx.compose.foundation.Canvas(modifier) {
+        val n = tr.layers
+        val m = (0 until n).maxOf { abs(tr.dla[it]) }.coerceAtLeast(1e-6f)
+        val bw = size.width / n
+        val mid = size.height / 2
+        for (l in 0 until n) {
+            val v = tr.dla[l] / m
+            val hh = abs(v) * (mid - 2f)
+            val c = if (v >= 0) WebInk.Gold else WebInk.Neg
+            drawRoundRect(c.copy(alpha = .35f + .65f * abs(v)), androidx.compose.ui.geometry.Offset(l * bw + bw * .18f, if (v >= 0) mid - hh else mid),
+                androidx.compose.ui.geometry.Size(bw * .64f, hh.coerceAtLeast(1.5f)), androidx.compose.ui.geometry.CornerRadius(3f))
+        }
+        drawLine(Color.White.copy(alpha = .15f), androidx.compose.ui.geometry.Offset(0f, mid), androidx.compose.ui.geometry.Offset(size.width, mid), 1f)
+    }
+}
+
+private fun layerWhat(kind: Int) = if (kind == 0)
+    "Full attention: looks back at every earlier word and pulls in what matters for the next one. The threads under the web show where it looked."
+else "Linear attention (Gated DeltaNet): instead of looking back at each word, it keeps a running memory that it updates word by word. Fast and small, but it has no per-word weights, so it draws no threads."
+
+@Composable
+private fun LayerCard(l: Int, tr: TokenTrace?, e: ModelEntry?) {
+    val kind = tr?.kinds?.getOrNull(l) ?: e?.let { TokenTrace.kindsOf(it).getOrNull(l) } ?: 0
+    Overline("layer ${l + 1} of ${tr?.layers ?: e?.layers ?: "?"}", color = WebInk.kind(kind))
+    Text(if (kind == 0) "Full attention" else "Linear attention", style = Type.title2, modifier = Modifier.padding(top = 2.dp))
+    Text(layerWhat(kind), style = Type.callout, modifier = Modifier.padding(top = Sp.x1))
+    Text("Then its MLP (${e?.inter ?: "?"} neurons) adds what it knows. The dots on the ring are the ones that fired hardest for this word.",
+        style = Type.callout, modifier = Modifier.padding(top = Sp.x1))
+    if (tr == null) return
+    Spacer(Modifier.height(Sp.x3))
+    Row(horizontalArrangement = Arrangement.spacedBy(Sp.x4)) {
+        Stat("push on word", "%+.2f".format(tr.dla[l]), "", Modifier.weight(1f))
+        Stat(if (kind == 0) "attention adds" else "memory adds", "%.1f".format(tr.mixer[l]), "", Modifier.weight(1f))
+        Stat("mlp adds", "%.1f".format(tr.mlp[l]), "", Modifier.weight(1f))
+    }
+    Text("Push: this layer's direct effect on the chosen word's score. Adds: size of what it wrote into the stream.",
+        style = Type.caption, modifier = Modifier.padding(top = Sp.x2))
+}
+
+@Composable
+private fun NeuronCard(l: Int, slot: Int, tr: TokenTrace?, e: ModelEntry?) {
+    if (tr == null || slot !in 0 until tr.k) { LayerCard(l, tr, e); return }
+    val id = tr.neurons[l * tr.k + slot]; val a = tr.acts[l * tr.k + slot]
+    Overline("neuron", color = WebInk.kind(tr.kinds[l]))
+    Text("#$id in layer ${l + 1}", style = Type.title2, modifier = Modifier.padding(top = 2.dp))
+    Row(Modifier.padding(top = Sp.x3), horizontalArrangement = Arrangement.spacedBy(Sp.x4)) {
+        Stat("fired", "%+.2f".format(a), "", Modifier.weight(1f))
+        Stat("rank in layer", "${slot + 1}", "of ${e?.inter ?: "?"}", Modifier.weight(1f))
+    }
+    Text("One of the MLP units in this layer: it multiplies a gate by a value and writes the result into the stream. " +
+        "This is its real output for “${wordOf(tr.text)}”. A single neuron rarely means one thing on its own.",
+        style = Type.callout, modifier = Modifier.padding(top = Sp.x3))
+}
+

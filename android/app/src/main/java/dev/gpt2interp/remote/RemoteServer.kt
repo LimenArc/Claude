@@ -72,7 +72,7 @@ class RemoteServer(
         return try {
             when {
                 !path.startsWith("/api/") -> staticFile(path)
-                path == "/api/hello" -> json(Response.Status.OK, JSONObject().put("app", "Fold Lab").put("needCode", true))
+                path == "/api/hello" -> json(Response.Status.OK, JSONObject().put("app", "Fold Lab Next").put("needCode", true))
                 path == "/api/login" && s.method == Method.POST -> login(s, remote, internet)
                 else -> {
                     val session = auth.check(s.headers["x-lab-token"])
@@ -127,7 +127,7 @@ class RemoteServer(
             .put("phone", i.phone)
             .put("queue", waiting.get())
             .put("people", auth.activeCount())
-            .put("chat", JSONObject().put("ready", i.chatReady).put("model", i.chatModel ?: JSONObject.NULL))
+            .put("chat", JSONObject().put("ready", i.chatReady).put("model", i.chatModel ?: JSONObject.NULL).put("kinds", JSONArray(i.chatKinds)))
             .put("lab", JSONObject().put("ready", i.labReady).put("model", i.labModel).put("layers", i.layers).put("heads", i.heads).put("neurons", i.neurons))
             .put("dials", JSONArray(i.dials.map { JSONObject().put("id", it.id).put("left", it.left).put("right", it.right) }))
             .put("concepts", JSONArray(i.concepts.map { JSONObject().put("id", it.id).put("emoji", it.emoji).put("label", it.label) }))
@@ -149,7 +149,7 @@ class RemoteServer(
         return sse(token) { emit, cancelled ->
             val done = backend.chat(req, { pc ->
                 emit(JSONObject().put("t", pc.text).put("c", pc.concept ?: JSONObject.NULL).put("p", round(pc.p, 3))
-                    .put("a", scored(pc.nearMisses)))
+                    .put("a", scored(pc.nearMisses)).apply { pc.web?.let { put("web", it) } })
             }, cancelled)
             emit(JSONObject().put("done", true).put("tps", done.tokensPerSecond).put("about", JSONArray(done.about)))
         }
@@ -340,7 +340,7 @@ class RemoteServer(
     }
 
     private val mime = mapOf("html" to "text/html; charset=utf-8", "js" to "text/javascript; charset=utf-8", "css" to "text/css; charset=utf-8",
-        "svg" to "image/svg+xml", "webmanifest" to "application/manifest+json", "png" to "image/png", "json" to "application/json")
+        "svg" to "image/svg+xml", "woff2" to "font/woff2", "webmanifest" to "application/manifest+json", "png" to "image/png", "json" to "application/json")
 
     private fun staticFile(path: String): Response {
         val name = if (path == "/" || path.isEmpty()) "index.html" else path.removePrefix("/")

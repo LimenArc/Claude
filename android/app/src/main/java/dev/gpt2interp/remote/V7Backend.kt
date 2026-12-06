@@ -57,6 +57,7 @@ class V7Backend(
             labReady = labReady(), labModel = "GPT-2 small", layers = 12, heads = 12, neurons = 3072,
             dials = dials, concepts = concepts,
             vitals = VitalsReader.read(ctx, hub.liveSpeed, lock.isLocked),
+            chatKinds = hub.webKinds()?.toList() ?: emptyList(),
         )
     }
 
@@ -67,9 +68,9 @@ class V7Backend(
         // through a queue, so a slow network never holds up the Fold's screen.
         val queue = LinkedBlockingQueue<Any>()
         val done = Any()
-        val sink = LmHub.GuestSink(req.peek, cancelled) { piece, info, c ->
+        val sink = LmHub.GuestSink(req.peek, cancelled) { piece, info, c, trace ->
             val concept = if (c >= 0) concepts.getOrNull(c)?.id else null
-            queue.put(ChatPiece(piece, info.p, info.alts.map { Scored(it.first, it.second) }, concept))
+            queue.put(ChatPiece(piece, info.p, info.alts.map { Scored(it.first, it.second) }, concept, trace?.toJson()))
         }
         val history = req.messages.map { (it.role == "user") to it.text }
         val job = CoroutineScope(Dispatchers.Main).launch {

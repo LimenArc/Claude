@@ -7,21 +7,21 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="Fold Lab">
+<meta name="apple-mobile-web-app-title" content="Fold Lab Next">
 <meta name="referrer" content="no-referrer">
-<title>Fold Lab</title>
+<title>Fold Lab Next</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon.svg">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<div class="aurora" aria-hidden="true"><i class="a1"></i><i class="a2"></i><i class="a3"></i></div>
+<div class="sky" aria-hidden="true"></div>
 
 <!-- ============ Sign in ============ -->
 <section id="gate" class="gate">
   <div class="orb" aria-hidden="true"><span></span><span></span><span></span></div>
-  <h1 class="brand">Fold <b>Lab</b></h1>
+  <h1 class="brand">Fold <b>Lab</b> <small>Next</small></h1>
   <p class="sub">A language model running on a Galaxy Fold.<br>Enter the code shown on the phone.</p>
   <form id="codeForm" class="code" autocomplete="off">
     <input id="codeInput" inputmode="numeric" pattern="[0-9]*" maxlength="6" aria-label="Access code" autocomplete="one-time-code">
@@ -33,50 +33,61 @@
 <!-- ============ App ============ -->
 <main id="app" class="app hidden">
   <header class="top">
-    <div class="brand-sm">Fold <b>Lab</b></div>
+    <div class="brand-sm"><svg viewBox="0 0 24 24" class="mark"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="4"/></svg>Fold Lab <small>Next</small></div>
     <button id="statusChip" class="chip status" type="button"><i class="dot"></i><span>Connecting</span></button>
   </header>
 
-  <!-- Chat -->
-  <section id="tab-chat" class="tab active">
-    <div id="chatLog" class="chat-log">
-      <div id="chatEmpty" class="empty">
-        <div class="hello">Hi. I'm running <b class="glow">on a phone.</b></div>
-        <div class="muted">Ask me anything, or tap one to start.</div>
-        <div class="starters">
-          <button class="starter" data-say="Tell me a joke">😂 Tell me a joke</button>
-          <button class="starter" data-say="Help me write a text to a friend saying I'm running late">✍️ Help me write a text</button>
-          <button class="starter" data-say="Explain how a rainbow works, simply">💡 Explain something simple</button>
-          <button class="starter" data-say="Give me three easy dinner ideas">🍝 Dinner ideas</button>
+  <!-- Live: the network is the hero, the conversation sits under it -->
+  <section id="tab-chat" class="tab live active">
+    <div id="stage" class="stage">
+      <canvas id="webCanvas" class="web" aria-label="The model's layers, live"></canvas>
+      <div class="stage-top">
+        <div class="now"><i id="liveDot" class="dot"></i><b id="modelName">Fold</b></div>
+        <div id="webCaption" class="cap">layer pattern · waiting for a word</div>
+      </div>
+      <button id="webExpand" class="icon-btn" type="button" aria-label="Full screen web"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+      <div id="vitals" class="stats" aria-label="The Fold right now">
+        <div class="stat"><span class="k">speed</span><b><span id="vSpeed">–</span><small>tok/s</small></b><canvas id="sparkSpeed" class="spark"></canvas></div>
+        <div class="stat"><span class="k">memory</span><b><span id="vRam">–</span><small>GB</small></b><canvas id="sparkRam" class="spark"></canvas></div>
+        <div class="stat"><span class="k">Fold free</span><b><span id="vFree">–</span><small>GB</small></b><i class="vbar"><i id="vRamBar"></i></i></div>
+      </div>
+      <div class="legend"><i class="lg lin"></i>linear <i class="lg att"></i>attention <i class="lg gold"></i>pushed the word</div>
+    </div>
+    <div class="convo">
+      <div id="chatLog" class="chat-log">
+        <div id="chatEmpty" class="empty">
+          <div class="hello">Ask it anything.</div>
+          <div class="muted">Every word fires through the web above, from the real numbers inside the model on the Fold.</div>
+          <div class="starters">
+            <button class="starter" data-say="Tell me a joke">Tell me a joke</button>
+            <button class="starter" data-say="Explain in simple words why the sky is blue">Why is the sky blue?</button>
+            <button class="starter" data-say="Help me write a short, friendly text to a friend asking if they want to get coffee this weekend">Write a text to a friend</button>
+            <button class="starter" data-say="Give me three quick dinner ideas">Three dinner ideas</button>
+          </div>
         </div>
       </div>
-    </div>
-    <div class="composer-wrap">
-      <div id="vitals" class="vitals glass" aria-label="The Fold right now">
-        <div class="vc"><span class="vk">App memory</span><b id="vRam">…</b></div>
-        <div class="vc"><span class="vk">Fold RAM free</span><b id="vFree">…</b><i class="vbar"><i id="vRamBar"></i></i></div>
-        <div class="vc"><span class="vk">Words / sec</span><b id="vSpeed">idle</b><i class="vbar"><i id="vSpeedBar" class="hot"></i></i></div>
+      <div class="composer-wrap">
+        <div class="tools-row">
+          <button id="speakBtn" class="pill" type="button" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z"/><path class="on" d="M16 9a4 4 0 010 6M18.5 6.5a8 8 0 010 11"/></svg><span>Voice</span></button>
+          <button id="glassBtn" class="pill" type="button" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg><span>Glass</span></button>
+          <button id="dialsBtn" class="pill" type="button"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg><span>Dials</span> <span id="dialsBadge" class="badge hidden"></span></button>
+          <button id="peekBtn" class="pill" type="button" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M12 3l2.2 6.3L21 12l-6.8 2.7L12 21l-2.2-6.3L3 12l6.8-2.7z"/></svg><span>Peek</span></button>
+          <button id="newChatBtn" class="pill ghost" type="button" aria-label="New chat" title="New chat"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+        </div>
+        <form id="chatForm" class="composer">
+          <textarea id="chatInput" rows="1" placeholder="Message" enterkeyhint="send"></textarea>
+          <button id="micBtn" class="mic hidden" type="button" aria-label="Talk"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/></svg></button>
+          <button id="sendBtn" class="send" type="submit" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
+        </form>
       </div>
-      <div class="tools-row">
-        <button id="speakBtn" class="pill" type="button" aria-pressed="true">🔊 Voice</button>
-        <button id="peekBtn" class="pill" type="button" aria-pressed="false">🧠 Peek</button>
-        <button id="dialsBtn" class="pill" type="button">🎛️ Dials <span id="dialsBadge" class="badge hidden"></span></button>
-        <button id="glassBtn" class="pill" type="button" aria-pressed="true">🔍 Glass</button>
-        <button id="newChatBtn" class="pill ghost" type="button" aria-label="New chat" title="New chat">＋</button>
-      </div>
-      <form id="chatForm" class="composer">
-        <textarea id="chatInput" rows="1" placeholder="Message the Fold…" enterkeyhint="send"></textarea>
-        <button id="micBtn" class="mic hidden" type="button" aria-label="Talk">🎙️</button>
-        <button id="sendBtn" class="send" type="submit" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M4 12l15-7-5 15-3-6-7-2z"/></svg></button>
-      </form>
     </div>
   </section>
 
   <!-- Play -->
   <section id="tab-play" class="tab">
     <div class="scroll">
-      <h2 class="h">Play with its <b class="glow">brain</b></h2>
-      <p class="muted lead">Each card sets up a real experiment on the model's insides. Tap one to try it.</p>
+      <h2 class="h">Change its mind.</h2>
+      <p class="muted lead">Each experiment turns a dial inside the model, then asks it something. Watch the web as it answers.</p>
       <div id="playCards" class="cards"></div>
     </div>
   </section>
@@ -84,7 +95,7 @@
   <!-- Lab -->
   <section id="tab-lab" class="tab">
     <div class="scroll">
-      <h2 class="h">Research <b class="glow">lab</b> <span class="tag">GPT-2 small</span></h2>
+      <h2 class="h">Research lab <span class="tag">GPT-2 small</span></h2>
       <form id="labForm" class="glass prompt-card">
         <textarea id="labPrompt" rows="2" placeholder="Type a prompt to look inside">When Mary and John went to the store, John gave a drink to</textarea>
         <div class="row">
@@ -171,10 +182,10 @@
   </section>
 
   <nav class="tabbar">
-    <button data-tab="chat" class="active"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H8l-4 4z"/></svg><span>Chat</span></button>
-    <button data-tab="play"><svg viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></svg><span>Play</span></button>
-    <button data-tab="lab"><svg viewBox="0 0 24 24"><path d="M9 3h6M10 3v6l-5 9a2 2 0 002 3h10a2 2 0 002-3l-5-9V3"/></svg><span>Lab</span></button>
-    <button data-tab="brain"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="8"/><path d="M12 4v5M12 15v5M4 12h5M15 12h5"/></svg><span>Brain</span></button>
+    <button data-tab="chat" class="active"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><ellipse cx="12" cy="12" rx="9" ry="4"/><ellipse cx="12" cy="12" rx="4" ry="9"/></svg><span>Live</span></button>
+    <button data-tab="play"><svg viewBox="0 0 24 24"><path d="M9 3h6M10 3v6l-5 9a2 2 0 002 3h10a2 2 0 002-3l-5-9V3"/></svg><span>Experiments</span></button>
+    <button data-tab="lab"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-8M22 20H2"/></svg><span>Lab</span></button>
+    <button data-tab="brain"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="8"/><path d="M12 4v5M12 15v5M4 12h5M15 12h5"/></svg><span>GPT-2</span></button>
   </nav>
 </main>
 
@@ -194,7 +205,7 @@
 <div id="wordSheet" class="sheet hidden" role="dialog" aria-modal="true" aria-labelledby="wordTitle">
   <div class="sheet-card glass">
     <div class="grab"></div>
-    <div class="card-h"><span id="wordTitle" class="mono">word</span><button id="wordClose" class="pill ghost" type="button">Done</button></div>
+    <div class="card-h"><span id="wordTitle" class="word-title">word</span><button id="wordClose" class="pill ghost" type="button">Done</button></div>
     <div id="wordBody"></div>
   </div>
 </div>
@@ -209,6 +220,7 @@
 </div>
 
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script src="web3d.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
