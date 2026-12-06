@@ -7,9 +7,9 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="Fold Lab Next">
+<meta name="apple-mobile-web-app-title" content="Fold Lab">
 <meta name="referrer" content="no-referrer">
-<title>Fold Lab Next</title>
+<title>Fold Lab</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon.svg">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
@@ -21,7 +21,7 @@
 <!-- ============ Sign in ============ -->
 <section id="gate" class="gate">
   <div class="orb" aria-hidden="true"><span></span><span></span><span></span></div>
-  <h1 class="brand">Fold <b>Lab</b> <small>Next</small></h1>
+  <h1 class="brand">Fold <b>Lab</b> <small>v8</small></h1>
   <p class="sub">A language model running on a Galaxy Fold.<br>Enter the code shown on the phone.</p>
   <form id="codeForm" class="code" autocomplete="off">
     <input id="codeInput" inputmode="numeric" pattern="[0-9]*" maxlength="6" aria-label="Access code" autocomplete="one-time-code">
@@ -33,7 +33,7 @@
 <!-- ============ App ============ -->
 <main id="app" class="app hidden">
   <header class="top">
-    <div class="brand-sm"><svg viewBox="0 0 24 24" class="mark"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="4"/></svg>Fold Lab <small>Next</small></div>
+    <div class="brand-sm"><svg viewBox="0 0 24 24" class="mark"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="4"/></svg>Fold Lab <small>v8</small></div>
     <button id="statusChip" class="chip status" type="button"><i class="dot"></i><span>Connecting</span></button>
   </header>
 
@@ -46,13 +46,13 @@
         <div id="webCaption" class="cap">layer pattern · waiting for a word</div>
       </div>
       <button id="webExpand" class="icon-btn" type="button" aria-label="Full screen web"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
-      <div id="vitals" class="stats" aria-label="The Fold right now">
+      <div class="legend"><span id="lgLin"><i class="lg lin"></i>linear </span><i class="lg att"></i>attention <i class="lg gold"></i>pushed the word</div>
+    </div>
+    <div id="vitals" class="stats" aria-label="The Fold right now">
         <div class="stat"><span class="k">speed</span><b><span id="vSpeed">–</span><small>tok/s</small></b><canvas id="sparkSpeed" class="spark"></canvas></div>
         <div class="stat"><span class="k">memory</span><b><span id="vRam">–</span><small>GB</small></b><canvas id="sparkRam" class="spark"></canvas></div>
         <div class="stat"><span class="k">Fold free</span><b><span id="vFree">–</span><small>GB</small></b><i class="vbar"><i id="vRamBar"></i></i></div>
       </div>
-      <div class="legend"><i class="lg lin"></i>linear <i class="lg att"></i>attention <i class="lg gold"></i>pushed the word</div>
-    </div>
     <div class="convo">
       <div id="chatLog" class="chat-log">
         <div id="chatEmpty" class="empty">

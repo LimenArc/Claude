@@ -39,7 +39,7 @@ const Web3D = (() => {
   function project(areaW, areaH) {
     const g = geo, cy0 = Math.cos(cam.yaw), sy0 = Math.sin(cam.yaw), cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
     const cr = Math.cos(cam.roll), sr = Math.sin(cam.roll);
-    const f = Math.min(areaW * .86 * CAM / (LEN + 2), areaH * .8 * CAM / (2 * R + 1.4)) * cam.zoom, cx = areaW / 2, cy = areaH / 2;
+    const top = areaH > 200 ? 34 : 0, f = Math.min(areaW * .8 * CAM / (LEN + 2), (areaH - top) * .78 * CAM / (2 * R + 1.4)) * cam.zoom, cx = areaW / 2, cy = top + (areaH - top) / 2;
     const out = [0, 0, 0];
     const put = (x, y, z) => {
       const x1 = x * cy0 - z * sy0, z1 = x * sy0 + z * cy0, y2 = y * cp - z1 * sp, z2 = y * sp + z1 * cp, k = f / (CAM + z2);
@@ -102,7 +102,7 @@ const Web3D = (() => {
         ctx.globalCompositeOperation = 'source-over';
       }
       // ambient units
-      ctx.fillStyle = 'rgba(255,255,255,.16)';
+      ctx.fillStyle = 'rgba(255,255,255,.09)';
       for (let i = 0; i < AMB; i++) {
         const o = o0 + Math.floor(i * RING / AMB) * 3, f = .55 + .4 * hash01(l * 97 + i, 3);
         ctx.fillRect(g.cx[l] + (g.pr[o] - g.cx[l]) * f - .8, g.cy[l] + (g.pr[o + 1] - g.cy[l]) * f - .8, 1.6, 1.6);
@@ -110,12 +110,12 @@ const Web3D = (() => {
     }
     // neurons
     if (g.has) for (const n of g.n) {
-      if (n.s < .06) continue;
+      if (n.s < .06 || (n.j >= 6 && L > 16 && W < 700)) continue;
       const wv = wave(n.l), inten = Math.min(1, n.s * (.55 + .45 * g.act[n.l]) + wv * .6 * n.s);
       const col = mixW(n.neg ? INK.neg : kindInk(kinds[n.l]), Math.min(.8, .25 + .5 * wv)), r = 1.6 + 3.6 * n.s;
       ctx.globalCompositeOperation = 'lighter';
       if (n.j < 10) { ctx.strokeStyle = rgba(col, .1 + .28 * inten); ctx.lineWidth = .8; ctx.beginPath(); ctx.moveTo(n.sx, n.sy); ctx.lineTo(g.cx[n.l], g.cy[n.l]); ctx.stroke(); }
-      ctx.fillStyle = rgba(col, .22 * inten); ctx.beginPath(); ctx.arc(n.sx, n.sy, r * 3.2, 0, 7); ctx.fill();
+      ctx.fillStyle = rgba(col, .13 * inten); ctx.beginPath(); ctx.arc(n.sx, n.sy, r * 2.3, 0, 7); ctx.fill();
       ctx.globalCompositeOperation = 'source-over';
       ctx.fillStyle = rgba(col, .55 + .45 * inten); ctx.beginPath(); ctx.arc(n.sx, n.sy, r * .62, 0, 7); ctx.fill();
     }
