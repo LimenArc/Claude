@@ -41,12 +41,16 @@ data class BackendInfo(
     val dials: List<Dial>,
     val concepts: List<Concept>,
     val vitals: Vitals,
+    /** Chat model's layer kinds (0 = full attention, 1 = linear attention), so the page can draw the web before any word. */
+    val chatKinds: List<Int> = emptyList(),
 )
 
 /** Live numbers for the glass box panel. Memory in megabytes; -1 when unknown. */
 data class Vitals(val appRamMb: Int, val freeRamMb: Int, val totalRamMb: Int, val tokensPerSecond: Float, val busy: Boolean)
 
-data class ChatPiece(val text: String, val p: Float, val nearMisses: List<Scored>, val concept: String?)
+data class ChatPiece(val text: String, val p: Float, val nearMisses: List<Scored>, val concept: String?,
+                     /** The neural web for this word (engine trace), already as JSON for the page. */
+                     val web: org.json.JSONObject? = null)
 
 data class Dial(val id: String, val left: String, val right: String)
 data class Concept(val id: String, val emoji: String, val label: String)

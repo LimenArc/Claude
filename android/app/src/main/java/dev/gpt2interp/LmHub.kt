@@ -2,6 +2,10 @@ package dev.gpt2interp
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.os.Environment
+import android.provider.Settings
 import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -34,22 +38,25 @@ val SUPPORTED_ARCHS = setOf("LlamaForCausalLM", "Qwen2ForCausalLM", "Qwen3ForCau
 /** Qwen3.5: hybrid Gated DeltaNet + gated attention. Text only here (the vision tower is not loaded). */
 fun isQwen35(arch: String) = arch.startsWith("Qwen3_5")
 
-data class TokInfo(val text: String, val p: Float, val alts: List<Pair<String, Float>>)
+data class TokInfo(val text: String, val p: Float, val alts: List<Pair<String, Float>>, val trace: TokenTrace? = null)
 data class PeekTok(val text: String, val concept: Int)
 data class ChatMsg(val user: Boolean, val thinking: String, val text: String, val stats: String = "", val done: Boolean = true,
                    val label: String = "", val tokens: List<TokInfo> = emptyList(), val peek: List<PeekTok> = emptyList())
 data class TaskState(val label: String, val progress: Float? = null, val done: Long = 0L, val total: Long = 0L)
 
-/** A model installed on the phone (filesDir/models/<id>/meta.json). */
+/** A model installed on the phone (<models dir>/<id>/meta.json; the models dir is shared by both apps when allowed). */
 data class ModelEntry(
     val id: String, val repo: String, val label: String, val files: List<String>, val params: Long, val dtype: String,
     val arch: String, val cfg: FloatArray, val eos: List<Int>, val template: String, val think: Boolean, val tokenizer: String,
     val layers: Int, val hidden: Int, val inter: Int, val heads: Int, val kvHeads: Int, val headDim: Int, val vocab: Int, val maxCtx: Int,
     /** Layers that keep a KV cache (Qwen3.5: one in four; the rest carry a small fixed-size state). */
     val attnLayers: Int = layers,
+    /** Byte size and SHA-256 of each weight file, checked when the app finds the model (empty for older installs). */
+    val sizes: List<Long> = emptyList(),
+    val sha: List<String> = emptyList(),
 ) {
     val hybrid: Boolean get() = isQwen35(arch)
-    fun dir(root: File) = File(root, "models/$id")
+    fun dir(models: File) = File(models, id)
     fun need(ctx: Int) = Estimator.need(params, dtype, layers, kvHeads, headDim, hidden, inter, heads, vocab, ctx, kvLayers = attnLayers)
     val sizeLabel: String get() = if (params >= 1e9) "%.1fB".format(params / 1e9) else "${params / 1_000_000}M"
     fun toJson() = JSONObject().apply {
@@ -58,6 +65,8 @@ data class ModelEntry(
         put("think", think); put("tokenizer", tokenizer); put("layers", layers); put("hidden", hidden); put("inter", inter)
         put("heads", heads); put("kvHeads", kvHeads); put("headDim", headDim); put("vocab", vocab); put("maxCtx", maxCtx)
         put("attnLayers", attnLayers)
+        if (sizes.size == files.size) put("sizes", JSONArray(sizes))
+        if (sha.size == files.size) put("sha", JSONArray(sha))
     }
     companion object {
         fun fromJson(o: JSONObject) = ModelEntry(
@@ -68,6 +77,8 @@ data class ModelEntry(
             o.getString("tokenizer"), o.getInt("layers"), o.getInt("hidden"), o.getInt("inter"), o.getInt("heads"),
             o.getInt("kvHeads"), o.getInt("headDim"), o.getInt("vocab"), o.optInt("maxCtx", 4096),
             o.optInt("attnLayers", o.getInt("layers")),
+            o.optJSONArray("sizes")?.let { a -> List(a.length()) { a.getLong(it) } } ?: emptyList(),
+            o.optJSONArray("sha")?.let { a -> List(a.length()) { a.getString(it) } } ?: emptyList(),
         )
 
         /** Builds an entry from a Hugging Face config.json. */
@@ -141,6 +152,99 @@ private val DRAFT_QUESTIONS = listOf(
 
 class LmHub(private val app: Application, private val scope: CoroutineScope, private val lock: Mutex) {
     private val root: File = app.filesDir
+    private val internalModels = File(root, "models")
+
+    // ================================================================ where models live
+    /**
+     * With "All files access" allowed, models live in a shared folder (Internal storage/FoldLab/models) that survives an
+     * uninstall and is used by both Fold Lab apps. Without it they stay in the app's private storage.
+     */
+    val sharedDir: File = File(Environment.getExternalStorageDirectory(), "FoldLab/models")
+    var shared by mutableStateOf(sharedAllowed()); private set
+    fun sharedAllowed() = Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()
+    val modelsDir: File get() = if (shared) sharedDir else internalModels
+    /** Opens the system page where the user allows "All files access" for this app. */
+    fun sharedSettingsIntent(): Intent =
+        Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + app.packageName))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    var sharedAsked by mutableStateOf(prefs.getBoolean("shared_asked", false)); private set
+    fun markSharedAsked() { sharedAsked = true; prefs.edit().putBoolean("shared_asked", true).apply() }
+
+    /** Called on start and whenever the app comes back to the front (the user may have just allowed it). */
+    fun checkShared() {
+        val now = sharedAllowed()
+        if (now != shared) { shared = now }
+        if (shared) { sharedDir.mkdirs(); moveInternalToShared() }
+        refreshInstalled()
+        verifyFound()
+    }
+
+    /** Moves models downloaded before sharing was allowed into the shared folder, so they survive a reinstall. */
+    private fun moveInternalToShared() {
+        if (taskJob?.isActive == true) return
+        val dirs = internalModels.listFiles()?.filter { File(it, "meta.json").exists() } ?: return
+        if (dirs.isEmpty()) return
+        taskJob = scope.launch {
+            taskError = null
+            try {
+                lock.withLock {
+                    unload()
+                    val total = dirs.sumOf { d -> d.listFiles()?.sumOf { it.length() } ?: 0L }.coerceAtLeast(1L)
+                    var done = 0L
+                    for (d in dirs) {
+                        val dst = File(sharedDir, d.name)
+                        if (File(dst, "meta.json").exists()) { d.deleteRecursively(); continue }   // the other app already has it
+                        dst.mkdirs()
+                        for (f in d.listFiles() ?: emptyArray()) {
+                            if (f.name == "meta.json") continue
+                            val out = File(dst, f.name + ".part")
+                            withContext(Dispatchers.IO) {
+                                f.inputStream().use { inp -> out.outputStream().use { o ->
+                                    val buf = ByteArray(1 shl 20); var n: Int
+                                    while (inp.read(buf).also { n = it } > 0) {
+                                        o.write(buf, 0, n); done += n
+                                        task = TaskState("Moving your models to the shared folder (one time)…", done.toFloat() / total, done, total)
+                                    }
+                                } }
+                            }
+                            require(out.length() == f.length()) { "Copy of ${f.name} came out short." }
+                            out.renameTo(File(dst, f.name))
+                        }
+                        File(d, "meta.json").copyTo(File(dst, "meta.json"), overwrite = true)   // last, so a half-copied model is never listed
+                        d.deleteRecursively()
+                    }
+                }
+            } catch (x: CancellationException) { throw x } catch (x: Exception) {
+                taskError = "Could not move models to the shared folder: ${x.message}"
+            } finally { task = null; refreshInstalled() }
+        }
+    }
+
+    /**
+     * Checks models this install has not seen before (for example, downloaded by the other app or before a reinstall):
+     * every weight file must have its recorded size, then its SHA-256 is checked once in the background.
+     */
+    private fun verifyFound() {
+        if (taskJob?.isActive == true) return
+        val seen = prefs.getStringSet("verified", emptySet())!!
+        val todo = installed.filter { it.id !in seen && it.sha.size == it.files.size && !DebugShots.skipWelcome }
+        if (todo.isEmpty()) return
+        taskJob = scope.launch {
+            try {
+                for (e in todo) {
+                    val bad = e.files.withIndex().firstOrNull { (i, f) ->
+                        val file = File(e.dir(modelsDir), f)
+                        ModelFiles.sha256(file) { task = TaskState("Checking ${e.label} (one time, nothing to download)…", it) } != e.sha[i]
+                    }
+                    if (bad != null) {
+                        File(e.dir(modelsDir), bad.value).delete()
+                        taskError = "${e.label}: ${bad.value} was damaged and has been removed. Download it again to repair."
+                    }
+                    prefs.edit().putStringSet("verified", prefs.getStringSet("verified", emptySet())!! + e.id).apply()
+                }
+            } finally { task = null; refreshInstalled() }
+        }
+    }
     private val prefs = app.getSharedPreferences("lmhub", Context.MODE_PRIVATE)
 
     // ================================================================ device
@@ -169,9 +273,11 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
 
     fun refreshInstalled() {
         migrateLegacy()
-        val list = File(root, "models").listFiles()?.mapNotNull { d ->
+        // A model counts only when every weight file is there at its recorded size (files are renamed into place only
+        // after their SHA-256 matched, so a present file is a checked file). Models this app can't run are skipped.
+        val list = modelsDir.listFiles()?.mapNotNull { d ->
             runCatching { ModelEntry.fromJson(JSONObject(File(d, "meta.json").readText())) }.getOrNull()
-                ?.takeIf { e -> e.files.all { File(d, it).exists() } }
+                ?.takeIf { e -> e.arch in SUPPORTED_ARCHS && e.files.withIndex().all { (i, f) -> File(d, f).let { it.exists() && (e.sizes.size != e.files.size || it.length() == e.sizes[i]) } } }
         }?.sortedBy { it.params } ?: emptyList()
         installed.clear(); installed += list
         if (DebugShots.skipWelcome && installed.isEmpty()) {
@@ -187,7 +293,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
     private fun migrateLegacy() {
         val qwenCfg = floatArrayOf(1_000_000f, 1e-6f, 0f, 1f, 1f, 4f, 8192f, 16f, 128f)
         fun legacy(id: String, repo: String, label: String, moves: List<Pair<String, String>>) {
-            val d = File(root, "models/$id")
+            val d = File(internalModels, id)
             val olds = moves.map { File(root, it.first) }
             if (File(d, "meta.json").exists() || olds.any { !it.exists() }) return
             d.mkdirs()
@@ -208,7 +314,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         scope.launch {
             lock.withLock {
                 if (loadedEntry?.id == e.id) unload()
-                e.dir(root).deleteRecursively()
+                e.dir(modelsDir).deleteRecursively()
             }
             refreshInstalled()
         }
@@ -220,9 +326,9 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         taskJob = scope.launch {
             taskError = null
             try {
-                val d = e.dir(root)
+                val d = e.dir(modelsDir)
                 val need = (e.params * 1.05).toLong() + 200_000_000L
-                require(root.usableSpace > need) { "Not enough free storage to compress (needs ${Estimator.gb(need)})." }
+                require(modelsDir.apply { mkdirs() }.usableSpace > need) { "Not enough free storage to compress (needs ${Estimator.gb(need)})." }
                 task = TaskState("Compressing ${e.label} to 8-bit (one time, a few minutes)…")
                 lock.withLock {
                     if (loadedEntry?.id == e.id) unload()
@@ -280,7 +386,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         taskJob = scope.launch {
             taskError = null
             val id = m.repo.replace("/", "--")
-            val d = File(root, "models/$id").apply { mkdirs() }
+            val d = File(modelsDir, id).apply { mkdirs() }
             try {
                 task = TaskState("Checking ${m.repo}…")
                 val info = withContext(Dispatchers.IO) { JSONObject(ModelFiles.fetchText("https://huggingface.co/api/models/${m.repo}?blobs=true", hfToken)) }
@@ -299,7 +405,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                 require(weights.isNotEmpty()) { "No .safetensors weights in this repository." }
                 val total = weights.sumOf { it.optLong("size", 0L) }
                 val extra = if (compressAfter) total / 2 else 0L
-                require(root.usableSpace > total + extra + 300_000_000L) { "Not enough free storage: needs about ${Estimator.gb(total + extra)}." }
+                require(modelsDir.apply { mkdirs() }.usableSpace > total + extra + 300_000_000L) { "Not enough free storage: needs about ${Estimator.gb(total + extra)}." }
                 File(d, "tokenizer.json").writeText(tokJson)
                 File(d, "config.json").writeText(config.toString())
                 var done = 0L
@@ -328,6 +434,9 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                 val dtype = m.dtype.ifEmpty { "BF16" }
                 val entry = ModelEntry.fromConfig(id, m.repo, m.repo.substringAfter("/"), weights.map { it.getString("rfilename") },
                     if (m.params > 0) m.params else total / 2, dtype, config, template, think, "tokenizer.json", listOfNotNull(endTok))
+                    .copy(sizes = weights.map { it.optLong("size", 0L) }, sha = weights.map { it.optJSONObject("lfs")?.optString("sha256") ?: "" }
+                        .takeIf { l -> l.all { it.isNotEmpty() } } ?: emptyList())
+                prefs.edit().putStringSet("verified", prefs.getStringSet("verified", emptySet())!! + id).apply()
                 File(d, "meta.json").writeText(entry.toJson().toString())
                 refreshInstalled()
                 if (compressAfter) { task = null; taskJob = null; compress(entry); return@launch }
@@ -354,7 +463,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                     val size = withContext(Dispatchers.IO) { cr.openFileDescriptor(u, "r")?.use { it.statSize } ?: -1L }
                     val cands = QwenFiles.VARIANTS.flatMap { v -> v.shards.map { v to it } }.filter { it.second.size == size }
                     require(cands.isNotEmpty()) { "File ${n + 1} is not a Qwen3-1.7B file (${size / 1_000_000} MB). Was the download finished?" }
-                    require(root.usableSpace > size + 100_000_000L) { "Not enough free storage to copy a ${size / 1_000_000} MB file." }
+                    require(modelsDir.apply { mkdirs() }.usableSpace > size + 100_000_000L) { "Not enough free storage to copy a ${size / 1_000_000} MB file." }
                     val label = "Copying file ${n + 1} of ${uris.size}…"
                     task = TaskState(label, 0f)
                     withContext(Dispatchers.IO) {
@@ -394,7 +503,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
             val map = HashMap<String, Int>(); for (k in sp.keys()) map[k] = sp.getInt(k)
             Gpt2Tokenizer(app.assets.open("qwen_vocab.json").reader().readText(), app.assets.open("qwen_merges.txt").reader().readText(),
                 Gpt2Tokenizer.QWEN_PATTERN, map, nfc = true)
-        } else HfTokenizer(File(e.dir(root), e.tokenizer).readText())
+        } else HfTokenizer(File(e.dir(modelsDir), e.tokenizer).readText())
     }
 
     /** Loads e (if not already loaded) with the largest context that fits the memory budget. Caller holds the lock. */
@@ -409,7 +518,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         tok = loadTokenizer(e)
         val h = withContext(Engine.dispatcher) {
             val h = Native.lmCreate()
-            val err = Native.lmLoad(h, e.files.map { File(e.dir(root), it).absolutePath }.toTypedArray(), ctx, e.cfg)
+            val err = Native.lmLoad(h, e.files.map { File(e.dir(modelsDir), it).absolutePath }.toTypedArray(), ctx, e.cfg)
             if (err.isNotEmpty()) { Native.lmDestroy(h); throw IllegalStateException(err) }
             h
         }
@@ -466,6 +575,16 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
     fun toggleGlass() { showConfidence = !showConfidence; prefs.edit().putBoolean("glass", showConfidence).apply() }
     var liveBrain by mutableStateOf<List<FloatArray>?>(null); private set
     var liveToken by mutableStateOf(""); private set
+    /** The neural web: the trace of the word being written right now, and of every word of the reply so far. */
+    var liveTrace by mutableStateOf<TokenTrace?>(null); private set
+    val replyTraces = mutableStateListOf<TokenTrace>()
+    /** Bumps on every new word, so the web can fire a pulse. */
+    var tracePulse by mutableIntStateOf(0); private set
+    /** Model the web is drawn for (layer kinds before the first word). */
+    fun webKinds(): IntArray? = liveTrace?.kinds ?: chatEntry()?.let { TokenTrace.kindsOf(it) }
+    private val traceSpeeds = ArrayDeque<Float>()
+    /** Recent tokens per second, newest last, for the live sparkline. */
+    val speedHistory = mutableStateListOf<Float>()
     // generation settings (developer mode)
     var temperature by mutableFloatStateOf(-1f)   // -1 = model default
     var topP by mutableFloatStateOf(-1f)
@@ -503,6 +622,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         if (chatBusy) return
         speaker.stop()
         chatMessages.clear(); convTokens.clear(); kvLen = 0; liveBrain = null
+        liveTrace = null; replyTraces.clear(); speedHistory.clear()
         chatId = "chat-" + System.currentTimeMillis()
     }
 
@@ -578,7 +698,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
     /** Generates one reply; streams it into chatMessages[index]. Returns generated ids. */
     private suspend fun generate(e: ModelEntry, eng: LmEngine, t: TextTokenizer, prompt: IntArray, start: Int, index: Int, label: String,
                                  think: Boolean, maxNew: Int, brain: Boolean,
-                                 guest: GuestSink? = null): List<Int> {
+                                 guest: GuestSink? = null, prefix: List<Int> = emptyList()): List<Int> {
         val stops = (e.eos + listOfNotNull(endToken(e, t))).toSet()
         val gen = ArrayList<Int>()
         val conf = ArrayList<TokInfo>()
@@ -603,6 +723,13 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                 done, label, if (wantConf) conf.toList() else emptyList(), peekToks.toList())
         }
         eng.capture(brain)
+        // The neural web: trace every word (layer sizes, busiest neurons, attention) and attribute it to layers.
+        val seq = ArrayList<Int>(prefix.size + prompt.size + 64).apply { addAll(prefix); prompt.forEach { add(it) } }
+        val webOn = guest == null || guest.web
+        eng.traceOn(webOn, 32, 48)
+        if (guest == null) { replyTraces.clear(); speedHistory.clear() }
+        var pendingTrace: FloatArray? = null
+        suspend fun snap() { pendingTrace = if (webOn) eng.trace() else null }
         suspend fun grab(tokId: Int) {
             if (!brain) return
             val m = eng.lastMlp()
@@ -610,6 +737,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         }
         var logits = eng.forward(prompt, start)
         prefillMs = (System.nanoTime() - t0) / 1e6
+        snap()
         grab(prompt.last())
         var pos = start + prompt.size
         contextSize = eng.ctx
@@ -617,15 +745,29 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
             if (guest != null && guest.cancelled()) break
             val next = Sampling.sample(logits, temp, topK.coerceIn(1, 200), topP = tp)
             if (next in stops) break
-            if (wantConf) {
+            var tr: TokenTrace? = null
+            if (wantConf || webOn) {
                 val p = Sampling.softmax(logits)
                 val alts = Sampling.topK(logits, 4).filter { it != next }.take(3).map { t.tokenText(it) to p[it] }
-                conf += TokInfo(t.tokenText(next), p[next], alts)
+                val raw = pendingTrace
+                if (raw != null) {
+                    val dla = eng.attribute(next)
+                    tr = TokenTrace.parse(raw, dla, t.tokenText(next), p[next], alts) { i -> seq.getOrNull(i)?.let { t.tokenText(it) } }
+                }
+                conf += TokInfo(t.tokenText(next), p[next], alts, if (guest == null) tr else null)
             }
             gen += next
+            seq += next
+            if (tr != null && guest == null) {
+                liveTrace = tr; replyTraces += tr; tracePulse++
+                val s = (System.nanoTime() - t0) / 1e9 - prefillMs / 1000
+                speedHistory += (gen.size / maxOf(s, 1e-3)).toFloat()
+                if (speedHistory.size > 120) speedHistory.removeAt(0)
+            }
             show(false)
             logits = eng.forward(intArrayOf(next), pos++)
             contextUsed = pos
+            snap()
             grab(next)
             if (kitNow != null) peekToks += PeekTok(t.tokenText(next), kitNow.classify(eng.lastResid()))
             if (guest != null) {
@@ -634,7 +776,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                 val piece = if (text.startsWith(guest.sent)) text.substring(guest.sent.length) else t.tokenText(next)
                 guest.sent = text
                 val c = if (kitNow != null) peekToks.last().concept else -1
-                guest.emit(piece, conf.last(), c)
+                guest.emit(piece, conf.last(), c, tr)
             }
         }
         show(true)
@@ -687,8 +829,9 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                     lastPromptIds = convTokens.toList(); lastPrompt = t.decode(convTokens.toIntArray())
                     chatMessages += ChatMsg(false, "", "", done = false, label = agent?.name ?: "")
                     val maxNew = minOf(if (maxTokens > 0) maxTokens else if (think) 3000 else 800, eng.ctx - convTokens.size - 2)
+                    stripOldTraces()
                     val gen = generate(e, eng, t, convTokens.subList(kvLen, convTokens.size).toIntArray(), kvLen, chatMessages.lastIndex,
-                        agent?.name ?: "", think, maxNew, showBrain)
+                        agent?.name ?: "", think, maxNew, showBrain, prefix = convTokens.subList(0, kvLen).toList())
                     convTokens.addAll(gen); endToken(e, t)?.let { convTokens += it }
                     kvLen = convTokens.size - 1
                     if (compareBase && agent != null) {
@@ -717,6 +860,16 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         }
     }
 
+    /** Keeps the web's traces only on the newest replies (each word's trace is about 10 KB). */
+    private fun stripOldTraces() {
+        var kept = 0
+        for (i in chatMessages.indices.reversed()) {
+            val m = chatMessages[i]
+            if (m.user || m.tokens.none { it.trace != null }) continue
+            if (++kept > 2) chatMessages[i] = m.copy(tokens = m.tokens.map { it.copy(trace = null) })
+        }
+    }
+
     /** Drops the last answer and asks the same question again. */
     fun regenerate() {
         if (chatBusy) return
@@ -730,7 +883,8 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
 
     // ================================================================ guests: chat from another device (Share to iPhone)
     /** Where a guest's reply goes, word by word, with v7's confidence data (TokInfo) and Peek concept. */
-    class GuestSink(val peek: Boolean, val cancelled: () -> Boolean, val emit: (piece: String, info: TokInfo, concept: Int) -> Unit) {
+    class GuestSink(val peek: Boolean, val cancelled: () -> Boolean, val web: Boolean = true,
+                    val emit: (piece: String, info: TokInfo, concept: Int, trace: TokenTrace?) -> Unit) {
         internal var sent = ""
         var tokensPerSecond = 0f
     }
@@ -832,7 +986,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         return acc
     }
 
-    private fun kitFile(e: ModelEntry) = File(e.dir(root), "brainkit.bin")
+    private fun kitFile(e: ModelEntry) = File(e.dir(modelsDir), "brainkit.bin")
 
     /** Builds (once per model, cached on disk) or loads the concept detectors and dial directions. Caller holds the lock. */
     private suspend fun ensureKit(e: ModelEntry, eng: LmEngine): BrainKit {

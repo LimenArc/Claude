@@ -66,6 +66,14 @@ public:
     // Residual stream after layer captureLayer (incl. steering) for every position of the last forward() call.
     int captureLayer = -1;
     std::vector<float> lastResid;  // [n][hidden]
+    // Live trace of the newest token (for the neural web): per-layer signal sizes, the most active MLP neurons,
+    // head-averaged attention over the last traceW positions, and each layer's output for direct logit attribution.
+    bool traceOn = false;
+    int traceK = 32, traceW = 48;
+    // [L, K, W, pos, then L x {kind, |resid|, |mixer out|, |mlp out|}, then L x K x {neuron, act}, then L x W attention]
+    std::vector<float> trace;
+    // Contribution of each layer to the logit of `tok` (the word picked from the last forward): L layers, then the input embedding, then the sum (= the logit when no steering).
+    std::vector<float> attribute(int tok) const;
 
     // LoRA
     void loraInit(int r, float alpha, uint32_t seed);  // A ~ U(+-1/sqrt(in)), B = 0 (PEFT default)
@@ -101,6 +109,8 @@ private:
     std::vector<std::vector<char>> copies_;
     std::vector<Layer> L_;
     W embed_, norm_, head_;
+    std::vector<float> trOut_;   // [L+1][hidden] each layer's attention/mixer + MLP output of the newest token, then its embedding
+    float trRinv_ = 0.f;         // 1 / rms of the final residual of the newest token
     std::vector<float> kc_, vc_, invFreq_;
     std::vector<int> attnIdx_;          // layer -> index among full-attention layers (KV cache slot), -1 for linear
     std::vector<float> convSt_, delta_;  // hybrid: per linear layer conv history [(convK-1)][convDim] and state [lvH][lkD][lvD]

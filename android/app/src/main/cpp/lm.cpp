@@ -372,6 +372,20 @@ std::string Model::run(const int* tokens, int n, int start, std::vector<float>* 
     if (c_.hybrid) { mix.resize((size_t)n * convDim); zz.resize((size_t)n * valDim); bb.resize((size_t)n * lvH); aa.resize((size_t)n * lvH); core.resize((size_t)n * valDim); }
     for (int i = 0; i < n; i++) rowGet(embed_, tokens[i], 0, C, &x[(size_t)i * C]);
     if (captureMlp) lastMlp.assign((size_t)c_.layers * F, 0.f);
+    const int trL = c_.layers, trK = std::min(traceK, F), trW = traceW;
+    const int newest = start + n - 1, w0 = newest - trW + 1;
+    std::vector<float> trHeads;
+    if (traceOn) {
+        trace.assign(4 + (size_t)trL * (4 + 2 * trK + trW), 0.f);
+        trace[0] = (float)trL; trace[1] = (float)trK; trace[2] = (float)trW; trace[3] = (float)newest;
+        trOut_.assign((size_t)(trL + 1) * C, 0.f);
+        memcpy(&trOut_[(size_t)trL * C], &x[(size_t)(n - 1) * C], (size_t)C * 4);  // the word's own embedding
+        trHeads.assign((size_t)H * trW, 0.f);
+    }
+    auto trStat = [&](int l, int f) -> float& { return trace[4 + (size_t)l * 4 + f]; };
+    auto trNeur = [&](int l) { return &trace[4 + (size_t)trL * 4 + (size_t)l * trK * 2]; };
+    auto trAttn = [&](int l) { return &trace[4 + (size_t)trL * (4 + 2 * trK) + (size_t)l * trW]; };
+    auto norm2 = [](const float* v, int len) { double s2 = 0; for (int e = 0; e < len; e++) s2 += (double)v[e] * v[e]; return (float)std::sqrt(s2); };
     int linIdx = 0;
     for (int l = 0; l < c_.layers; l++) {
         const Layer& Y = L_[l];
@@ -412,10 +426,18 @@ std::string Model::run(const int* tokens, int n, int start, std::vector<float>* 
                     float* out = &att[((size_t)i * H + hh) * D];
                     for (int e = 0; e < D; e++) out[e] = 0.f;
                     for (int j = 0; j <= pos; j++) { float p = s[j] * inv; const float* vj = vc + ((size_t)j * KV + kvh) * D; for (int e = 0; e < D; e++) out[e] += p * vj[e]; }
+                    if (traceOn && i == n - 1)
+                        for (int j = std::max(0, w0); j <= pos; j++) trHeads[(size_t)hh * trW + (j - w0)] = s[j] * inv;
                     if (c_.attnGate) { const float* gt = qi + D; for (int e = 0; e < D; e++) out[e] *= sigm(gt[e]); }
                 }
             }
             linear(att.data(), n, Y.o, nullptr, o.data(), l, TO);
+            if (traceOn) {
+                float* ta = trAttn(l);
+                for (int w = 0; w < trW; w++) { double acc = 0; for (int hh = 0; hh < H; hh++) acc += trHeads[(size_t)hh * trW + w]; ta[w] = (float)(acc / H); }
+                std::fill(trHeads.begin(), trHeads.end(), 0.f);
+                trStat(l, 0) = 0.f;
+            }
         } else {
             // Gated DeltaNet: conv over time, then a per-head recurrent "fast weight" state updated by the delta rule.
             linear(h.data(), n, Y.qkv, nullptr, mix.data(), -1, 0);
@@ -474,7 +496,13 @@ std::string Model::run(const int* tokens, int n, int start, std::vector<float>* 
                 }
             }
             linear(core.data(), n, Y.outp, nullptr, o.data(), -1, 0);
+            if (traceOn) trStat(l, 0) = 1.f;  // linear-attention (DeltaNet) layer: no attention weights
             linIdx++;
+        }
+        if (traceOn) {
+            const float* on_ = &o[(size_t)(n - 1) * C];
+            trStat(l, 2) = norm2(on_, C);
+            memcpy(&trOut_[(size_t)l * C], on_, (size_t)C * 4);
         }
         for (size_t i = 0; i < x.size(); i++) x[i] += o[i];
         for (int i = 0; i < n; i++) rms(&x[(size_t)i * C], C, (const float*)Y.post.p, c_.eps, &h[(size_t)i * C]);
@@ -483,17 +511,34 @@ std::string Model::run(const int* tokens, int n, int start, std::vector<float>* 
         for (size_t i = 0; i < g.size(); i++) g[i] = g[i] / (1.f + std::exp(-g[i])) * u[i];
         if (captureMlp) memcpy(&lastMlp[(size_t)l * F], &g[(size_t)(n - 1) * F], F * 4);
         linear(g.data(), n, Y.down, nullptr, o.data(), l, TD);
+        if (traceOn) {
+            const float* gr = &g[(size_t)(n - 1) * F];
+            std::vector<int> idx(F); for (int f = 0; f < F; f++) idx[f] = f;
+            std::partial_sort(idx.begin(), idx.begin() + trK, idx.end(), [&](int a2, int b2) { return std::fabs(gr[a2]) > std::fabs(gr[b2]); });
+            float* tn = trNeur(l);
+            for (int k2 = 0; k2 < trK; k2++) { tn[2 * k2] = (float)idx[k2]; tn[2 * k2 + 1] = gr[idx[k2]]; }
+            const float* on_ = &o[(size_t)(n - 1) * C];
+            trStat(l, 3) = norm2(on_, C);
+            float* acc = &trOut_[(size_t)l * C];
+            for (int c = 0; c < C; c++) acc[c] += on_[c];
+        }
         for (size_t i = 0; i < x.size(); i++) x[i] += o[i];
         for (const auto& st : steers)
             if (st.layer == l && (int)st.v.size() == C)
                 for (int i = 0; i < n; i++) for (int c = 0; c < C; c++) x[(size_t)i * C + c] += st.scale * st.v[c];
         if (l == captureLayer) lastResid.assign(x.begin(), x.end());
+        if (traceOn) trStat(l, 1) = norm2(&x[(size_t)(n - 1) * C], C);
     }
     len_ = start + n;
     if (c_.hybrid) { hist_.resize(start); hist_.insert(hist_.end(), tokens, tokens + n); }
     if (!logits) return "";
     std::vector<float> last(C);
     rms(&x[(size_t)(n - 1) * C], C, (const float*)norm_.p, c_.eps, last.data());
+    if (traceOn) {
+        double ss = 0; const float* xr = &x[(size_t)(n - 1) * C];
+        for (int c = 0; c < C; c++) ss += (double)xr[c] * xr[c];
+        trRinv_ = 1.f / std::sqrt((float)(ss / C) + c_.eps);
+    }
     logits->resize(c_.vocab);
     float* lg = logits->data();
 #pragma omp parallel for schedule(static)
@@ -878,6 +923,23 @@ std::string quantizeToInt8(const std::vector<std::string>& src, const std::strin
 }
 
 // ---------------------------------------------------------------- benchmark
+std::vector<float> Model::attribute(int tok) const {
+    const int TL = c_.layers, C = c_.hidden;
+    std::vector<float> out((size_t)TL + 2, 0.f);
+    if ((int)trOut_.size() != (TL + 1) * C || tok < 0 || tok >= c_.vocab) return out;
+    const float* nw = (const float*)norm_.p;
+    std::vector<float> v(C);
+    double total = 0;
+    for (int l = 0; l <= TL; l++) {
+        const float* r = &trOut_[(size_t)l * C];
+        for (int c = 0; c < C; c++) v[c] = r[c] * nw[c] * trRinv_;
+        out[l] = rowDot(head_, tok, v.data());
+        total += out[l];
+    }
+    out[TL + 1] = (float)total;
+    return out;
+}
+
 std::vector<float> benchmark() {
     const size_t N = 32u << 20;  // 32M floats = 128 MB per buffer
     std::vector<float> a(N, 1.f), b(N, 0.f);

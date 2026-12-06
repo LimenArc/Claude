@@ -215,3 +215,13 @@ JNIEXPORT void JNICALL Java_dev_gpt2interp_Native_lmCaptureLayer(JNIEnv*, jobjec
 JNIEXPORT jfloatArray JNICALL Java_dev_gpt2interp_Native_lmLastResid(JNIEnv* env, jobject, jlong h) { return toJava(env, LH(h)->model.lastResid); }
 JNIEXPORT jfloatArray JNICALL Java_dev_gpt2interp_Native_lmBenchmark(JNIEnv* env, jobject) { return toJava(env, lm::benchmark()); }
 }
+
+// ---- live trace for the neural web
+extern "C" {
+JNIEXPORT void JNICALL Java_dev_gpt2interp_Native_lmTraceOn(JNIEnv*, jobject, jlong h, jboolean on, jint k, jint w) {
+    auto& m = LH(h)->model; m.traceOn = on; m.traceK = k; m.traceW = w;
+    if (!on) m.trace.clear();
+}
+JNIEXPORT jfloatArray JNICALL Java_dev_gpt2interp_Native_lmTrace(JNIEnv* env, jobject, jlong h) { return toJava(env, LH(h)->model.trace); }
+JNIEXPORT jfloatArray JNICALL Java_dev_gpt2interp_Native_lmAttribute(JNIEnv* env, jobject, jlong h, jint tok) { return toJava(env, LH(h)->model.attribute(tok)); }
+}

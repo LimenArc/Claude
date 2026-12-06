@@ -10,14 +10,23 @@ import android.content.pm.ApplicationInfo
  */
 object DebugShots {
     var shot: String? = null; private set
-    val skipWelcome get() = shot == "chat" || shot == "play" || shot == "advanced"
+    val skipWelcome get() = shot != null && shot != "welcome" && shot != "download" && realRepo == null
+    val firstRun get() = shot == "welcome" || shot == "download"
     /** The download screen part-way, for its screenshot. */
     val fakeTask: TaskState? get() = if (shot == "download") TaskState("Downloading Qwen3.5 2B", .42f, 955_109_000L, 2_274_069_824L) else null
-    val tab: String? get() = when (shot) { "play" -> "Play"; "advanced" -> "Advanced"; "chat" -> "Chat"; else -> null }
+    val tab: Int? get() = when (shot) { "chat", "live", "word", "layer" -> 0; "play" -> 1; "advanced", "models" -> 2; else -> null }
+    val labPage: String? get() = if (shot == "models") "Models" else null
+
+    /** Real-model screenshots: CI downloads this small model inside the emulator and asks it [prompt]. */
+    var realRepo: String? = null; private set
+    val real get() = realRepo != null
+    const val prompt = "In one sentence, why is the sky blue?"
+    fun ready(name: String) = android.util.Log.i("FoldShots", "READY $name")
 
     fun read(a: Activity) {
         if (a.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) return
         shot = a.intent?.getStringExtra("shot")
+        realRepo = a.intent?.getStringExtra("real")
     }
 
     /** A stand-in model entry (no weights) so the chat screen can be drawn without a 2 GB download. */

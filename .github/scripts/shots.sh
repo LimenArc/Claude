@@ -12,13 +12,40 @@ adb shell pm disable-user --user 0 com.google.android.apps.nexuslauncher >/dev/n
 adb shell pm disable-user --user 0 com.android.launcher3 >/dev/null 2>&1 || true
 sleep 20
 mkdir -p shots
+REAL=${REAL_MODEL:-Qwen/Qwen3.5-0.8B}
+# Models go to the shared FoldLab folder, so the one download survives "pm clear" between screens.
+adb shell appops set --uid $PKG MANAGE_EXTERNAL_STORAGE allow 2>/dev/null || adb shell appops set $PKG MANAGE_EXTERNAL_STORAGE allow || true
+
+# Waits for the app to log "READY <name>" (debug builds only), then captures the screen.
+wait_ready() {
+  for i in $(seq 1 "$2"); do
+    if adb logcat -d -s FoldShots:I | grep -q "READY $1"; then return 0; fi
+    if adb logcat -d -s FoldShots:I | grep -q "READY error"; then adb logcat -d -s FoldShots:I | tail -3; return 1; fi
+    sleep 1
+  done
+  echo "timed out waiting for $1"; return 1
+}
+
 for disp in "inner 1968x2184 420" "cover 1080x2520 420"; do
   set -- $disp
   adb shell wm size "$2"; adb shell wm density "$3"
-  for screen in welcome download chat play advanced; do
+  # 1. A real model, a real question: the web, the word inspector and a layer, from the engine's own numbers.
+  adb shell pm clear $PKG >/dev/null
+  adb shell appops set --uid $PKG MANAGE_EXTERNAL_STORAGE allow 2>/dev/null || adb shell appops set $PKG MANAGE_EXTERNAL_STORAGE allow || true
+  adb logcat -c
+  adb shell am start -W -n $PKG/dev.gpt2interp.MainActivity --es shot live --es real "$REAL" >/dev/null
+  for stage in thinking live word layer web; do
+    if wait_ready "$stage" 900; then
+      adb exec-out screencap -p > "shots/$1-real-$stage.png"; echo "took $1-real-$stage"
+    else break; fi
+  done
+  adb logcat -d | grep -E "FoldShots|AndroidRuntime|FATAL" | tail -20 || true
+  # 2. The other screens.
+  for screen in welcome download play models; do
     adb shell pm clear $PKG >/dev/null
+    adb shell appops set --uid $PKG MANAGE_EXTERNAL_STORAGE allow 2>/dev/null || true
     adb shell am start -W -n $PKG/dev.gpt2interp.MainActivity --es shot "$screen" >/dev/null
-    sleep 7
+    sleep 8
     adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null 2>&1 || true
     sleep 1
     adb exec-out screencap -p > "shots/$1-$screen.png"

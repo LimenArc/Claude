@@ -97,16 +97,21 @@ private val FoldColors = darkColorScheme(
 )
 
 private val FoldType = Typography().let { t ->
+    val S = Type.Sans; val D = Type.Display
     t.copy(
-        displaySmall = t.displaySmall.copy(fontWeight = FontWeight.Bold, letterSpacing = (-1).sp),
-        headlineLarge = t.headlineLarge.copy(fontWeight = FontWeight.Bold, letterSpacing = (-0.8).sp),
-        headlineMedium = t.headlineMedium.copy(fontWeight = FontWeight.Bold, fontSize = 27.sp, letterSpacing = (-0.6).sp),
-        headlineSmall = t.headlineSmall.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-0.4).sp),
-        titleLarge = t.titleLarge.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-0.3).sp),
-        titleMedium = t.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-        bodyLarge = t.bodyLarge.copy(lineHeight = 24.sp),
-        bodyMedium = t.bodyMedium.copy(lineHeight = 21.sp),
-        labelLarge = t.labelLarge.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.2.sp),
+        displayLarge = t.displayLarge.copy(fontFamily = D), displayMedium = t.displayMedium.copy(fontFamily = D),
+        displaySmall = t.displaySmall.copy(fontFamily = D, fontWeight = FontWeight.Bold, letterSpacing = (-1).sp),
+        headlineLarge = t.headlineLarge.copy(fontFamily = D, fontWeight = FontWeight.Bold, letterSpacing = (-0.8).sp),
+        headlineMedium = t.headlineMedium.copy(fontFamily = D, fontWeight = FontWeight.Bold, fontSize = 27.sp, letterSpacing = (-0.6).sp),
+        headlineSmall = t.headlineSmall.copy(fontFamily = D, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.4).sp),
+        titleLarge = t.titleLarge.copy(fontFamily = S, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.3).sp),
+        titleMedium = t.titleMedium.copy(fontFamily = S, fontWeight = FontWeight.SemiBold),
+        titleSmall = t.titleSmall.copy(fontFamily = S),
+        bodyLarge = t.bodyLarge.copy(fontFamily = S, lineHeight = 24.sp),
+        bodyMedium = t.bodyMedium.copy(fontFamily = S, lineHeight = 21.sp),
+        bodySmall = t.bodySmall.copy(fontFamily = S),
+        labelLarge = t.labelLarge.copy(fontFamily = S, fontWeight = FontWeight.SemiBold, letterSpacing = 0.2.sp),
+        labelMedium = t.labelMedium.copy(fontFamily = S), labelSmall = t.labelSmall.copy(fontFamily = S),
     )
 }
 
@@ -120,83 +125,6 @@ private val FoldShapes = Shapes(
 @Suppress("UNUSED_PARAMETER")
 fun AppTheme(mode: Int, content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = FoldColors, typography = FoldType, shapes = FoldShapes, content = content)
-}
-
-// ---------------------------------------------------------------- shell
-private data class Dest(val label: String, val icon: ImageVector)
-
-@Composable
-fun App(vm: AppViewModel) {
-    val hub = vm.hub
-    LaunchedEffect(Unit) { hub.refreshDevice(); hub.refreshInstalled(); hub.refreshHistory() }
-    val dests = listOf(Dest("Chat", Icons.Filled.Home), Dest("Play", Icons.Filled.Face), Dest("Advanced", Icons.Filled.Settings))
-    var current by rememberSaveable { mutableStateOf(DebugShots.tab ?: "Chat") }
-    if (dests.none { it.label == current }) current = "Chat"
-    val go: (String) -> Unit = { current = it }
-
-    // Keep the screen on while something long runs.
-    val view = LocalView.current
-    val busy = vm.modelState is ModelState.Downloading || vm.modelState is ModelState.Working ||
-        hub.task != null || hub.training || hub.chatBusy || vm.training
-    DisposableEffect(busy) { view.keepScreenOn = busy; onDispose { view.keepScreenOn = false } }
-
-    Surface(Modifier.fillMaxSize(), color = Fold.Bg) {
-        if (!hub.onboarded && hub.installed.isEmpty() && !DebugShots.skipWelcome) { WelcomeScreen(vm) { current = it }; return@Surface }
-        Aurora(Modifier.fillMaxSize())
-        BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
-            val wide = maxWidth >= 600.dp
-            val content: @Composable () -> Unit = {
-                Box(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-                    when (current) {
-                        "Chat" -> ChatScreen(vm) { go("Advanced") }
-                        "Play" -> PlayScreen(vm) { go("Chat") }
-                        else -> AdvancedScreen(vm) { go("Chat") }
-                    }
-                }
-            }
-            if (wide) Row(Modifier.fillMaxSize()) {
-                Column(Modifier.padding(start = 12.dp, top = 12.dp, bottom = 12.dp).width(88.dp).fillMaxHeight()
-                    .glass(RoundedCornerShape(28.dp)).padding(vertical = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    BrandMark()
-                    Spacer(Modifier.height(22.dp))
-                    for (d in dests) NavItem(d, current == d.label, vertical = true) { go(d.label) }
-                }
-                Box(Modifier.weight(1f).padding(start = 8.dp)) { content() }
-            } else Column(Modifier.fillMaxSize()) {
-                Box(Modifier.weight(1f)) { content() }
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).glass(RoundedCornerShape(26.dp)).padding(5.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    for (d in dests) Box(Modifier.weight(1f)) { NavItem(d, current == d.label, vertical = false) { go(d.label) } }
-                }
-            }
-        }
-    }
-}
-
-/** The small gradient mark at the top of the rail. */
-@Composable
-private fun BrandMark() {
-    Box(Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(Fold.grad), contentAlignment = Alignment.Center) {
-        Text("FL", color = Fold.Bg, fontWeight = FontWeight.Black, fontSize = 16.sp, letterSpacing = (-0.5).sp)
-    }
-}
-
-/** One destination in the glass nav: a soft gradient pill marks the current one. */
-@Composable
-private fun NavItem(d: Dest, selected: Boolean, vertical: Boolean, onClick: () -> Unit) {
-    val bg by animateColorAsState(if (selected) Fold.Cyan.copy(alpha = .16f) else Color.Transparent, tween(250), label = "nav")
-    val ink by animateColorAsState(if (selected) Fold.Ink else Fold.Ink3, tween(250), label = "navInk")
-    val shape = RoundedCornerShape(20.dp)
-    val m = Modifier.clip(shape).background(bg, shape)
-        .then(if (selected) Modifier.border(1.dp, Brush.linearGradient(listOf(Fold.Cyan.copy(alpha = .5f), Fold.Violet.copy(alpha = .35f))), shape) else Modifier)
-        .clickable(onClickLabel = d.label, onClick = onClick)
-    if (vertical) Column(m.padding(vertical = 10.dp).width(70.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Icon(d.icon, d.label, tint = if (selected) Fold.Cyan else ink, modifier = Modifier.size(24.dp))
-        Text(d.label, color = ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
-    } else Row(m.fillMaxWidth().padding(vertical = 11.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-        Icon(d.icon, d.label, tint = if (selected) Fold.Cyan else ink, modifier = Modifier.size(22.dp))
-        if (selected) Text(d.label, color = ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 8.dp))
-    }
 }
 
 @Composable
@@ -257,7 +185,7 @@ fun SettingsScreen(vm: AppViewModel) {
         }
         SoftCard {
             Text("Storage", fontWeight = FontWeight.SemiBold)
-            val used = vm.hub.installed.sumOf { e -> e.files.sumOf { java.io.File(e.dir(ctx.filesDir), it).length() } }
+            val used = vm.hub.installed.sumOf { e -> e.files.sumOf { java.io.File(e.dir(vm.hub.modelsDir), it).length() } }
             Text("Models use ${Estimator.gb(used)} · ${Estimator.gb(hub.device?.storageFree ?: 0)} free", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text("Delete models in Models → On this phone.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
