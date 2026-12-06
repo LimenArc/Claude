@@ -138,7 +138,7 @@ fun ChatScreen(vm: AppViewModel, goModels: () -> Unit) {
         if (e != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(start = 8.dp, bottom = 4.dp)) {
             Pill(if (hub.peekOn) "🧠 Peek: on" else "🧠 Peek", hub.peekOn) { hub.togglePeek() }
             Pill(if (hub.anyDial) "🎛️ Dials: on" else "🎛️ Dials", hub.anyDial || dialsOpen) { dialsOpen = !dialsOpen }
-            Pill(if (hub.showConfidence) "🔍 Glass box: on" else "🔍 Glass box", hub.showConfidence) { hub.showConfidence = !hub.showConfidence }
+            Pill(if (hub.showConfidence) "🔍 Glass box: on" else "🔍 Glass box", hub.showConfidence) { hub.toggleGlass() }
         }
         if (hub.showConfidence) VitalsStrip(hub)
         hub.guestNote?.let { Text("📡 $it", fontSize = 12.sp, color = MaterialTheme.colorScheme.tertiary, modifier = Modifier.padding(start = 12.dp, top = 2.dp)) }
@@ -374,6 +374,11 @@ fun confidenceColor(p: Float): Color {
 @Composable
 private fun GlassBoxText(m: ChatMsg, kit: LmHub.BrainKit?) {
     var sel by remember { mutableIntStateOf(-1) }
+    if (kit != null) {
+        val counts = m.peek.filter { it.concept >= 0 }.groupingBy { it.concept }.eachCount().entries.sortedByDescending { it.value }.take(3)
+        if (counts.isNotEmpty()) Text("Thinking about: " + counts.joinToString("  ·  ") { "${kit.emojis[it.key]} ${kit.labels[it.key]}" },
+            fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(bottom = 4.dp))
+    }
     FlowRow {
         m.tokens.forEachIndexed { i, t ->
             Text(t.text.replace("\n", "↵ "), fontSize = 15.sp, lineHeight = 24.sp,

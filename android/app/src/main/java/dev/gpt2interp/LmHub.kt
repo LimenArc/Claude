@@ -436,7 +436,9 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
     var chatAgentId by mutableStateOf(prefs.getString("chat_agent", null)); private set
     var compareBase by mutableStateOf(false)
     var showBrain by mutableStateOf(false)
-    var showConfidence by mutableStateOf(false)
+    /** Glass box: colour each word by how sure the model was (on by default, remembered). */
+    var showConfidence by mutableStateOf(prefs.getBoolean("glass", true)); private set
+    fun toggleGlass() { showConfidence = !showConfidence; prefs.edit().putBoolean("glass", showConfidence).apply() }
     var liveBrain by mutableStateOf<List<FloatArray>?>(null); private set
     var liveToken by mutableStateOf(""); private set
     // generation settings (developer mode)
