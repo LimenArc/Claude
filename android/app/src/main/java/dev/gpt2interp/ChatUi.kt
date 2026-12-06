@@ -145,12 +145,13 @@ fun ChatScreen(vm: AppViewModel, goModels: () -> Unit) {
             }
         }
         var dialsOpen by remember { mutableStateOf(false) }
-        if (e != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-            .padding(start = 4.dp, end = 4.dp, bottom = 6.dp)) {
-            Pill(if (hub.speakOn) "🔊 Read aloud" else "🔇 Read aloud", hub.speakOn) { hub.toggleSpeak() }
-            Pill(if (hub.peekOn) "🧠 Peek: on" else "🧠 Peek", hub.peekOn) { hub.togglePeek() }
-            Pill(if (hub.anyDial) "🎛️ Dials: on" else "🎛️ Dials", hub.anyDial || dialsOpen) { dialsOpen = !dialsOpen }
-            Pill(if (hub.showConfidence) "🔍 Glass box: on" else "🔍 Glass box", hub.showConfidence) { hub.toggleGlass() }
+        // Short labels that wrap instead of scrolling, so nothing is cut off on the narrow cover screen. Lit = on.
+        if (e != null) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, bottom = 6.dp)) {
+            Pill(if (hub.speakOn) "🔊 Voice" else "🔇 Voice", hub.speakOn) { hub.toggleSpeak() }
+            Pill("🧠 Peek", hub.peekOn) { hub.togglePeek() }
+            Pill("🎛️ Dials", hub.anyDial || dialsOpen) { dialsOpen = !dialsOpen }
+            Pill("🔍 Glass box", hub.showConfidence) { hub.toggleGlass() }
         }
         if (hub.showConfidence) VitalsStrip(hub)
         hub.guestNote?.let { Text("📡 $it", fontSize = 12.sp, color = MaterialTheme.colorScheme.tertiary, modifier = Modifier.padding(start = 12.dp, top = 2.dp)) }
@@ -363,7 +364,7 @@ private fun Pill(text: String, on: Boolean, onClick: () -> Unit) {
         color = if (on) Fold.Ink else Fold.Ink2,
         modifier = Modifier.glass(shape, lit = on).background(if (on) Brush.linearGradient(listOf(Fold.Cyan.copy(alpha = .18f), Fold.Violet.copy(alpha = .22f)))
             else Brush.linearGradient(listOf(Color.Transparent, Color.Transparent)), shape)
-            .clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 7.dp))
+            .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 7.dp))
 }
 
 /** A round button in the composer: gradient when [lit], glass otherwise. */
