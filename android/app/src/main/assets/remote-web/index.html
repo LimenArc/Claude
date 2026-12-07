@@ -131,6 +131,18 @@
         </div>
       </form>
 
+      <div class="glass helper-card" id="helperCard">
+        <div class="card-h">This iPhone <span class="muted sm" id="helperState"></span></div>
+        <p class="muted sm" id="helperNote">GPT-2 small can run right on this phone. It downloads about 125 MB from the Fold once, then works here even when the Fold is busy.</p>
+        <div class="row wrap">
+          <button id="helperGet" class="btn" type="button">Get GPT-2 on this iPhone</button>
+          <span class="seg hidden" id="whereSeg"><button type="button" data-w="fold" class="on">Write on the Fold</button><button type="button" data-w="phone">Write on this iPhone</button></span>
+          <button id="helperHelp" class="btn sm hidden" type="button" aria-pressed="false">Help the Fold</button>
+        </div>
+        <div id="helperBar" class="img-prog hidden helper-bar"><i></i></div>
+        <p class="muted sm" id="helperGpu"></p>
+      </div>
+
       <div id="labOut" class="lab-out hidden">
         <div class="glass">
           <div class="card-h">Next word<span class="muted sm" id="nextNote"></span></div>

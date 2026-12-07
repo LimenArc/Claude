@@ -770,10 +770,16 @@ async function generateLab() {
   const gen = el('b'); out.append(gen);
   const btn = $('#labGenBtn'); btn.disabled = true;
   try {
+    if (Helper.where === 'phone' && Helper.ready && !labState.changes.length) {
+      const r = await Helper.run(prompt, 40, 0.8, t => { gen.textContent += t; });
+      out.append(el('div', { class: 'muted sm', text: `${r.tps.toFixed(1)} tokens per second on this ${Helper.name}` }));
+      return;
+    }
+    if (Helper.where === 'phone' && labState.changes.length) toast('Switch-offs and steering run on the Fold, so this one goes there.');
     await stream('/api/lab/generate', { prompt, changes: labState.changes, max: 40, temperature: 0.8 }, ev => {
       if (ev.error) throw new ApiError(500, ev.error);
       if (ev.t != null) gen.textContent += ev.t;
-      if (ev.done && ev.tps) out.append(el('div', { class: 'muted sm', text: `${ev.tps.toFixed(1)} tokens per second${labState.changes.length ? ' · with your changes' : ''}` }));
+      if (ev.done && ev.tps) out.append(el('div', { class: 'muted sm', text: `${ev.tps.toFixed(1)} tokens per second on ${ev.device && ev.device !== 'Fold' ? 'an ' + ev.device + ' helping the Fold' : 'the Fold'}${labState.changes.length ? ' · with your changes' : ''}` }));
     });
   } catch (e) { toast(e.message); }
   finally { btn.disabled = false; }
@@ -919,6 +925,79 @@ const Brain = (() => {
   };
 })();
 
+
+/* ================= This iPhone runs GPT-2 itself, and can take jobs from the Fold ================= */
+const Helper = {
+  worker: null, ready: false, where: 'fold', helping: false, id: Math.random().toString(36).slice(2, 10), jobs: 0,
+  name: /iPad/.test(navigator.userAgent) ? 'iPad' : /iPhone/.test(navigator.userAgent) ? 'iPhone' : 'phone',
+  waiters: new Map(),
+  init() {
+    $('#helperGet').addEventListener('click', () => this.load());
+    $$('#whereSeg button').forEach(b => b.addEventListener('click', () => { this.where = b.dataset.w; $$('#whereSeg button').forEach(x => x.classList.toggle('on', x === b)); }));
+    $('#helperHelp').addEventListener('click', () => this.helping ? this.stopHelping() : this.startHelping());
+    $('#helperGpu').textContent = navigator.gpu ? 'This browser has WebGPU. GPT-2 runs on the phone’s processor here, which is plenty fast for it.'
+      : window.isSecureContext ? 'No WebGPU in this browser. GPT-2 runs on the phone’s processor, which is plenty fast for it.'
+      : 'Safari only offers WebGPU on https links, so GPT-2 runs on the phone’s processor here. That’s plenty fast for it.';
+    if (DEMO) $('#helperNote').textContent += ' (Not in the demo.)';
+  },
+  load() {
+    if (DEMO) { toast('The demo has no Fold to download from.'); return; }
+    if (this.worker) return;
+    const b = $('#helperGet'); b.disabled = true; b.textContent = 'Getting GPT-2…';
+    $('#helperBar').classList.remove('hidden');
+    this.worker = new Worker('gpt2-worker.js');
+    this.worker.onmessage = e => this.onMsg(e.data);
+    this.worker.postMessage({ cmd: 'load', token: store.token });
+  },
+  onMsg(m) {
+    if (m.type === 'progress') { $('#helperBar i').style.width = (m.total ? 100 * m.got / m.total : 50).toFixed(0) + '%'; $('#helperState').textContent = `${Math.round(m.got / 1e6)} of ${Math.round((m.total || 125e6) / 1e6)} MB`; return; }
+    if (m.type === 'ready') {
+      this.ready = true; $('#helperBar').classList.add('hidden');
+      $('#helperGet').classList.add('hidden'); $('#whereSeg').classList.remove('hidden'); $('#helperHelp').classList.remove('hidden');
+      $('#helperState').textContent = `ready · ${m.mb} MB${m.cached ? ', kept from last time' : ''}`;
+      $('#helperNote').textContent = 'GPT-2 small is on this ' + this.name + '. Pick where it writes. Help the Fold lets it take other people’s GPT-2 writing when the Fold is busy. Keep this page open with the screen on while helping.';
+      return;
+    }
+    if (m.type === 'error' && m.id == null) {
+      toast(m.msg, 5000); if (this.worker) this.worker.terminate(); this.worker = null;
+      const b = $('#helperGet'); b.disabled = false; b.textContent = 'Try again'; $('#helperBar').classList.add('hidden'); $('#helperState').textContent = '';
+      return;
+    }
+    const w = this.waiters.get(m.id); if (!w) return;
+    if (m.type === 'tok') w.piece(m.t);
+    else { this.waiters.delete(m.id); if (m.type === 'done') w.res({ tps: m.tps, tokens: m.tokens }); else w.rej(new Error(m.msg)); }
+  },
+  run(prompt, max, temperature, piece) {
+    const id = Math.random().toString(36).slice(2);
+    return new Promise((res, rej) => { this.waiters.set(id, { res, rej, piece }); this.worker.postMessage({ cmd: 'gen', id, prompt, max, temperature }); });
+  },
+  async startHelping() {
+    this.helping = true;
+    const b = $('#helperHelp'); b.setAttribute('aria-pressed', 'true'); b.textContent = 'Helping the Fold';
+    $('#helperState').textContent = 'waiting for work';
+    while (this.helping) {
+      let r;
+      try { r = await api(`/api/helper/next?id=${this.id}&name=${encodeURIComponent(this.name)}`); }
+      catch (e) { if (e.status === 401) { this.stopHelping(); return; } await sleep(3000); continue; }
+      const job = r && r.job; if (!job || !this.helping) continue;
+      $('#helperState').textContent = 'writing for someone…';
+      let buf = '', last = Date.now();
+      const flush = async () => { if (!buf) return; const t = buf; buf = ''; await api('/api/helper/put', { id: this.id, job: job.id, t }).catch(() => {}); };
+      try {
+        const res = await this.run(job.prompt, job.max, job.temperature, t => { buf += t; if (Date.now() - last > 150) { last = Date.now(); flush(); } });
+        await flush();
+        await api('/api/helper/put', { id: this.id, job: job.id, done: true, tps: res.tps });
+        this.jobs++; $('#helperState').textContent = `helped with ${this.jobs} job${this.jobs > 1 ? 's' : ''} · waiting`;
+      } catch (e) { await api('/api/helper/put', { id: this.id, job: job.id, error: e.message }).catch(() => {}); }
+    }
+  },
+  stopHelping() {
+    this.helping = false;
+    const b = $('#helperHelp'); b.setAttribute('aria-pressed', 'false'); b.textContent = 'Help the Fold';
+    $('#helperState').textContent = 'ready';
+    api('/api/helper/leave', { id: this.id }).catch(() => {});
+  },
+};
 
 /* ================= Voices: pick one, and a hands-free talk loop ================= */
 function pickedVoice() {
@@ -1160,7 +1239,7 @@ const Demo = (() => {
 function boot() {
   $$('.tabbar button').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
   $('#statusChip').addEventListener('click', refreshInfo);
-  initGate(); initChat(); initDials(); initLab(); Brain.init(); Imagine.init();
+  initGate(); initChat(); initDials(); initLab(); Brain.init(); Imagine.init(); Helper.init();
   Web3D.init($('#webCanvas'), p => { if (p) openLayer(p); else Web3D.select(-1); }, holdOnWeb);
   $('#knockBtn').addEventListener('click', () => {
     const card = $('#wordBody'); card.textContent = '';

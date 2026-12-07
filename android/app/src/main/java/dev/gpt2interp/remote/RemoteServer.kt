@@ -3,6 +3,7 @@ package dev.gpt2interp.remote
 import fi.iki.elonen.NanoHTTPD
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.PipedInputStream
@@ -36,6 +37,8 @@ class RemoteServer(
     @Volatile var allowInternet = false
 
     private val engine = Semaphore(1, true)
+    /** iPhones that run GPT-2 themselves and take writing jobs while the Fold is busy. */
+    val helpers = HelperHub(backend.helperDir() ?: File(System.getProperty("java.io.tmpdir") ?: "/tmp")) { backend.gpt2Weights() }
     private val waiting = AtomicInteger(0)
     private val requestsServed = AtomicInteger(0)
     private val activeStreams = ConcurrentHashMap<String, AtomicBoolean>()
@@ -104,6 +107,31 @@ class RemoteServer(
         "/api/lab/focus" -> post(s) { labFocus(it) }
         "/api/lab/generate" -> post(s) { labGenerate(it, session.token) }
         "/api/lab/patch" -> post(s) { labPatch(it) }
+        "/api/helper/vocab", "/api/helper/merges" -> {
+            val name = if (path.endsWith("vocab")) "vocab.json" else "merges.txt"
+            val bytes = backend.tokenizerAsset(name)?.use { it.readBytes() } ?: throw UserFacingException("No tokenizer on this Fold.")
+            secure(newFixedLengthResponse(Response.Status.OK, if (name.endsWith("json")) "application/json" else "text/plain", bytes.inputStream(), bytes.size.toLong()).apply { addHeader("Cache-Control", "private, max-age=86400") })
+        }
+        "/api/helper/model" -> {
+            val f = helpers.packageFile() ?: throw UserFacingException("The Fold needs GPT-2 downloaded first (open the Lab on the Fold once).")
+            secure(newFixedLengthResponse(Response.Status.OK, "application/octet-stream", java.io.FileInputStream(f), f.length()).apply { addHeader("Cache-Control", "private, max-age=86400") })
+        }
+        "/api/helper/next" -> {
+            val q = s.parameters
+            val id = q["id"]?.firstOrNull()?.take(40)?.filter { it.isLetterOrDigit() || it == '-' } ?: throw BadInput("Missing id.")
+            val name = (q["name"]?.firstOrNull() ?: "iPhone").take(24).replace(Regex("[^\\p{L}\\p{N} ._'-]"), "").ifBlank { "iPhone" }
+            val j = helpers.next(session.token.take(8) + id, name, 20_000)
+            json(Response.Status.OK, if (j == null) JSONObject() else JSONObject().put("job", JSONObject().put("id", j.id).put("prompt", j.prompt).put("max", j.max).put("temperature", j.temperature.toDouble())))
+        }
+        "/api/helper/put" -> post(s) {
+            val id = it.optString("id").take(40).filter { c -> c.isLetterOrDigit() || c == '-' }
+            val ev = JSONObject()
+            if (it.has("t")) ev.put("t", it.optString("t").take(400))
+            if (it.optBoolean("done")) ev.put("done", true).put("tps", it.optDouble("tps", 0.0))
+            if (it.has("error")) ev.put("error", it.optString("error").take(200))
+            json(Response.Status.OK, JSONObject().put("ok", helpers.put(session.token.take(8) + id, it.optString("job").take(20), ev)))
+        }
+        "/api/helper/leave" -> post(s) { helpers.leave(session.token.take(8) + it.optString("id").take(40)); json(Response.Status.OK, JSONObject()) }
         "/api/lab/induction" -> post(s) { withEngine { json(Response.Status.OK, JSONObject().put("grid", grid(backend.labInduction()))) } }
         else -> json(Response.Status.NOT_FOUND, err("No such page."))
     }
@@ -130,6 +158,7 @@ class RemoteServer(
             .put("people", auth.activeCount())
             .put("chat", JSONObject().put("ready", i.chatReady).put("model", i.chatModel ?: JSONObject.NULL).put("kinds", JSONArray(i.chatKinds)).put("heads", i.chatHeads).put("steerLayer", i.steerLayer))
             .put("imagine", JSONObject().put("ready", i.imagineReady))
+            .put("helpers", JSONArray(helpers.helperNames()))
             .put("lab", JSONObject().put("ready", i.labReady).put("model", i.labModel).put("layers", i.layers).put("heads", i.heads).put("neurons", i.neurons))
             .put("dials", JSONArray(i.dials.map { JSONObject().put("id", it.id).put("left", it.left).put("right", it.right) }))
             .put("concepts", JSONArray(i.concepts.map { JSONObject().put("id", it.id).put("emoji", it.emoji).put("label", it.label) }))
@@ -213,9 +242,13 @@ class RemoteServer(
         val changes = parseChanges(b)
         val max = b.optInt("max", 40).coerceIn(1, 200)
         val temp = b.optDouble("temperature", 0.8).toFloat().coerceIn(0f, 2f)
+        // Plain writing can go to an iPhone that offered to help, when the Fold is busy (or the person asked for it).
+        if (changes.isEmpty() && (engine.availablePermits() == 0 || b.optBoolean("helper"))) {
+            helpers.offer(prompt, max, temp)?.let { return helperStream(token, it, prompt, max, temp) }
+        }
         return sse(token) { emit, cancelled ->
             val done = backend.labGenerate(prompt, changes, max, temp, { t -> emit(JSONObject().put("t", t)) }, cancelled)
-            emit(JSONObject().put("done", true).put("tps", done.tokensPerSecond))
+            emit(JSONObject().put("done", true).put("tps", done.tokensPerSecond).put("device", "Fold"))
         }
     }
 
@@ -270,6 +303,47 @@ class RemoteServer(
                 try { out.close() } catch (_: IOException) {}
             }
         }, "remote-stream").apply { isDaemon = true }.start()
+        val r = newChunkedResponse(Response.Status.OK, "text/event-stream", input)
+        r.addHeader("Cache-Control", "no-store")
+        r.addHeader("X-Accel-Buffering", "no")
+        return secure(r)
+    }
+
+    /** Relays a job that an iPhone helper is running; if the helper never starts or goes quiet, the Fold does it. */
+    private fun helperStream(token: String, job: HelperHub.Job, prompt: String, max: Int, temp: Float): Response {
+        val input = PipedInputStream(1 shl 16)
+        val out = PipedOutputStream(input)
+        val stop = AtomicBoolean(false)
+        activeStreams[token]?.set(true)
+        activeStreams[token] = stop
+        Thread({
+            fun send(o: JSONObject) {
+                try { out.write("data: $o\n\n".toByteArray(Charsets.UTF_8)); out.flush() } catch (e: IOException) { stop.set(true) }
+            }
+            var got = 0
+            try {
+                while (!stop.get()) {
+                    val ev = job.events.poll(if (got == 0) 12 else 20, TimeUnit.SECONDS) ?: break
+                    if (ev.has("error")) break
+                    if (ev.optBoolean("done")) { send(ev.put("device", job.helper.ifBlank { "iPhone" })); return@Thread }
+                    got++; send(ev)
+                }
+                helpers.forget(job)
+                if (stop.get()) return@Thread
+                if (got > 0) { send(err("The iPhone that was helping stopped. Try again.")); return@Thread }
+                // Nobody picked it up in time: the Fold does it after all.
+                if (!engine.tryAcquire(120, TimeUnit.SECONDS)) { send(err("The Fold is busy with other people. Try again in a minute.")); return@Thread }
+                try {
+                    val done = backend.labGenerate(prompt, emptyList(), max, temp, { t -> send(JSONObject().put("t", t)) }) { stop.get() }
+                    send(JSONObject().put("done", true).put("tps", done.tokensPerSecond).put("device", "Fold"))
+                } finally { engine.release() }
+            } catch (e: Throwable) {
+                log("Helper stream error: $e"); send(err("Something went wrong on the Fold: ${e.javaClass.simpleName}"))
+            } finally {
+                activeStreams.remove(token, stop)
+                try { out.close() } catch (_: IOException) {}
+            }
+        }, "helper-stream").apply { isDaemon = true }.start()
         val r = newChunkedResponse(Response.Status.OK, "text/event-stream", input)
         r.addHeader("Cache-Control", "no-store")
         r.addHeader("X-Accel-Buffering", "no")

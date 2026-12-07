@@ -101,6 +101,9 @@ class V7Backend(
     override fun labGenerate(prompt: String, changes: List<Change>, maxTokens: Int, temperature: Float,
                              emit: (String) -> Unit, cancelled: () -> Boolean) =
         runBlocking { lab.generate(prompt, changes, maxTokens, temperature, emit, cancelled) }
+    override fun gpt2Weights() = dev.gpt2interp.ModelFiles.aligned(ctx.filesDir).takeIf { it.exists() && labReady() }
+    override fun helperDir(): java.io.File = java.io.File(ctx.filesDir, "helper").apply { mkdirs() }
+    override fun tokenizerAsset(name: String): java.io.InputStream? = if (name == "vocab.json" || name == "merges.txt") ctx.assets.open(name) else null
     override fun imagineReady() = image?.ready == true && dev.gpt2interp.ImageNative.ok
 
     override fun imagine(prompt: String, steps: Int, device: String, onStep: (Int, Int, ByteArray?) -> Unit, cancelled: () -> Boolean): Pair<ByteArray, Float> {
