@@ -1016,7 +1016,7 @@ function initVoicePicker() {
     vs.sort((a, b) => (/(siri|enhanced|premium)/i.test(b.name) - /(siri|enhanced|premium)/i.test(a.name)) || a.name.localeCompare(b.name));
     let cur = ''; try { cur = localStorage.getItem('foldlab.voice') || ''; } catch {}
     sel.textContent = '';
-    sel.append(el('option', { value: '', text: 'Voice' }));
+    sel.append(el('option', { value: '', text: 'Default voice' }));
     for (const v of vs) { const o = el('option', { value: v.name, text: v.name.replace(/\s*\(.*\)$/, '') }); if (v.name === cur) o.selected = true; sel.append(o); }
     sel.classList.remove('hidden');
   };
