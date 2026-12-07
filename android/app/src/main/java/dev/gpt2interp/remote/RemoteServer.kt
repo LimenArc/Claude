@@ -127,7 +127,7 @@ class RemoteServer(
             .put("phone", i.phone)
             .put("queue", waiting.get())
             .put("people", auth.activeCount())
-            .put("chat", JSONObject().put("ready", i.chatReady).put("model", i.chatModel ?: JSONObject.NULL).put("kinds", JSONArray(i.chatKinds)))
+            .put("chat", JSONObject().put("ready", i.chatReady).put("model", i.chatModel ?: JSONObject.NULL).put("kinds", JSONArray(i.chatKinds)).put("heads", i.chatHeads).put("steerLayer", i.steerLayer))
             .put("lab", JSONObject().put("ready", i.labReady).put("model", i.labModel).put("layers", i.layers).put("heads", i.heads).put("neurons", i.neurons))
             .put("dials", JSONArray(i.dials.map { JSONObject().put("id", it.id).put("left", it.left).put("right", it.right) }))
             .put("concepts", JSONArray(i.concepts.map { JSONObject().put("id", it.id).put("emoji", it.emoji).put("label", it.label) }))
@@ -145,7 +145,13 @@ class RemoteServer(
         }
         val dials = HashMap<String, Float>()
         b.optJSONObject("dials")?.let { d -> d.keys().forEach { k -> dials[k.take(32)] = d.optDouble(k, 0.0).toFloat().coerceIn(-1f, 1f) } }
-        val req = ChatRequest(messages, dials, b.optString("obsessed", "").trim().take(60), b.optBoolean("peek", false))
+        val nl = backend.info().chatKinds.size.coerceAtLeast(1)
+        val knocks = b.optJSONArray("knocks")?.let { a ->
+            (0 until minOf(a.length(), 64)).mapNotNull { a.optJSONObject(it) }.map { o ->
+                Triple(o.optInt("layer", -1), o.optInt("part", 3), o.optInt("head", -1))
+            }.filter { it.first in 0 until nl && it.second in 1..3 }.distinct()
+        } ?: emptyList()
+        val req = ChatRequest(messages, dials, b.optString("obsessed", "").trim().take(60), b.optBoolean("peek", false), knocks)
         return sse(token) { emit, cancelled ->
             val done = backend.chat(req, { pc ->
                 emit(JSONObject().put("t", pc.text).put("c", pc.concept ?: JSONObject.NULL).put("p", round(pc.p, 3))

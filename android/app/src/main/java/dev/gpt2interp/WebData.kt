@@ -59,6 +59,14 @@ class TokenTrace(
             .put("at", JSONArray((0 until layers).map { l -> if (kinds[l] == 0) JSONArray((0 until w).map { r(attn[l * w + it]) }) else JSONObject.NULL }))
             .put("ctx", JSONArray(window))
             .put("dla", JSONArray(dla.map { r(it, 2) }))
+            .apply {
+                // Per attention layer: how sharply each head focused (0..1) and which earlier word it looked at most.
+                if (heads != null && nHeads > 0) {
+                    put("H", nHeads)
+                    put("hs", JSONArray((0 until layers).map { l -> if (kinds[l] == 0) JSONArray((0 until nHeads).map { r(headTop(l, it).second, 2) }) else JSONObject.NULL }))
+                    put("ht", JSONArray((0 until layers).map { l -> if (kinds[l] == 0) JSONArray((0 until nHeads).map { headTop(l, it).first }) else JSONObject.NULL }))
+                }
+            }
     }
 
     companion object {

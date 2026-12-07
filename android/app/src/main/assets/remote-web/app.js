@@ -140,7 +140,7 @@ async function refreshInfo() {
     const phone = INFO.phone || 'Fold';
     chip.lastChild.textContent = q > 0 ? `${phone} · busy, ${q} waiting` : `${phone} · ready`;
     if (INFO.vitals) paintVitals(INFO.vitals, null);
-    if (INFO.chat) { $('#modelName').textContent = INFO.chat.model || 'No chat model'; if (INFO.chat.kinds && INFO.chat.kinds.length) { $('#lgLin').classList.toggle('hidden', !INFO.chat.kinds.includes(1)); Web3D.setKinds(INFO.chat.kinds); if (!Web3D.trace) setCaption(); } }
+    if (INFO.chat) { $('#modelName').textContent = INFO.chat.model || 'No chat model'; if (INFO.chat.kinds && INFO.chat.kinds.length) { $('#lgLin').classList.toggle('hidden', !INFO.chat.kinds.includes(1)); Web3D.setKinds(INFO.chat.kinds, INFO.chat.heads || 0); paintSteer(); if (!Web3D.trace) setCaption(); } }
   } catch (e) {
     if (e.status === 401) return;
     chip.className = 'chip status bad';
@@ -155,7 +155,7 @@ function switchTab(name) {
 }
 
 /* ================= Chat ================= */
-const chat = { messages: [], busy: false, ctrl: null, peek: false, glass: true, dials: {}, obsessed: '', live: null };
+const chat = { messages: [], busy: false, ctrl: null, peek: false, glass: true, dials: {}, obsessed: '', live: null, knocks: [] };
 const CONCEPT_COLORS = ['#ff9f5a', '#3ee0f0', '#9b7bff', '#ff6fae', '#5ee6a8', '#ffd166', '#7aa7ff', '#f97373', '#c084fc', '#34d399', '#fbbf24', '#60a5fa', '#f472b6', '#a3e635', '#fb7185'];
 function conceptOf(id) {
   const list = (INFO && INFO.concepts) || [];
@@ -250,9 +250,9 @@ async function sendChat(text) {
   chat.ctrl = new AbortController();
   const seen = new Map();
   bubble.classList.toggle('glassy', chat.glass);
-  liveStart(); chat.wordsLive = 0; $('#liveDot').classList.add('on');
+  liveStart(); chat.wordsLive = 0; $('#liveDot').classList.add('on'); Web3D.setBusy(true);
   try {
-    await stream('/api/chat', { messages: chat.messages, dials: chat.dials, obsessed: chat.obsessed, peek: chat.peek }, ev => {
+    await stream('/api/chat', { messages: chat.messages, dials: chat.dials, obsessed: chat.obsessed, peek: chat.peek, knocks: chat.knocks }, ev => {
       if (ev.error) throw new ApiError(500, ev.error);
       if (ev.t != null) {
         reply += ev.t;
@@ -277,7 +277,7 @@ async function sendChat(text) {
     if (e.name === 'AbortError') speakStop();
     if (e.name !== 'AbortError') { body.append(el('span', { class: 'err-line', text: (reply ? '\n' : '') + e.message })); }
   } finally {
-    liveStop(); $('#liveDot').classList.remove('on');
+    liveStop(); $('#liveDot').classList.remove('on'); Web3D.setBusy(false);
     if (Web3D.trace) setCaption('last word \u201C' + Web3D.word(Web3D.trace.text) + '\u201D · tap the web to explore');
     cur.remove();
     if (reply) chat.messages.push({ role: 'assistant', text: reply });
@@ -386,9 +386,18 @@ const LAYER_WHAT = {
 };
 function openLayer(pick) {
   const w = Web3D.trace, kinds = Web3D.kinds, l = pick.layer, kind = (w ? w.kind[l] : kinds[l]) || 0;
-  Web3D.select(l);
+  Web3D.select(l, pick.head);
   const card = $('#wordBody'); card.textContent = '';
   $('#wordTitle').style.color = kind === 1 ? '#3ee0f0' : '#a78bff';
+  const knockBtn = k => { const on = chat.knocks.some(x => x.layer === k.layer && x.part === k.part && x.head === k.head);
+    const b = el('button', { class: 'btn', type: 'button', text: on ? 'Switch back on' : 'Switch this off' }); b.addEventListener('click', () => { toggleKnock(k); closeSheet('#wordSheet'); }); return b; };
+  if (pick.head != null) {
+    $('#wordTitle').textContent = `Head ${pick.head + 1} · layer ${l + 1}`;
+    const top = w && w.ht && w.ht[l] ? w.ht[l][pick.head] : -1, sh = w && w.hs && w.hs[l] ? w.hs[l][pick.head] : 0;
+    card.append(el('p', { class: 'muted sm', text: top >= 0 ? `For \u201C${Web3D.word(w.text)}\u201D this head looked hardest at \u201C${Web3D.word(w.ctx[top]) || '·'}\u201D (${Math.round(sh * 100)}% of its attention).` : 'Each attention head looks back at earlier words in its own way.' }),
+      el('p', { class: 'muted sm', text: 'Press and hold any ring or head on the web to switch it off. The next answer is written without it.' }), knockBtn({ layer: l, part: 1, head: pick.head }));
+    openSheet('#wordSheet'); return;
+  }
   if (w && pick.slot != null && pick.slot < w.K) {
     $('#wordTitle').textContent = `Neuron #${w.n[l][pick.slot]} · layer ${l + 1}`;
     card.append(el('div', { class: 'sure' }, el('span', { class: 'big', text: (w.a[l][pick.slot] >= 0 ? '+' : '') + w.a[l][pick.slot].toFixed(2) }), el('span', { class: 'muted', text: ' fired, rank ' + (pick.slot + 1) + ' in this layer' })),
@@ -470,6 +479,31 @@ function buildDials() {
 function updateDialBadge() {
   const n = Object.keys(chat.dials).length + (chat.obsessed ? 1 : 0);
   const b = $('#dialsBadge'); b.textContent = n; b.classList.toggle('hidden', !n);
+  paintSteer();
+}
+/* The dials and knock-outs, drawn on the web: orange waves where the push goes in, dark rings where parts are off. */
+function paintSteer() {
+  const l = INFO && INFO.chat && INFO.chat.steerLayer >= 0 ? INFO.chat.steerLayer : Math.floor((Web3D.kinds.length || 24) / 2);
+  const list = ((INFO && INFO.dials) || []).filter(d => chat.dials[d.id]).map(d => ({ layer: l, label: chat.dials[d.id] > 0 ? d.right : d.left, strength: Math.abs(chat.dials[d.id]) }));
+  if (chat.obsessed) list.push({ layer: l, label: chat.obsessed.slice(0, 24), strength: .8 });
+  Web3D.setSteer(list);
+  Web3D.setKnocks(chat.knocks);
+  const kb = $('#knockBadge'); if (kb) { kb.textContent = chat.knocks.length; kb.classList.toggle('hidden', !chat.knocks.length); }
+}
+const knockLabel = k => k.head >= 0 ? `layer ${k.layer + 1}, head ${k.head + 1}` : k.part === 1 ? `layer ${k.layer + 1} attention` : k.part === 2 ? `layer ${k.layer + 1} MLP` : `layer ${k.layer + 1}`;
+function toggleKnock(k) {
+  if (chat.busy) { toast('Wait for the answer to finish.'); return; }
+  const i = chat.knocks.findIndex(x => x.layer === k.layer && x.part === k.part && x.head === k.head);
+  if (i >= 0) chat.knocks.splice(i, 1); else chat.knocks.push(k);
+  paintSteer();
+  toast((i >= 0 ? 'Switched back on: ' : 'Switched off: ') + knockLabel(k) + '. Ask again to see the change.');
+}
+/* Press and hold on the web: a head, a neuron's layer MLP, or a whole layer goes dark (or comes back). */
+function holdOnWeb(p) {
+  if (!p) return;
+  if (p.head != null) toggleKnock({ layer: p.layer, part: 1, head: p.head });
+  else if (p.slot != null) toggleKnock({ layer: p.layer, part: 2, head: -1 });
+  else toggleKnock({ layer: p.layer, part: 3, head: -1 });
 }
 function initDials() {
   $('#obsessInput').addEventListener('input', e => { chat.obsessed = e.target.value.trim().slice(0, 60); updateDialBadge(); });
@@ -908,14 +942,15 @@ const Demo = (() => {
     const at = kind.map((k, l) => { if (k) return null; const r = ctx.map((w, i) => (w ? Math.exp(-((W - 2 - i) % (5 + l)) * .6) + (i === W - 2 ? 1.2 : 0) + rnd() * .2 : 0)); const s = r.reduce((a, b) => a + b, 0) || 1; return r.map(v => +(v / s).toFixed(3)); });
     return { L, K, W, pos: n, kind, res: kind.map((_, l) => 8 + l * 3 + rnd() * 4), mix: kind.map((_, l) => 2 + rnd() * 6 + (l > 18 ? 6 : 0)), mlp: kind.map((_, l) => 3 + rnd() * 8 + (l > 20 ? 10 : 0)),
       n: kind.map(() => Array.from({ length: K }, () => Math.floor(rnd() * 6144))), a: kind.map((_, l) => Array.from({ length: K }, (_, j) => +((rnd() < .15 ? -1 : 1) * (4 - j * .25) * (.4 + l / L)).toFixed(2))),
-      at, ctx, dla: kind.map((_, l) => +((l > 15 ? 1.5 : .3) * (rnd() - .25) * (l / 6)).toFixed(2)), text };
+      at, ctx, dla: kind.map((_, l) => +((l > 15 ? 1.5 : .3) * (rnd() - .25) * (l / 6)).toFixed(2)), text,
+      H: 8, hs: kind.map(k => (k ? null : Array.from({ length: 8 }, () => +(.15 + rnd() * .8).toFixed(2)))), ht: kind.map(k => (k ? null : Array.from({ length: 8 }, () => W - 2 - Math.floor(rnd() * 6)))) };
   }
   return {
     async call(path, body) {
       await sleep(250);
       if (path === '/api/login') { if (body.code !== '123456') throw new ApiError(401, 'Wrong code'); return { token: 'demo' }; }
       if (path === '/api/info') return {
-        phone: 'Galaxy Z Fold 7 (demo)', queue: 0, chat: { ready: true, model: 'Qwen3 1.7B (demo)', kinds: Array.from({ length: 28 }, () => 0) }, lab: { ready: true, model: 'GPT-2 small', layers: 12, heads: 12, neurons: 3072 },
+        phone: 'Galaxy Z Fold 7 (demo)', queue: 0, chat: { ready: true, model: 'Qwen3 1.7B (demo)', kinds: Array.from({ length: 28 }, () => 0), heads: 16, steerLayer: 14 }, lab: { ready: true, model: 'GPT-2 small', layers: 12, heads: 12, neurons: 3072 },
         dials: [{ id: 'cheerful', left: 'Gloomy', right: 'Cheerful' }, { id: 'formal', left: 'Casual', right: 'Formal' }, { id: 'pirate', left: 'Landlubber', right: 'Pirate' }, { id: 'poetic', left: 'Plain', right: 'Poetic' }],
         vitals: { appRamMb: 2380 + Math.round(rnd() * 120), freeRamMb: 5100 + Math.round(rnd() * 300), totalRamMb: 11800, tps: 0, busy: false },
         concepts: [['food', '🍕', 'food'], ['animals', '🐾', 'animals'], ['jokes', '😂', 'jokes'], ['sarcasm', '🙄', 'sarcasm'], ['money', '💰', 'money'], ['sadness', '😢', 'sadness']].map(([id, emoji, label]) => ({ id, emoji, label })),
@@ -970,7 +1005,15 @@ function boot() {
   $$('.tabbar button').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
   $('#statusChip').addEventListener('click', refreshInfo);
   initGate(); initChat(); initDials(); initLab(); Brain.init();
-  Web3D.init($('#webCanvas'), p => { if (p) openLayer(p); else Web3D.select(-1); });
+  Web3D.init($('#webCanvas'), p => { if (p) openLayer(p); else Web3D.select(-1); }, holdOnWeb);
+  $('#knockBtn').addEventListener('click', () => {
+    const card = $('#wordBody'); card.textContent = '';
+    $('#wordTitle').textContent = 'Knock-outs'; $('#wordTitle').style.color = '#ff5470';
+    card.append(el('p', { class: 'muted sm', text: 'Press and hold any ring on the web to switch that layer off, or a small diamond to switch off one attention head. Double-tap a ring to fly into it and see its heads. The next answer is written without what you switched off.' }));
+    for (const k of chat.knocks.slice()) { const b = el('button', { class: 'btn', type: 'button', text: '\u2715 ' + knockLabel(k) }); b.addEventListener('click', () => { toggleKnock(k); b.remove(); }); card.append(b); }
+    if (chat.knocks.length) { const c = el('button', { class: 'btn primary', type: 'button', text: 'Switch everything back on' }); c.addEventListener('click', () => { chat.knocks = []; paintSteer(); closeSheet('#wordSheet'); }); card.append(c); }
+    openSheet('#wordSheet');
+  });
   setCaption(); document.body.classList.add('on-live');
   $('#webExpand').addEventListener('click', () => $('#stage').classList.toggle('full'));
   // Opens on the web itself, full screen, with the message box over it; the first message brings the chat in.
