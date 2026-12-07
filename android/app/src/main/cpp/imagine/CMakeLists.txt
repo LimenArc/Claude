@@ -1,0 +1,13 @@
+# Desktop build of the picture engine, used by CI to check it before it goes in the app.
+cmake_minimum_required(VERSION 3.22)
+project(imagine_test C CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(SD_SRC "" CACHE PATH "stable-diffusion.cpp source")
+set(SD_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(SD_WEBP OFF CACHE BOOL "" FORCE)
+set(SD_WEBM OFF CACHE BOOL "" FORCE)
+set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
+add_subdirectory(${SD_SRC} sd EXCLUDE_FROM_ALL)
+add_executable(imagine_test imagine_test.cpp imagine_core.cpp)
+target_include_directories(imagine_test PRIVATE ${SD_SRC}/include ${SD_SRC}/thirdparty)
+target_link_libraries(imagine_test PRIVATE stable-diffusion)
