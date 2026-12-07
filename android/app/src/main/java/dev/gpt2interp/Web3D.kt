@@ -323,7 +323,9 @@ class WebGeometry private constructor(
     }
 }
 
-private fun mix(a: Color, b: Color, f: Float) = Color(a.red + (b.red - a.red) * f, a.green + (b.green - a.green) * f, a.blue + (b.blue - a.blue) * f, 1f)
+private fun mix(a: Color, b: Color, f0: Float): Color { val f = if (f0.isNaN()) 0f else f0.coerceIn(0f, 1f); return Color(a.red + (b.red - a.red) * f, a.green + (b.green - a.green) * f, a.blue + (b.blue - a.blue) * f, 1f) }
+/** Color() throws on an alpha outside 0..1, which a fly-in or a strong layer can push past; clamp instead. */
+private fun Color.al(a: Float) = copy(alpha = if (a.isNaN()) 0f else a.coerceIn(0f, 1f))
 private val Dead = Color(0xFF3A4256)
 private val SteerInk = Color(0xFFFF9A3C)
 private val KnockInk = Color(0xFFFF5470)
@@ -354,7 +356,7 @@ private fun DrawScope.drawWeb(
             val c = g.ringCenter(l); val rr = g.ringRadius(l) * 2.1f
             val col = if (g.dla[l] > .35f) WebInk.Gold else WebInk.kind(g.kinds[l])
             val breathe = .8f + .2f * sin(t * 1.7f + l)
-            drawCircle(Brush.radialGradient(listOf(col.copy(alpha = .20f * breathe * fogOf(l)), Color.Transparent), c, rr), rr, c, blendMode = BlendMode.Plus)
+            drawCircle(Brush.radialGradient(listOf(col.al(.20f * breathe * fogOf(l)), Color.Transparent), c, rr), rr, c, blendMode = BlendMode.Plus)
         }
     }
 
@@ -364,8 +366,8 @@ private fun DrawScope.drawWeb(
         val a = g.ringCenter(l); val b = g.ringCenter(l + 1)
         val w = 1.2f + 2.6f * (if (g.hasTrace) g.resid[l] else .3f)
         val glow = wave(l)
-        drawLine(WebInk.Spine.copy(alpha = .10f + .18f * glow), a, b, (w + 6f) * dp, StrokeCap.Round, blendMode = BlendMode.Plus)
-        drawLine(WebInk.Spine.copy(alpha = .30f + .5f * glow), a, b, w * dp * .5f, StrokeCap.Round)
+        drawLine(WebInk.Spine.al(.10f + .18f * glow), a, b, (w + 6f) * dp, StrokeCap.Round, blendMode = BlendMode.Plus)
+        drawLine(WebInk.Spine.al(.30f + .5f * glow), a, b, w * dp * .5f, StrokeCap.Round)
     }
 
     // Flow: beads of light travelling down the spine all the time; brighter where the running state is bigger.
@@ -382,8 +384,8 @@ private fun DrawScope.drawWeb(
             val past = dead(l0) && fr > .5f
             val col = if (past) Dead else mix(WebInk.Spine, WebInk.Gold, u)
             val r = (2.2f + 2.6f * strength) * dp * g.depthOf[l0]
-            drawCircle(col.copy(alpha = .16f * strength * fade), r * 3f, p, blendMode = BlendMode.Plus)
-            drawCircle(col.copy(alpha = (.45f + .5f * strength) * fade), r * .55f, p)
+            drawCircle(col.al(.16f * strength * fade), r * 3f, p, blendMode = BlendMode.Plus)
+            drawCircle(col.al((.45f + .5f * strength) * fade), r * .55f, p)
         }
     }
 
@@ -404,19 +406,19 @@ private fun DrawScope.drawWeb(
         val breathe = .85f + .15f * sin(t * 2.1f + l * .7f)
         val a = ((.10f + .55f * act * breathe + .45f * wv + if (selected) .45f else 0f) * fog * appear * (if (kb == 3) .5f else 1f)).coerceIn(0f, 1f)
         val col = mix(base, Color.White, (wv * .5f + if (selected) .3f else 0f).coerceAtMost(.7f))
-        drawPoints(ptsBuf, PointMode.Polygon, col.copy(alpha = a * .35f), strokeWidth = (5f + 6f * wv + 3f * act) * dp * depth, cap = StrokeCap.Round, blendMode = BlendMode.Plus)
-        drawPoints(ptsBuf, PointMode.Polygon, col.copy(alpha = a), strokeWidth = (if (selected) 2.2f else 1.2f) * dp * depth, cap = StrokeCap.Round,
+        drawPoints(ptsBuf, PointMode.Polygon, col.al(a * .35f), strokeWidth = (5f + 6f * wv + 3f * act) * dp * depth, cap = StrokeCap.Round, blendMode = BlendMode.Plus)
+        drawPoints(ptsBuf, PointMode.Polygon, col.al(a), strokeWidth = (if (selected) 2.2f else 1.2f) * dp * depth, cap = StrokeCap.Round,
             pathEffect = if (kb != 0) PathEffect.dashPathEffect(floatArrayOf(6f * dp, 5f * dp)) else null)
         // Gold halo: this layer pushed the chosen word (direct logit attribution), size by how much.
         if (g.hasTrace && g.dla[l] > .35f && kb != 3) {
             val c = g.ringCenter(l); val rr = g.ringRadius(l)
-            drawCircle(Brush.radialGradient(listOf(WebInk.Gold.copy(alpha = .30f * g.dla[l] * fog * appear), Color.Transparent), c, rr * 1.25f), rr * 1.25f, c, blendMode = BlendMode.Plus)
+            drawCircle(Brush.radialGradient(listOf(WebInk.Gold.al(.30f * g.dla[l] * fog * appear), Color.Transparent), c, rr * 1.25f), rr * 1.25f, c, blendMode = BlendMode.Plus)
         }
         // Knocked out: a red cross through the ring's middle and a small label.
         if (kb != 0 && appear > .5f) {
             val c = g.ringCenter(l); val s = min(g.ringRadius(l) * .28f, 14 * dp)
-            drawLine(KnockInk.copy(alpha = .9f * fog), Offset(c.x - s, c.y - s), Offset(c.x + s, c.y + s), 2.2f * dp, StrokeCap.Round)
-            drawLine(KnockInk.copy(alpha = .9f * fog), Offset(c.x - s, c.y + s), Offset(c.x + s, c.y - s), 2.2f * dp, StrokeCap.Round)
+            drawLine(KnockInk.al(.9f * fog), Offset(c.x - s, c.y - s), Offset(c.x + s, c.y + s), 2.2f * dp, StrokeCap.Round)
+            drawLine(KnockInk.al(.9f * fog), Offset(c.x - s, c.y + s), Offset(c.x + s, c.y - s), 2.2f * dp, StrokeCap.Round)
             if (focus < 0 || focus == l) {
                 val lab = tm.measure(when (kb) { 1 -> "attention off"; 2 -> "MLP off"; else -> "off" }, TextStyle(fontFamily = Type.Mono, fontSize = 9.sp, color = KnockInk))
                 drawText(lab, topLeft = Offset(c.x - lab.size.width / 2, c.y - g.ringRadius(l) - lab.size.height - 3 * dp))
@@ -431,7 +433,7 @@ private fun DrawScope.drawWeb(
         val c = g.ringCenter(l); val rr = g.ringRadius(l)
         for (k in 0 until 3) {
             val f = ((t * .6f + k / 3f + i * .17f) % 1f)
-            drawCircle(SteerInk.copy(alpha = (1f - f) * .55f * min(1f, abs(st.strength) + .2f)), rr * (1f + .45f * f), c, style = Stroke((2.4f - 1.6f * f) * dp))
+            drawCircle(SteerInk.al((1f - f) * .55f * min(1f, abs(st.strength) + .2f)), rr * (1f + .45f * f), c, style = Stroke((2.4f - 1.6f * f) * dp))
         }
         if (i == 0) {
             val txt = steer.joinToString("  ") { "${it.label} ${if (it.strength >= 0) "+" else "−"}${"%.1f".format(abs(it.strength))}" }
@@ -448,7 +450,7 @@ private fun DrawScope.drawWeb(
         val f = .55f + .4f * hash01(l * 97 + i, 3)
         ambBuf += Offset(c.x + (pr[o] - c.x) * f, c.y + (pr[o + 1] - c.y) * f)
     }
-    drawPoints(ambBuf, PointMode.Points, Color.White.copy(alpha = .14f), strokeWidth = 1.7f * dp, cap = StrokeCap.Round)
+    drawPoints(ambBuf, PointMode.Points, Color.White.al(.14f), strokeWidth = 1.7f * dp, cap = StrokeCap.Round)
 
     // Attention heads: small diamonds around each full-attention ring, lit by how sharply that head focused.
     if (g.H > 0) for (l in 0 until L) {
@@ -463,10 +465,10 @@ private fun DrawScope.drawWeb(
             val col = if (off) KnockInk else mix(WebInk.Attn, Color.White, s * .6f)
             val r = (if (big) 4.5f else 2.2f) * dp * g.headDepth(l, h) * (if (chosen) 1.5f else 1f)
             val a = ((if (big) .55f else .25f) + .45f * s) * fog
-            if (!off) drawCircle(col.copy(alpha = a * .35f * (.6f + .4f * sin(t * 3f + h))), r * 2.6f, p, blendMode = BlendMode.Plus)
+            if (!off) drawCircle(col.al(a * .35f * (.6f + .4f * sin(t * 3f + h))), r * 2.6f, p, blendMode = BlendMode.Plus)
             val d = Path().apply { moveTo(p.x, p.y - r); lineTo(p.x + r, p.y); lineTo(p.x, p.y + r); lineTo(p.x - r, p.y); close() }
-            drawPath(d, col.copy(alpha = a), style = if (off) Stroke(1.4f * dp) else androidx.compose.ui.graphics.drawscope.Fill)
-            if (chosen) drawCircle(Color.White.copy(alpha = .9f), r * 1.9f, p, style = Stroke(1.4f * dp))
+            drawPath(d, col.al(a), style = if (off) Stroke(1.4f * dp) else androidx.compose.ui.graphics.drawscope.Fill)
+            if (chosen) drawCircle(Color.White.al(.9f), r * 1.9f, p, style = Stroke(1.4f * dp))
             if (big && (g.H <= 24 || h % 2 == 0)) {
                 val lab = tm.measure("${h + 1}", TextStyle(fontFamily = Type.Mono, fontSize = 9.sp, color = if (off) KnockInk else Fold.Ink2))
                 val c = g.ringCenter(l); val dx = p.x - c.x; val dy = p.y - c.y; val dl = max(1f, hypot(dx, dy))
@@ -489,11 +491,11 @@ private fun DrawScope.drawWeb(
             val inten = ((s * (.55f + .45f * g.activity[l]) + wv * .6f * s) * (if (dead) .25f else 1f)).coerceIn(0f, 1f)
             val base = if (dead) Dead else if (g.nNeg[i]) WebInk.Neg else WebInk.kind(g.kinds[l])
             val col = mix(base, Color.White, (.25f + .5f * wv).coerceAtMost(.8f))
-            if (j(i, k) < 10) drawLine(col.copy(alpha = .10f + .28f * inten), p, c, .8f * dp, StrokeCap.Round, blendMode = BlendMode.Plus)
+            if (j(i, k) < 10) drawLine(col.al(.10f + .28f * inten), p, c, .8f * dp, StrokeCap.Round, blendMode = BlendMode.Plus)
             val tw = .85f + .15f * sin(t * 5f + i)
             val r = (1.6f + 3.6f * s) * dp
-            drawCircle(col.copy(alpha = .22f * inten * tw), r * 3.2f, p, blendMode = BlendMode.Plus)
-            drawCircle(col.copy(alpha = (.55f + .45f * inten)), r * .62f, p)
+            drawCircle(col.al(.22f * inten * tw), r * 3.2f, p, blendMode = BlendMode.Plus)
+            drawCircle(col.al((.55f + .45f * inten)), r * .62f, p)
             // Sparks: drift outward from the neuron and fade, more of them the harder it fired.
             if (!dead && s > .45f && j(i, k) < 6) {
                 val dx = p.x - c.x; val dy = p.y - c.y; val dl = max(1f, hypot(dx, dy))
@@ -509,7 +511,7 @@ private fun DrawScope.drawWeb(
         }
         val sc = listOf(WebInk.Attn, WebInk.Linear, WebInk.Neg)
         for (b in 0 until 3) if (sparkBuf[b].isNotEmpty()) {
-            drawPoints(sparkBuf[b], PointMode.Points, mix(sc[b], Color.White, .5f).copy(alpha = .55f), strokeWidth = 2.2f * dp, cap = StrokeCap.Round, blendMode = BlendMode.Plus)
+            drawPoints(sparkBuf[b], PointMode.Points, mix(sc[b], Color.White, .5f).al(.55f), strokeWidth = 2.2f * dp, cap = StrokeCap.Round, blendMode = BlendMode.Plus)
         }
     }
 
@@ -520,7 +522,7 @@ private fun DrawScope.drawWeb(
         val a = g.ringCenter(l0); val b = g.ringCenter(l0 + 1)
         val p = Offset(a.x + (b.x - a.x) * fr, a.y + (b.y - a.y) * fr)
         val fade = (1.2f - since).coerceIn(0f, 1f)
-        drawCircle(Brush.radialGradient(listOf(Color.White.copy(alpha = .9f * fade), WebInk.Gold.copy(alpha = .35f * fade), Color.Transparent), p, 26 * dp), 26 * dp, p, blendMode = BlendMode.Plus)
+        drawCircle(Brush.radialGradient(listOf(Color.White.al(.9f * fade), WebInk.Gold.al(.35f * fade), Color.Transparent), p, 26 * dp), 26 * dp, p, blendMode = BlendMode.Plus)
     }
 
     // Labels: the two ends, and the layer the camera flew to.
@@ -599,7 +601,7 @@ private fun DrawScope.drawThreads(tr: TokenTrace, sel: Int, selHead: Int, origin
         val c1 = Offset(from.x, from.y - h); val c2 = Offset(target.x, target.y - h)
         val path = Path().apply { moveTo(from.x, from.y); cubicTo(c1.x, c1.y, c2.x, c2.y, target.x, target.y) }
         val a = (.15f + .85f * v) * grow
-        val brush = Brush.horizontalGradient(listOf(WebInk.Attn.copy(alpha = a), WebInk.Gold.copy(alpha = a)), from.x, target.x)
+        val brush = Brush.horizontalGradient(listOf(WebInk.Attn.al(a), WebInk.Gold.al(a)), from.x, target.x)
         drawPath(path, brush, style = Stroke((1f + 5f * v) * dp * 2.2f, cap = StrokeCap.Round), alpha = .25f, blendMode = BlendMode.Plus)
         drawPath(path, brush, style = Stroke((.8f + 2.4f * v) * dp, cap = StrokeCap.Round))
         // Beads flowing toward the new word.
@@ -611,8 +613,8 @@ private fun DrawScope.drawThreads(tr: TokenTrace, sel: Int, selHead: Int, origin
             val by = m * m * m * from.y + 3 * m * m * u * c1.y + 3 * m * u * u * c2.y + u * u * u * target.y
             val bp = Offset(bx, by)
             val col = mix(WebInk.Attn, WebInk.Gold, u)
-            drawCircle(col.copy(alpha = .30f * v * grow), (3f + 4f * v) * dp, bp, blendMode = BlendMode.Plus)
-            drawCircle(Color.White.copy(alpha = (.4f + .5f * v) * grow), (1f + 1.2f * v) * dp, bp)
+            drawCircle(col.al(.30f * v * grow), (3f + 4f * v) * dp, bp, blendMode = BlendMode.Plus)
+            drawCircle(Color.White.al((.4f + .5f * v) * grow), (1f + 1.2f * v) * dp, bp)
         }
     }
     for ((idx, cx, wd) in placed) {

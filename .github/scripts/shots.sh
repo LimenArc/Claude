@@ -38,7 +38,14 @@ for disp in "inner 1968x2184 420" "cover 1080x2520 420"; do
   adb logcat -c
   adb shell am start -W -n $PKG/dev.gpt2interp.MainActivity --es shot live --es real "$REAL" >/dev/null
   for stage in home thinking live word layer web heads knockweb steerweb; do
-    if wait_ready "$stage" 900; then
+    ok=0; wait_ready "$stage" 900 && ok=1
+    if [ $ok = 0 ] && [ "$stage" = home ]; then
+      # A cold emulator can freeze the first launch for good; try once more from scratch.
+      echo "home never came; launching again"; adb shell am force-stop $PKG; adb logcat -c
+      adb shell am start -W -n $PKG/dev.gpt2interp.MainActivity --es shot live --es real "$REAL" >/dev/null
+      wait_ready "$stage" 900 && ok=1
+    fi
+    if [ $ok = 1 ]; then
       adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null 2>&1 || true
       adb exec-out screencap -p > "shots/$1-real-$stage.png"; echo "took $1-real-$stage"
       # A short screen recording of the hands-on web (flying into a layer, heads, knock-outs), inner screen only.
@@ -49,7 +56,8 @@ for disp in "inner 1968x2184 420" "cover 1080x2520 420"; do
     else break; fi
   done
   if [ -n "${REC:-}" ]; then wait "$REC" || true; sleep 2; adb pull /sdcard/web.mp4 shots/inner-web.mp4 || true; REC=; fi
-  adb logcat -d | grep -E "FoldShots|AndroidRuntime|FATAL" | tail -20 || true
+  adb logcat -d | grep -E "FoldShots" | tail -12 || true
+  adb logcat -d -b crash | head -60 || true
   adb logcat -d | grep -A12 "ANR in" | head -40 || true
   # 2. The other screens.
   for screen in welcome download play models imagine knock voice; do
