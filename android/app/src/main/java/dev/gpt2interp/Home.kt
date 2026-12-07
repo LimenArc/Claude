@@ -81,7 +81,7 @@ fun App(vm: AppViewModel) {
     }
     val view = LocalView.current
     val busy = vm.modelState is ModelState.Downloading || vm.modelState is ModelState.Working ||
-        hub.task != null || hub.training || hub.chatBusy || vm.training
+        hub.task != null || hub.training || hub.chatBusy || vm.training || vm.image.busy
     DisposableEffect(busy) { view.keepScreenOn = busy; onDispose { view.keepScreenOn = false } }
 
     var tab by rememberSaveable { mutableStateOf(DebugShots.tab ?: 0) }
@@ -96,21 +96,22 @@ fun App(vm: AppViewModel) {
         }
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val pick: (Int) -> Unit = { tab = it; if (it != 2) labPage = null }
+                val pick: (Int) -> Unit = { tab = it; if (it != 3) labPage = null }
                 if (maxWidth >= 560.dp) Row(Modifier.fillMaxWidth().padding(start = Sp.x5, end = Sp.x3, top = Sp.x2), verticalAlignment = Alignment.CenterVertically) {
                     Wordmark()
                     Spacer(Modifier.width(Sp.x5))
-                    TabBar(listOf("Live", "Experiments", "Lab"), tab, Modifier.weight(1f), pick)
+                    TabBar(listOf("Live", "Imagine", "Experiments", "Lab"), tab, Modifier.weight(1f), pick)
                 } else Column(Modifier.fillMaxWidth().padding(start = Sp.x5, end = Sp.x5, top = Sp.x2)) {
                     Wordmark()
-                    TabBar(listOf("Live", "Experiments", "Lab"), tab, Modifier.fillMaxWidth(), pick)
+                    TabBar(listOf("Live", "Imagine", "Experiments", "Lab"), tab, Modifier.fillMaxWidth(), pick)
                 }
             }
             Box(Modifier.weight(1f)) {
                 AnimatedContent(tab, transitionSpec = { fadeIn(tween(260)) togetherWith fadeOut(tween(160)) }, label = "tab") { t ->
                     when (t) {
-                        0 -> LiveScreen(vm) { tab = 2; labPage = "Models" }
-                        1 -> ExperimentsScreen(hub) { tab = 0 }
+                        0 -> LiveScreen(vm) { tab = 3; labPage = "Models" }
+                        1 -> ImagineScreen(vm)
+                        2 -> ExperimentsScreen(hub) { tab = 0 }
                         else -> LabHome(vm, labPage, { labPage = it }) { tab = 0 }
                     }
                 }
@@ -155,7 +156,7 @@ private fun previewKinds(arch: String): IntArray = IntArray(24) { l -> if (isQwe
 
 @Composable
 fun FirstRun(hub: LmHub, done: () -> Unit) {
-    val m = hub.friendStarter()
+    val m = remember { hub.friendStarter() }
     val kinds = remember(m.arch) { previewKinds(m.arch) }
     var started by rememberSaveable { mutableStateOf(DebugShots.shot == "download") }
     val ctx = LocalContext.current
@@ -195,10 +196,12 @@ fun FirstRun(hub: LmHub, done: () -> Unit) {
                         Spacer(Modifier.height(Sp.x6))
                         KeepRow(hub) { try { ctx.startActivity(hub.sharedSettingsIntent()) } catch (_: ActivityNotFoundException) {} ; hub.markSharedAsked() }
                         Spacer(Modifier.height(Sp.x4))
-                        val need = Estimator.gb(Estimator.roughNeed(m.params, m.dtype).weights)
-                        PrimaryButton("Get ${m.repo.substringAfter('/')} · $need", Modifier.fillMaxWidth()) {
+                        val (dl, keep) = hub.installSizes(m)
+                        PrimaryButton("Get ${m.repo.substringAfter('/')} · ${Estimator.gb(keep)}", Modifier.fillMaxWidth()) {
                             started = true; if (hub.oneTapChatReady()) done()
                         }
+                        if (dl != keep) Text("Downloads ${Estimator.gb(dl)} once, then the phone compresses it to 8-bit (${Estimator.gb(keep)}). Use Wi‑Fi.",
+                            style = Type.caption, modifier = Modifier.padding(top = Sp.x2))
                         hub.device?.let { d ->
                             Text("Picked for this phone: ${Estimator.gb(d.totalRam)} memory, ${Estimator.gb(d.storageFree)} free.",
                                 style = Type.caption, modifier = Modifier.padding(top = Sp.x2))

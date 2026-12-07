@@ -47,6 +47,7 @@ object Native {
     external fun lmQuantize(paths: Array<String>, dst: String): String
     external fun lmBenchmark(): FloatArray
     external fun lmSetSteers(h: Long, layers: IntArray, vecs: FloatArray, scales: FloatArray)
+    external fun lmSetKnockouts(h: Long, layers: ByteArray, heads: ByteArray)
     external fun lmCaptureLayer(h: Long, layer: Int)
     external fun lmLastResid(h: Long): FloatArray
     external fun lmTraceOn(h: Long, on: Boolean, k: Int, w: Int)
@@ -129,6 +130,8 @@ class LmEngine(private val handle: Long) {
         withContext(Engine.dispatcher) { Native.lmTrainStep(handle, tokens, targets, lr, clip) }
     suspend fun destroy() = withContext(Engine.dispatcher) { Native.lmDestroy(handle) }
     suspend fun setSteers(layers: IntArray, vecs: FloatArray, scales: FloatArray) = withContext(Engine.dispatcher) { Native.lmSetSteers(handle, layers, vecs, scales) }
+    /** layers[l]: 1 = attention off, 2 = MLP off, 3 = both. heads[l * H + h] = 1: that head off. */
+    suspend fun setKnockouts(layers: ByteArray, heads: ByteArray) = withContext(Engine.dispatcher) { Native.lmSetKnockouts(handle, layers, heads) }
     suspend fun captureLayer(layer: Int) = withContext(Engine.dispatcher) { Native.lmCaptureLayer(handle, layer) }
     suspend fun lastResid(): FloatArray = withContext(Engine.dispatcher) { Native.lmLastResid(handle) }
 }

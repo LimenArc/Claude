@@ -174,8 +174,13 @@ fun LiveScreen(vm: AppViewModel, goModels: () -> Unit) {
         val said = r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
         if (!said.isNullOrBlank()) hub.sendChat(said)
     }
+    // Hands-free: listen with no time limit, answer, read the answer aloud, listen again.
+    var handsFree by remember { mutableStateOf(false) }
+    val startHandsFree = rememberMic(vm.voice) { hub.stopSpeaking(); if (!hub.speakOn) hub.toggleSpeak(); handsFree = true }
+    HandsFreeLoop(vm.voice, handsFree, busy = { hub.chatBusy || hub.speaking }, stop = { handsFree = false }) { said -> webOnly = false; hub.sendChat(said) }
     fun talk() {
         hub.stopSpeaking()
+        if (vm.voice.available) { if (handsFree) { handsFree = false; vm.voice.stop() } else startHandsFree(); return }
         try {
             listen.launch(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM))
         } catch (x: ActivityNotFoundException) {
@@ -187,6 +192,8 @@ fun LiveScreen(vm: AppViewModel, goModels: () -> Unit) {
         Column(m) {
             Toolbar(hub, e, panel) { panel = if (panel == it) null else it }
             AnimatedVisibility(panel == "dials") { DialsPanel(hub) { panel = null } }
+            AnimatedVisibility(panel == "knock") { KnockPanel(hub) { panel = null } }
+            AnimatedVisibility(panel == "voice") { VoicePanel(hub) { panel = null } }
             AnimatedVisibility(panel == "history") { HistoryPanel(hub) { panel = null } }
             AnimatedVisibility(panel == "settings" && hub.devMode) { GenSettings(hub) { panel = null } }
             AnimatedVisibility(panel == "models") { ModelPicker(hub, goModels) { panel = null } }
@@ -206,7 +213,8 @@ fun LiveScreen(vm: AppViewModel, goModels: () -> Unit) {
                 }
                 Spacer(Modifier.height(Sp.x3))
             }
-            Composer(hub, e != null, ::talk)
+            ListeningBar(vm.voice, handsFree, if (hub.chatBusy) "Thinking…" else if (hub.speaking) "Talking… (it listens again when it's done)" else null) { handsFree = false; vm.voice.stop() }
+            if (!handsFree) Composer(hub, e != null, ::talk)
         }
     }
 
@@ -228,7 +236,8 @@ fun LiveScreen(vm: AppViewModel, goModels: () -> Unit) {
                     if (webOnly && inspect == null) Column(Modifier.align(Alignment.BottomCenter).padding(bottom = if (trace != null) 30.dp else 0.dp).widthIn(max = 640.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                         if (hub.chatMessages.isEmpty()) Text(if (e != null) "Ask it anything. Every word lights up the layers that chose it." else "Get a model, then ask it anything.",
                             style = Type.callout.copy(color = Fold.Ink2), modifier = Modifier.padding(horizontal = Sp.x6))
-                        Composer(hub, e != null, ::talk, solid = true)
+                        ListeningBar(vm.voice, handsFree, if (hub.chatBusy) "Thinking…" else if (hub.speaking) "Talking…" else null) { handsFree = false; vm.voice.stop() }
+                        if (!handsFree) Composer(hub, e != null, ::talk, solid = true)
                     }
                 }
                 LiveStats(hub, ram, Modifier.fillMaxWidth().padding(horizontal = Sp.x3, vertical = Sp.x2), compact)
@@ -291,9 +300,10 @@ private fun Toolbar(hub: LmHub, e: ModelEntry?, open: String?, toggle: (String) 
     Row(Modifier.fillMaxWidth().padding(start = Sp.x3, end = Sp.x3, top = Sp.x3, bottom = Sp.x2), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Sp.x2)) {
         Row(Modifier.weight(1f).horizontalScrollSafe(), horizontalArrangement = Arrangement.spacedBy(Sp.x2)) {
-            QuietButton("Voice", glyph = if (hub.speakOn) Glyph.Speaker else Glyph.SpeakerOff, selected = hub.speakOn) { hub.toggleSpeak() }
+            QuietButton("Voice", glyph = if (hub.speakOn) Glyph.Speaker else Glyph.SpeakerOff, selected = hub.speakOn || open == "voice") { toggle("voice") }
             QuietButton("Glass", glyph = Glyph.Eye, selected = hub.showConfidence) { hub.toggleGlass() }
-            QuietButton("Dials", glyph = Glyph.Sliders, selected = hub.anyDial || open == "dials", accent = Fold.Orange) { toggle("dials") }
+            QuietButton("Steer", glyph = Glyph.Sliders, selected = hub.anyDial || open == "dials", accent = Fold.Orange) { toggle("dials") }
+            QuietButton(if (hub.knocks.isEmpty()) "Knock out" else "Knocked out ${hub.knocks.size}", glyph = Glyph.Close, selected = hub.knocks.isNotEmpty() || open == "knock", accent = Fold.Pink) { toggle("knock") }
             QuietButton("Peek", glyph = Glyph.Spark, selected = hub.peekOn, accent = Fold.Violet) { hub.togglePeek() }
             if (e?.think == true) QuietButton("Think", glyph = Glyph.Layers, selected = hub.chatThink) { hub.chatThink = !hub.chatThink }
             if (hub.devMode) QuietButton("Sampling", glyph = Glyph.Gear, selected = open == "settings") { toggle("settings") }
@@ -312,6 +322,8 @@ private fun ModelPicker(hub: LmHub, goModels: () -> Unit, close: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = Sp.x3, vertical = Sp.x1).panel(RoundedCornerShape(20.dp), depth = false).padding(Sp.x2)) {
         for (m in hub.installed) PickRow(m.label, "${m.sizeLabel} · ${m.dtype} · ${kindsSummary(TokenTrace.kindsOf(m))}", m.id == hub.chatEntry()?.id && hub.chatAgentId == null) { hub.selectChat(m.id, null); close() }
         for (a in hub.agents.filter { a -> hub.installed.any { it.id == a.base } }) PickRow(a.name, "your agent", hub.chatAgentId == a.id) { hub.selectChat(a.base, a.id); close() }
+        if (hub.showBigOffer && hub.task == null) PickRow("Get Qwen3.5 4B (recommended)", "Better answers, ready for tools · downloads ${Estimator.gb(hub.installSizes(hub.BIG).first)}, keeps ${Estimator.gb(hub.installSizes(hub.BIG).second)} · switches over when ready", false) { hub.upgradeToBig(); close() }
+        hub.task?.let { t -> PickRow(t.label, if ((t.progress ?: 0f) > 0f) "${((t.progress ?: 0f) * 100).toInt()}% · you can keep chatting while it downloads" else "one time, a few minutes", false) {} }
         PickRow("Get more models", "download, compare, see what fits", false) { close(); goModels() }
     }
 }

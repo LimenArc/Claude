@@ -120,8 +120,8 @@ fun WelcomeScreen(vm: AppViewModel, onDone: (String) -> Unit) {
                             target = "Play"; if (hub.oneTapChatReady()) { hub.finishOnboarding(); onDone("Play") }
                         }
                         Spacer(Modifier.height(24.dp))
-                        val m = hub.friendStarter()
-                        Text("Either one downloads ${m.repo.substringAfter('/')} (${Estimator.gb(Estimator.roughNeed(m.params, m.dtype).weights)}), " +
+                        val m = remember { hub.friendStarter() }
+                        Text("Either one downloads ${m.repo.substringAfter('/')} (${Estimator.gb(hub.installSizes(m).first)}), " +
                             "picked to run well on your phone.", fontSize = 13.sp, color = Fold.Ink2, textAlign = TextAlign.Center,
                             modifier = Modifier.widthIn(max = 420.dp))
                         hub.device?.let { d ->

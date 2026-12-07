@@ -36,6 +36,24 @@ jobs:
           rm -rf ~/.cache/huggingface/hub/models--Qwen--Qwen3.5-0.8B
           python python/qwen35_check.py repo "$RUNNER_TEMP/q2" ./lmcheck Qwen/Qwen3.5-2B
 
+  engine-4b:
+    # Qwen3.5-4B, the default chat model, in the 8-bit form the app makes: answer quality vs 16-bit and writing speed on 4 ARM cores.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Room for a 9 GB download
+        run: df -h / ; nproc ; free -g ; lscpu | grep -iE "model name|flags" | head -3
+      - name: Build the engine test driver (same flags as the app)
+        run: g++ -O3 -fopenmp -ffp-contract=fast -std=c++17 -I android/app/src/main/cpp python/lmcheck.cpp android/app/src/main/cpp/lm.cpp android/app/src/main/cpp/gpt2.cpp -o lmcheck
+      - name: Qwen3.5-4B, 16-bit vs 8-bit, and speed
+        run: |
+          pip install --quiet "transformers>=5.26" huggingface_hub tokenizers jinja2
+          python python/qwen35_bench.py "$RUNNER_TEMP/q4" ./lmcheck Qwen/Qwen3.5-4B
+
   imagine-check:
     # The picture engine the app uses (same C++ wrapper), run on the real SD-Turbo model, so its pictures can be looked at.
     runs-on: ubuntu-latest

@@ -429,6 +429,7 @@ std::string Model::run(const int* tokens, int n, int start, std::vector<float>* 
                     if (traceOn && i == n - 1)
                         for (int j = std::max(0, w0); j <= pos; j++) trHeads[(size_t)hh * trW + (j - w0)] = s[j] * inv;
                     if (c_.attnGate) { const float* gt = qi + D; for (int e = 0; e < D; e++) out[e] *= sigm(gt[e]); }
+                    if (koHead.size() == (size_t)c_.layers * H && koHead[(size_t)l * H + hh]) for (int e = 0; e < D; e++) out[e] = 0.f;
                 }
             }
             linear(att.data(), n, Y.o, nullptr, o.data(), l, TO);
@@ -499,6 +500,7 @@ std::string Model::run(const int* tokens, int n, int start, std::vector<float>* 
             if (traceOn) trStat(l, 0) = 1.f;  // linear-attention (DeltaNet) layer: no attention weights
             linIdx++;
         }
+        if (l < (int)koLayer.size() && (koLayer[l] & 1)) std::fill(o.begin(), o.end(), 0.f);
         if (traceOn) {
             const float* on_ = &o[(size_t)(n - 1) * C];
             trStat(l, 2) = norm2(on_, C);
@@ -511,6 +513,7 @@ std::string Model::run(const int* tokens, int n, int start, std::vector<float>* 
         for (size_t i = 0; i < g.size(); i++) g[i] = g[i] / (1.f + std::exp(-g[i])) * u[i];
         if (captureMlp) memcpy(&lastMlp[(size_t)l * F], &g[(size_t)(n - 1) * F], F * 4);
         linear(g.data(), n, Y.down, nullptr, o.data(), l, TD);
+        if (l < (int)koLayer.size() && (koLayer[l] & 2)) std::fill(o.begin(), o.end(), 0.f);
         if (traceOn) {
             const float* gr = &g[(size_t)(n - 1) * F];
             std::vector<int> idx(F); for (int f = 0; f < F; f++) idx[f] = f;

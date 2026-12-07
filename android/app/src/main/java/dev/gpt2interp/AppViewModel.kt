@@ -512,6 +512,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ================================================================== chat, library, device, agents
     val hub = LmHub(app, viewModelScope, engineLock)
+    /** Talking to it: the phone's speech recognizer, no time limit. */
+    val voice = Voice(app)
+    /** Pictures made on the Fold (SD-Turbo); the model sits next to the chat models. */
+    val image = ImageHub(app, viewModelScope) { hub.modelsDir }
 
     // ================================================================== Share to iPhone (guests on the shared link)
     /** The Research lab for guests: same engine and lock; puts the Fold's own Lab changes back after each guest run. */
@@ -523,6 +527,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        voice.release(); image.unload()
         dev.gpt2interp.remote.RemoteHost.stop(getApplication())
         super.onCleared()
     }

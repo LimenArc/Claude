@@ -12,10 +12,13 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Hands-free talk: the app listens with the phone's own speech recogniser (asked the first time you turn it on). -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Read aloud (text-to-speech) and voice typing use the phone's own services. -->
     <queries>
         <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
         <intent><action android:name="android.speech.action.RECOGNIZE_SPEECH" /></intent>
+        <intent><action android:name="android.speech.RecognitionService" /></intent>
     </queries>
 
     <application

@@ -16,7 +16,10 @@ object DebugShots {
     /** Bytes of the model the download screenshot pretends to fetch (set from the model the screen offers). */
     var fakeTotal = 1_747_000_000L
     val fakeTask: TaskState? get() = if (shot == "download") TaskState("Downloading", .42f, (fakeTotal * .42).toLong(), fakeTotal) else null
-    val tab: Int? get() = when (shot) { "chat", "live", "word", "layer" -> 0; "play" -> 1; "advanced", "models" -> 2; else -> null }
+    val tab: Int? get() = when (shot) { "chat", "live", "word", "layer", "knock", "voice" -> 0; "imagine", "imagine-real" -> 1; "play" -> 2; "advanced", "models" -> 3; else -> null }
+    /** CI: download SD-Turbo inside the emulator and make one real picture. */
+    val realImage get() = shot == "imagine-real"
+    const val imagePrompt = "a red fox sitting in fresh snow, golden hour, detailed photo"
     val labPage: String? get() = if (shot == "models") "Models" else null
 
     /** Real-model screenshots: CI downloads this small model inside the emulator and asks it [prompt]. */
