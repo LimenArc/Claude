@@ -36,6 +36,53 @@ jobs:
           rm -rf ~/.cache/huggingface/hub/models--Qwen--Qwen3.5-0.8B
           python python/qwen35_check.py repo "$RUNNER_TEMP/q2" ./lmcheck Qwen/Qwen3.5-2B
 
+  imagine-check:
+    # The picture engine the app uses (same C++ wrapper), run on the real SD-Turbo model, so its pictures can be looked at.
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get stable-diffusion.cpp (pinned, same as the app)
+        run: git clone --depth 1 --branch master-902-e6281b6 https://github.com/leejet/stable-diffusion.cpp "$RUNNER_TEMP/sdcpp" && git -C "$RUNNER_TEMP/sdcpp" submodule update --init --depth 1 ggml
+      - name: Build the check program
+        run: |
+          cmake -S android/app/src/main/cpp/imagine -B "$RUNNER_TEMP/imb" -DCMAKE_BUILD_TYPE=Release -DSD_SRC="$RUNNER_TEMP/sdcpp" -DGGML_NATIVE=OFF
+          cmake --build "$RUNNER_TEMP/imb" -j4 --target imagine_test
+      - name: Download SD-Turbo and the tiny decoder (checked by SHA-256)
+        run: |
+          mkdir -p "$RUNNER_TEMP/m" && cd "$RUNNER_TEMP/m"
+          curl -sSfL -o sd_turbo.gguf https://huggingface.co/Green-Sky/SD-Turbo-GGUF/resolve/main/sd_turbo-f16-q8_0.gguf
+          curl -sSfL -o taesd.safetensors https://huggingface.co/madebyollin/taesd/resolve/main/diffusion_pytorch_model.safetensors
+          echo "d50be7655f0a554cf8041c145d88b210bd5f3c545423119dee62ae08cae51580  sd_turbo.gguf" | sha256sum -c
+          echo "db169d69145ec4ff064e49d99c95fa05d3eb04ee453de35824a6d0f325513549  taesd.safetensors" | sha256sum -c
+          ls -l
+      - name: Make pictures
+        run: |
+          mkdir -p shots-imagine
+          B="$RUNNER_TEMP/imb/imagine_test"; M="$RUNNER_TEMP/m"
+          $B $M/sd_turbo.gguf $M/taesd.safetensors 1 shots-imagine/fox-1step.png "a red fox sitting in fresh snow, golden hour, detailed photo" 7
+          $B $M/sd_turbo.gguf $M/taesd.safetensors 4 shots-imagine/fox-4step.png "a red fox sitting in fresh snow, golden hour, detailed photo" 7
+          $B $M/sd_turbo.gguf $M/taesd.safetensors 2 shots-imagine/city-2step.png "a neon city street at night in the rain, cinematic" 11
+          $B $M/sd_turbo.gguf "" 2 shots-imagine/city-2step-fullvae.png "a neon city street at night in the rain, cinematic" 11
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: FoldLab-Next-imagine
+          path: shots-imagine/
+      - name: Print small copies (for review)
+        if: always()
+        run: |
+          pip install --quiet pillow
+          python - <<'PY'
+          import base64, glob, io, os
+          from PIL import Image
+          for p in sorted(glob.glob("shots-imagine/*.png")):
+              im = Image.open(p).convert("RGB")
+              b = io.BytesIO(); im.save(b, "JPEG", quality=85)
+              t = base64.b64encode(b.getvalue()).decode(); n = os.path.basename(p)[:-4]
+              for i in range(0, len(t), 3000): print(f"SHOT|{n}|{i // 3000}|{t[i:i + 3000]}")
+          PY
+
   apk:
     runs-on: ubuntu-latest
     timeout-minutes: 60
