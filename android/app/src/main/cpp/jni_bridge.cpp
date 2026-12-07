@@ -224,6 +224,18 @@ JNIEXPORT void JNICALL Java_dev_gpt2interp_Native_lmSetSteers(JNIEnv* env, jobje
     env->GetIntArrayRegion(layers, 0, n, L.data()); env->GetFloatArrayRegion(vecs, 0, n * C, V.data()); env->GetFloatArrayRegion(scales, 0, n, Sc.data());
     for (jsize i = 0; i < n; i++) m.steers.push_back({L[i], std::vector<float>(V.begin() + (size_t)i * C, V.begin() + (size_t)(i + 1) * C), Sc[i]});
 }
+// Knock-outs: layers[l] bit 1 = attention off, bit 2 = MLP off; heads[l * H + h] = 1 switches that head off.
+JNIEXPORT void JNICALL Java_dev_gpt2interp_Native_lmSetKnockouts(JNIEnv* env, jobject, jlong h, jbyteArray layers, jbyteArray heads) {
+    auto& m = LH(h)->model;
+    auto take = [&](jbyteArray a, std::vector<uint8_t>& v) {
+        v.clear(); if (!a) return;
+        const jsize n = env->GetArrayLength(a); v.resize((size_t)n);
+        if (n) env->GetByteArrayRegion(a, 0, n, (jbyte*)v.data());
+        bool any = false; for (auto b : v) any |= b != 0;
+        if (!any) v.clear();
+    };
+    take(layers, m.koLayer); take(heads, m.koHead);
+}
 JNIEXPORT void JNICALL Java_dev_gpt2interp_Native_lmCaptureLayer(JNIEnv*, jobject, jlong h, jint layer) { LH(h)->model.captureLayer = layer; }
 JNIEXPORT jfloatArray JNICALL Java_dev_gpt2interp_Native_lmLastResid(JNIEnv* env, jobject, jlong h) { return toJava(env, LH(h)->model.lastResid); }
 JNIEXPORT jfloatArray JNICALL Java_dev_gpt2interp_Native_lmBenchmark(JNIEnv* env, jobject) { return toJava(env, lm::benchmark()); }

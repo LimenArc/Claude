@@ -2,6 +2,7 @@
 // Build: g++ -O2 -fopenmp -std=c++17 -I android/app/src/main/cpp python/lmcheck.cpp android/app/src/main/cpp/lm.cpp
 //          android/app/src/main/cpp/gpt2.cpp -o lmcheck
 // Input: a JSON request {files, cfg, prompt, gen, rewind, out}. Tiny hand parser: numbers, strings and flat arrays only.
+#include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -44,6 +45,15 @@ int main(int argc, char** argv) {
     int gen = std::stoi(field(j, "gen")), rewind = std::stoi(field(j, "rewind"));
     std::string out = field(j, "out");
     const int n = (int)prompt.size();
+    // quantize-only: write the app's 8-bit copy and stop (used by the 4B speed check, which can't hold both copies)
+    std::string qonly = field(j, "quantize_only");
+    if (!qonly.empty()) {
+        std::string e = lm::quantizeToInt8(files, qonly);
+        if (!e.empty()) { fprintf(stderr, "quantize: %s\n", e.c_str()); return 1; }
+        printf("quantized\n"); return 0;
+    }
+    using clk = std::chrono::steady_clock;
+    auto secs = [](clk::time_point a) { return std::chrono::duration<double>(clk::now() - a).count(); };
 
     lm::Model m;
     std::string err = m.load(files, 512, cfg);
@@ -53,15 +63,19 @@ int main(int argc, char** argv) {
            c.heads, c.kvHeads, c.headDim, c.rotDim, (int)c.hybrid, (int)c.attnGate, c.lkH, c.lkD, c.lvH, c.lvD, c.convK);
 
     std::vector<float> lg, steps;
+    auto t0 = clk::now();
     if (!(err = m.forward(prompt.data(), n, 0, lg)).empty()) { fprintf(stderr, "prefill: %s\n", err.c_str()); return 1; }
+    double tPre = secs(t0);
     save(out + "_prefill.bin", lg);
     // greedy continuation after the prefill
     std::vector<int> g; int pos = n; int t = argmax(lg);
+    auto t1 = clk::now();
     for (int i = 0; i < gen; i++) {
         g.push_back(t);
         if (!(err = m.forward(&t, 1, pos++, lg)).empty()) { fprintf(stderr, "gen: %s\n", err.c_str()); return 1; }
         t = argmax(lg);
     }
+    if (gen > 0) printf("speed: prefill %d tokens in %.2f s (%.1f tok/s), writing %.2f tok/s\n", n, tPre, n / tPre, gen / secs(t1));
     // rewind into the prompt: logits after prompt[0..rewind]
     std::vector<float> rw;
     if (!(err = m.forward(&prompt[rewind], 1, rewind, rw)).empty()) { fprintf(stderr, "rewind: %s\n", err.c_str()); return 1; }

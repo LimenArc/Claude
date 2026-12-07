@@ -63,6 +63,10 @@ public:
     // Steering: after decoder layer `layer`, add scale * v to the residual stream at every position.
     struct Steer { int layer; std::vector<float> v; float scale; };
     std::vector<Steer> steers;
+    // Knock-outs: per layer, bit 1 removes the attention (or DeltaNet) output, bit 2 removes the MLP output.
+    std::vector<uint8_t> koLayer;
+    // Per layer and attention head (layers * heads): 1 zeroes that head's output (full-attention layers only).
+    std::vector<uint8_t> koHead;
     // Residual stream after layer captureLayer (incl. steering) for every position of the last forward() call.
     int captureLayer = -1;
     std::vector<float> lastResid;  // [n][hidden]

@@ -42,6 +42,15 @@ data class TokInfo(val text: String, val p: Float, val alts: List<Pair<String, F
 data class PeekTok(val text: String, val concept: Int)
 data class ChatMsg(val user: Boolean, val thinking: String, val text: String, val stats: String = "", val done: Boolean = true,
                    val label: String = "", val tokens: List<TokInfo> = emptyList(), val peek: List<PeekTok> = emptyList())
+/** One part of the model switched off: [part] 1 = attention, 2 = MLP, 3 = whole layer; [head] >= 0 = one attention head. */
+data class Knock(val layer: Int, val part: Int, val head: Int = -1) {
+    val label: String get() = when {
+        head >= 0 -> "layer ${layer + 1}, head ${head + 1}"
+        part == 1 -> "layer ${layer + 1} attention"
+        part == 2 -> "layer ${layer + 1} MLP"
+        else -> "layer ${layer + 1}"
+    }
+}
 data class TaskState(val label: String, val progress: Float? = null, val done: Long = 0L, val total: Long = 0L)
 
 /** A model installed on the phone (<models dir>/<id>/meta.json; the models dir is shared by both apps when allowed). */
@@ -325,20 +334,25 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         if (taskJob?.isActive == true || e.dtype == "I8") return
         taskJob = scope.launch {
             taskError = null
-            try {
-                val d = e.dir(modelsDir)
-                val need = (e.params * 1.05).toLong() + 200_000_000L
-                require(modelsDir.apply { mkdirs() }.usableSpace > need) { "Not enough free storage to compress (needs ${Estimator.gb(need)})." }
-                task = TaskState("Compressing ${e.label} to 8-bit (one time, a few minutes)…")
-                lock.withLock {
-                    if (loadedEntry?.id == e.id) unload()
-                    val err = withContext(Dispatchers.IO) { Native.lmQuantize(e.files.map { File(d, it).absolutePath }.toTypedArray(), File(d, "model-q8.safetensors").absolutePath) }
-                    require(err.isEmpty()) { err }
-                }
-                e.files.forEach { File(d, it).delete() }
-                File(d, "meta.json").writeText(e.copy(files = listOf("model-q8.safetensors"), dtype = "I8", label = e.label.removeSuffix(" (8-bit)") + " (8-bit)").toJson().toString())
-            } catch (x: CancellationException) { throw x } catch (x: Exception) { taskError = "Compression failed: ${x.message}" } finally { task = null; refreshInstalled() }
+            try { compressNow(e) } catch (x: CancellationException) { throw x } catch (x: Exception) { taskError = "Compression failed: ${x.message}" } finally { task = null; refreshInstalled() }
         }
+    }
+
+    /** The 8-bit rewrite itself; the model is only listed (meta.json) once it is done, so the 16-bit copy is never loaded by mistake. */
+    private suspend fun compressNow(e: ModelEntry) {
+        val d = e.dir(modelsDir)
+        val need = (e.params * 1.05).toLong() + 200_000_000L
+        require(modelsDir.apply { mkdirs() }.usableSpace > need) { "Not enough free storage to compress (needs ${Estimator.gb(need)})." }
+        task = TaskState("Compressing ${e.label} to 8-bit (one time, a few minutes)…")
+        lock.withLock {
+            if (loadedEntry?.id == e.id) unload()
+            val err = withContext(Dispatchers.IO) { Native.lmQuantize(e.files.map { File(d, it).absolutePath }.toTypedArray(), File(d, "model-q8.safetensors").absolutePath) }
+            require(err.isEmpty()) { err }
+        }
+        e.files.forEach { File(d, it).delete() }
+        File(d, "meta.json").writeText(e.copy(files = listOf("model-q8.safetensors"), dtype = "I8", label = e.label.removeSuffix(" (8-bit)") + " (8-bit)").toJson().toString())
+        refreshInstalled()
+        if (pendingDefault == e.id) { pendingDefault = null; selectChat(e.id, null) }
     }
 
     // ================================================================ library (Hugging Face)
@@ -437,9 +451,10 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                     .copy(sizes = weights.map { it.optLong("size", 0L) }, sha = weights.map { it.optJSONObject("lfs")?.optString("sha256") ?: "" }
                         .takeIf { l -> l.all { it.isNotEmpty() } } ?: emptyList())
                 prefs.edit().putStringSet("verified", prefs.getStringSet("verified", emptySet())!! + id).apply()
-                File(d, "meta.json").writeText(entry.toJson().toString())
-                refreshInstalled()
-                if (compressAfter) { task = null; taskJob = null; compress(entry); return@launch }
+                if (compressAfter) compressNow(entry) else {
+                    File(d, "meta.json").writeText(entry.toJson().toString())
+                    refreshInstalled()
+                }
             } catch (e: CancellationException) {
                 task = null; throw e
             } catch (e: Exception) {
@@ -613,7 +628,8 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
     }
 
     // ================================================================ read aloud (phone's own text-to-speech)
-    private val speaker by lazy { Speaker(app) }
+    val speaker by lazy { Speaker(app) }
+    val speaking: Boolean get() = speaker.speaking
     var speakOn by mutableStateOf(prefs.getBoolean("speak", true)); private set
     fun toggleSpeak() { speakOn = !speakOn; prefs.edit().putBoolean("speak", speakOn).apply(); if (!speakOn) speaker.stop() }
     fun stopSpeaking() { speaker.stop() }
@@ -709,7 +725,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         val temp = if (temperature >= 0f) temperature else if (think) 0.6f else 0.7f
         val tp = if (topP > 0f) topP else if (think) 0.95f else 0.8f
         val t0 = System.nanoTime()
-        val voice = guest == null && speakOn && !label.startsWith("Base model")
+        val voice = guest == null && speakOn && !label.startsWith("Base model") && !label.startsWith("Knocked out")
         if (voice) speaker.begin()
         var prefillMs = 0.0
         fun show(done: Boolean) {
@@ -815,6 +831,9 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                     val t = tok!!
                     applyAgent(eng, agent)
                     prepareBrain(e, eng)
+                    val ko = knocks.toList()
+                    val koCompare = knockCompare && ko.isNotEmpty()
+                    applyKnocks(e, eng, if (koCompare) emptyList() else ko)
                     val system = systemPrompt.takeIf { it.isNotBlank() && devMode } ?: agent?.persona
                     val think = e.think && chatThink
                     if (compareBase && agent != null) { convTokens.clear(); kvLen = 0 }
@@ -834,6 +853,15 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                         agent?.name ?: "", think, maxNew, showBrain, prefix = convTokens.subList(0, kvLen).toList())
                     convTokens.addAll(gen); endToken(e, t)?.let { convTokens += it }
                     kvLen = convTokens.size - 1
+                    if (koCompare) {
+                        // Same question, fresh, with the knocked-out parts switched off.
+                        applyKnocks(e, eng, ko)
+                        val p = t.encode(turnText(e, true, system, msg, think))
+                        val lbl = knockLabel(ko)
+                        chatMessages += ChatMsg(false, "", "", done = false, label = lbl)
+                        generate(e, eng, t, p, 0, chatMessages.lastIndex, lbl, think, maxNew, showBrain)
+                        applyKnocks(e, eng, emptyList())
+                    }
                     if (compareBase && agent != null) {
                         eng.loraEnable(false)
                         val p = t.encode(turnText(e, true, system, msg, think))
@@ -901,7 +929,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
      * settings and history. Nothing is added to the phone's chat list or history. Caller must hold the engine lock.
      */
     suspend fun guestReply(history: List<Pair<Boolean, String>>, dials: Map<String, Float>, obsessionText: String,
-                           sink: GuestSink) {
+                           sink: GuestSink, guestKnocks: List<Knock> = emptyList()) {
         val e = chatEntry() ?: throw IllegalStateException("No chat model on the Fold yet. Download one in the app first.")
         guestNote = "Someone on your link is chatting"
         try {
@@ -910,6 +938,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
             applyAgent(eng, null)
             val obsAmount = if (obsessionText.isNotBlank()) 0.8f else 0f
             prepareBrain(e, eng, dials, obsessionText, obsAmount, sink.peek)
+            applyKnocks(e, eng, guestKnocks)
             convTokens.clear(); kvLen = 0   // the phone's own conversation is re-read next time it chats
             // Build the prompt from the newest turns that fit, keeping room for the reply.
             val maxNew = 400
@@ -1054,6 +1083,29 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         return BrainKit(e.id, peekL, steerL, labels, emojis, units, neu, pos, dials).also { brainKit = it }
     }
 
+    // ================================================================ knock-outs: switch parts of the model off
+    val knocks = mutableStateListOf<Knock>()
+    /** When on, each answer is written twice: normally, then with the knock-outs, so the change is easy to see. */
+    var knockCompare by mutableStateOf(true)
+    private var knockKey = ""
+    fun toggleKnock(k: Knock) { if (k in knocks) knocks.remove(k) else knocks += k }
+    fun clearKnocks() { knocks.clear() }
+    fun knockLabel(list: List<Knock>): String = "Knocked out: " + list.joinToString(", ") { it.label }
+
+    private suspend fun applyKnocks(e: ModelEntry, eng: LmEngine, list: List<Knock>) {
+        val key = e.id + "|" + list.joinToString(",") { "${it.layer}:${it.part}:${it.head}" }
+        if (key == knockKey) return
+        val nl = e.layers; val nh = e.heads
+        val lb = ByteArray(nl); val hb = ByteArray(nl * nh)
+        for (k in list) {
+            if (k.layer !in 0 until nl) continue
+            if (k.head in 0 until nh) hb[k.layer * nh + k.head] = 1 else lb[k.layer] = (lb[k.layer].toInt() or k.part).toByte()
+        }
+        eng.setKnockouts(lb, hb)
+        knockKey = key
+        convTokens.clear(); kvLen = 0   // earlier words were computed with the other settings
+    }
+
     /** Before a reply: build the kit if peek or dials are in use, and push the current dial settings into the model. */
     private suspend fun prepareBrain(e: ModelEntry, eng: LmEngine,
                                      dials: Map<String, Float> = dialValues.toMap(), obsessionText: String = obsession,
@@ -1093,9 +1145,32 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
     /** The model a newcomer gets: the best quality that still runs comfortably and quickly on this phone. */
     fun friendStarter(): RemoteModel {
         refreshDevice()
+        if (bigFits()) return BIG
         val b = device?.budget ?: 0L
         return listOf(starters[2], starters[1], starters[0]).firstOrNull { Estimator.verdict(Estimator.roughNeed(it.params, it.dtype).run, b) == Verdict.FITS } ?: starters[0]
     }
+
+    /** Qwen3.5-4B, kept in 8-bit: the smallest size that's a genuinely useful assistant, and the default where it fits. */
+    val BIG get() = starters[3]
+    val bigId get() = BIG.repo.replace("/", "--")
+    /** Download size and size on the phone of a starter as the app installs it. */
+    fun installSizes(m: RemoteModel): Pair<Long, Long> = Estimator.roughNeed(m.params, m.dtype).weights.let { it to if (m == BIG) Estimator.roughNeed(m.params, "I8").weights else it }
+    /** 4B fits phones with about 11 GB or more of memory (the Fold 7 has 12) and enough room to compress it once. */
+    fun bigFits(): Boolean {
+        val d = device ?: return false
+        val need = Estimator.roughNeed(BIG.params, "I8").run
+        val (dl, keep) = installSizes(BIG)
+        return (d.totalRam >= 10_500_000_000L || need <= d.budget) && (d.storageFree > dl + keep + 1_000_000_000L || installed.any { it.id == bigId })
+    }
+    /** Set while the 4B downloads in the background; it becomes the chat model once it is compressed. */
+    private var pendingDefault: String? = null
+    /** For phones that already have a smaller model: fetch the 4B in the background and switch to it when it's ready. */
+    fun upgradeToBig() {
+        if (installed.any { it.id == bigId && it.dtype == "I8" }) { selectChat(bigId, null); return }
+        pendingDefault = bigId
+        install(BIG, true)
+    }
+    val showBigOffer: Boolean get() = installed.none { it.id == bigId } && installed.any { it.template != "plain" } && bigFits()
 
     /** Makes sure a chat model is installed (downloading the default if needed) and selected. Returns true if ready now. */
     fun oneTapChatReady(): Boolean {
@@ -1105,7 +1180,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
             val m = friendStarter()
             chatModelId = m.repo.replace("/", "--"); prefs.edit().putString("chat_model", chatModelId).apply()
             chatThink = false
-            install(m, false)
+            install(m, m == BIG)
         }
         return false
     }
