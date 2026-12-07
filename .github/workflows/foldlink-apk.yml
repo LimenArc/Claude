@@ -113,6 +113,20 @@ jobs:
               t = base64.b64encode(b.getvalue()).decode(); n = os.path.basename(p)[:-4]
               for i in range(0, len(t), 3000): print(f"SHOT|{n}|{i // 3000}|{t[i:i + 3000]}")
           PY
+      - name: Frames from the screen recording (for review)
+        if: always()
+        run: |
+          [ -f shots/inner-web.mp4 ] || exit 0
+          ls -l shots/inner-web.mp4
+          mkdir -p frames
+          ffmpeg -loglevel error -i shots/inner-web.mp4 -vf "fps=1/4,scale=420:-1" frames/f%02d.jpg || true
+          ffprobe -v error -show_entries format=duration -of csv=p=0 shots/inner-web.mp4 || true
+          python - <<'PY'
+          import base64, glob, os
+          for p in sorted(glob.glob("frames/*.jpg")):
+              t = base64.b64encode(open(p, "rb").read()).decode(); n = "rec-" + os.path.basename(p)[:-4]
+              for i in range(0, len(t), 3000): print(f"SHOT|{n}|{i // 3000}|{t[i:i + 3000]}")
+          PY
 
   iphone:
     # Design check for the iPhone page: Safari's engine (WebKit) at iPhone and iPad size, in demo mode.
