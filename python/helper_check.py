@@ -56,7 +56,9 @@ def prep(d):
         for p in PROMPTS:
             ids = tok.encode(p)
             out = m.generate(torch.tensor([ids]), max_new_tokens=24, do_sample=False, pad_token_id=50256)[0].tolist()[len(ids):]
-            ref["gen"][p] = {"ids": out, "text": tok.decode(out)}
+            lg = m(torch.tensor([ids + out])).logits[0, len(ids) - 1:len(ids) + len(out) - 1]
+            top5 = lg.topk(5, dim=-1).indices.tolist()
+            ref["gen"][p] = {"ids": out, "text": tok.decode(out), "top5": top5}
             print(f"reference: {p!r} -> {tok.decode(out)!r}")
     json.dump(ref, open(os.path.join(d, "reference.json"), "w"), ensure_ascii=False, indent=1)
     print("aligned file", os.path.getsize(os.path.join(d, "gpt2_aligned.bin")), "bytes")
