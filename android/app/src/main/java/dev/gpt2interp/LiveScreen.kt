@@ -102,6 +102,7 @@ private sealed class Inspect {
     data class Word(val msg: Int, val tok: Int) : Inspect()
     data class Layer(val layer: Int) : Inspect()
     data class Neuron(val layer: Int, val slot: Int) : Inspect()
+    data class Head(val layer: Int, val head: Int) : Inspect()
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -113,7 +114,7 @@ fun LiveScreen(vm: AppViewModel, goModels: () -> Unit) {
     val e = hub.chatEntry()
     val agent = hub.chatAgent()?.takeIf { it.base == e?.id }
     var inspect by remember { mutableStateOf<Inspect?>(null) }
-    var panel by remember { mutableStateOf<String?>(null) }   // dials, history, models, settings
+    var panel by remember { mutableStateOf<String?>(DebugShots.shot?.takeIf { it == "knock" || it == "voice" }) }   // dials, history, models, settings
     // Opens on the web itself, full screen, with the message box over it. Sending the first message brings the chat in.
     var webOnly by remember { mutableStateOf(hub.chatMessages.isEmpty()) }
     var seenMsgs by remember { mutableStateOf(hub.chatMessages.size) }
@@ -127,7 +128,16 @@ fun LiveScreen(vm: AppViewModel, goModels: () -> Unit) {
     }
     val trace = inspectedTrace ?: hub.liveTrace ?: hub.chatMessages.lastOrNull { !it.user }?.tokens?.lastOrNull { it.trace != null }?.trace
     val kinds = trace?.kinds ?: hub.webKinds() ?: IntArray(24) { if ((it + 1) % 4 != 0) 1 else 0 }
-    val selLayer = when (val i = inspect) { is Inspect.Layer -> i.layer; is Inspect.Neuron -> i.layer; else -> -1 }
+    val selLayer = when (val i = inspect) { is Inspect.Layer -> i.layer; is Inspect.Neuron -> i.layer; is Inspect.Head -> i.layer; else -> -1 }
+    val selHead = (inspect as? Inspect.Head)?.head ?: -1
+    // What the web shows as switched off or pushed: straight from the knock-out list and the steering dials.
+    val knockedLayers = hub.knocks.filter { it.head < 0 }.groupBy { it.layer }.mapValues { (_, ks) -> ks.fold(0) { a, k -> a or (if (k.part == 3) 3 else k.part) } }
+    val knockedHeads = hub.knocks.filter { it.head >= 0 }.map { (it.layer.toLong() shl 32) or it.head.toLong() }.toSet()
+    val kit = hub.brainKit
+    val steers = if (kit == null) emptyList() else buildList {
+        for (d in hub.dialDefs) { val v = hub.dialValues[d.getString("id")] ?: 0f; if (kotlin.math.abs(v) > .02f) add(WebSteer(kit.steerLayer, d.getString("label"), v)) }
+        if (hub.obsession.isNotBlank() && hub.obsessionLevel > .02f) add(WebSteer(kit.steerLayer, hub.obsession.take(24), hub.obsessionLevel))
+    }
     // Live: follow new words; while inspecting, hold still.
     LaunchedEffect(hub.chatBusy) { if (hub.chatBusy) inspect = null }
 
@@ -157,6 +167,23 @@ fun LiveScreen(vm: AppViewModel, goModels: () -> Unit) {
             inspect = Inspect.Layer(l); delay(3000); DebugShots.ready("layer"); delay(7000)
         }
         inspect = null; webOnly = true; camera.zoom = 1.25f; delay(3000); DebugShots.ready("web"); delay(7000)
+        // The hands-on web: fly into the busiest attention layer, pick its sharpest head, knock the layer out, steer.
+        val lt = hub.chatMessages.lastOrNull { !it.user }?.tokens?.lastOrNull { it.trace != null }?.trace
+        if (lt != null) {
+            val fl = (0 until lt.layers).filter { lt.kinds[it] == 0 }.maxByOrNull { lt.dla[it] } ?: 0
+            camera.fly(fl); delay(2500)
+            val hd = if (lt.nHeads > 0) (0 until lt.nHeads).maxByOrNull { lt.headTop(fl, it).second } ?: 0 else 0
+            inspect = Inspect.Head(fl, hd); delay(2500); DebugShots.ready("heads"); delay(7000)
+            inspect = null; camera.home(); hub.toggleKnock(Knock(fl, 3)); hub.toggleKnock(Knock((fl + 5) % lt.layers, 2)); delay(3000); DebugShots.ready("knockweb"); delay(7000)
+            hub.clearKnocks()
+            val d = hub.dialDefs.firstOrNull()?.getString("id")
+            if (d != null) {
+                hub.setDial(d, .8f); hub.sendChat("Say hello in five words.")
+                var w2 = 0; while (!hub.chatBusy && w2++ < 150) delay(200)
+                while (hub.chatBusy && hub.replyTraces.size < 4) delay(100)
+                webOnly = true; delay(800); DebugShots.ready("steerweb"); while (hub.chatBusy) delay(200); delay(3000); hub.resetDials()
+            }
+        }
         DebugShots.ready("done")
     }
 
@@ -228,10 +255,25 @@ fun LiveScreen(vm: AppViewModel, goModels: () -> Unit) {
                     RoundGlyph(Glyph.Expand, if (webOnly) "Show chat" else "Full screen web", size = 38.dp, lit = webOnly) { webOnly = !webOnly }
                 }
                 Box(Modifier.fillMaxWidth().weight(1f).clipToBounds()) {
-                    NeuralWeb3D(kinds, trace, hub.tracePulse, Modifier.fillMaxSize(), camera, selLayer, onPick = { p ->
-                        h.tick()
-                        inspect = when (p) { is WebPick.Layer -> Inspect.Layer(p.layer); is WebPick.Neuron -> Inspect.Neuron(p.layer, p.slot); null -> null }
-                    })
+                    NeuralWeb3D(kinds, trace, hub.tracePulse, Modifier.fillMaxSize(), camera, selLayer,
+                        heads = e?.heads ?: 0, selectedHead = selHead, knocked = knockedLayers, knockedHeads = knockedHeads, steer = steers, busy = hub.chatBusy,
+                        onPick = { p ->
+                            h.tick()
+                            inspect = when (p) {
+                                is WebPick.Layer -> Inspect.Layer(p.layer); is WebPick.Neuron -> Inspect.Neuron(p.layer, p.slot)
+                                is WebPick.Head -> Inspect.Head(p.layer, p.head); null -> null
+                            }
+                        },
+                        onLongPress = { p ->
+                            // Long press switches that part off (or back on). Takes effect from the next answer.
+                            val k = when (p) {
+                                is WebPick.Head -> Knock(p.layer, 1, p.head)
+                                is WebPick.Layer -> Knock(p.layer, 3)
+                                is WebPick.Neuron -> Knock(p.layer, 2)
+                                null -> null
+                            }
+                            if (k != null && !hub.chatBusy && e != null) { h.confirm(); hub.toggleKnock(k); hub.chatStatus = (if (k in hub.knocks) "Switched off " else "Switched back on ") + k.label + ". Ask again to see the change." }
+                        })
                     if (wide) InspectorOverlay(hub, inspect, trace, Modifier.align(Alignment.BottomEnd).padding(Sp.x4).widthIn(max = 400.dp)) { inspect = null }
                     if (webOnly && inspect == null) Column(Modifier.align(Alignment.BottomCenter).padding(bottom = if (trace != null) 30.dp else 0.dp).widthIn(max = 640.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                         if (hub.chatMessages.isEmpty()) Text(if (e != null) "Ask it anything. Every word lights up the layers that chose it." else "Get a model, then ask it anything.",
@@ -240,6 +282,7 @@ fun LiveScreen(vm: AppViewModel, goModels: () -> Unit) {
                         if (!handsFree) Composer(hub, e != null, ::talk, solid = true)
                     }
                 }
+                TokenScrubber(hub, inspect) { inspect = it }
                 LiveStats(hub, ram, Modifier.fillMaxWidth().padding(horizontal = Sp.x3, vertical = Sp.x2), compact)
             }
         }
@@ -471,6 +514,7 @@ private fun InspectorOverlay(hub: LmHub, inspect: Inspect?, trace: TokenTrace?, 
                         is Inspect.Word -> WordCard(hub.chatMessages.getOrNull(i.msg)?.tokens?.getOrNull(i.tok))
                         is Inspect.Layer -> LayerCard(i.layer, trace, hub.chatEntry())
                         is Inspect.Neuron -> NeuronCard(i.layer, i.slot, trace, hub.chatEntry())
+                        is Inspect.Head -> HeadCard(hub, i.layer, i.head, trace)
                     }
                 }
                 RoundGlyph(Glyph.Close, "Close", size = 32.dp, onClick = close)
@@ -575,3 +619,35 @@ private fun NeuronCard(l: Int, slot: Int, tr: TokenTrace?, e: ModelEntry?) {
         style = Type.callout, modifier = Modifier.padding(top = Sp.x3))
 }
 
+
+
+/** Slide along the last answer to watch the web for each word in turn. */
+@Composable
+private fun TokenScrubber(hub: LmHub, inspect: Inspect?, set: (Inspect?) -> Unit) {
+    if (hub.chatBusy) return
+    val mi = (inspect as? Inspect.Word)?.msg ?: hub.chatMessages.indexOfLast { !it.user }
+    val toks = hub.chatMessages.getOrNull(mi)?.takeIf { !it.user }?.tokens ?: return
+    val idx = toks.indices.filter { toks[it].trace != null }
+    if (idx.size < 2) return
+    val cur = (inspect as? Inspect.Word)?.tok?.let { idx.indexOf(it) }?.takeIf { it >= 0 } ?: (idx.size - 1)
+    Row(Modifier.fillMaxWidth().padding(horizontal = Sp.x4), verticalAlignment = Alignment.CenterVertically) {
+        Text("word", style = Type.over)
+        androidx.compose.material3.Slider(cur.toFloat(), { v -> set(Inspect.Word(mi, idx[v.toInt().coerceIn(0, idx.size - 1)])) },
+            valueRange = 0f..(idx.size - 1).toFloat(), modifier = Modifier.weight(1f).padding(horizontal = Sp.x2))
+        Text("“" + wordOf(toks[idx[cur]].text).take(14) + "”", style = Type.caption.copy(color = WebInk.Gold), maxLines = 1)
+    }
+}
+
+@Composable
+private fun HeadCard(hub: LmHub, l: Int, hd: Int, tr: TokenTrace?) {
+    Overline("attention head", color = WebInk.Attn)
+    Text("Head ${hd + 1} in layer ${l + 1}", style = Type.title2, modifier = Modifier.padding(top = 2.dp))
+    val top = tr?.takeIf { it.heads != null && hd < it.nHeads }?.headTop(l, hd)
+    Text(if (top != null && top.first >= 0) "For this word it looked hardest at “${wordOf(tr.window[top.first]).ifBlank { "·" }}” (${(top.second * 100).toInt()}% of its attention). The threads below now show this head alone."
+        else "Each head looks back at earlier words in its own way. The threads below show where this one looked.", style = Type.callout, modifier = Modifier.padding(top = Sp.x1))
+    val k = Knock(l, 1, hd)
+    Row(Modifier.padding(top = Sp.x3), horizontalArrangement = Arrangement.spacedBy(Sp.x2)) {
+        QuietButton(if (k in hub.knocks) "Switch back on" else "Switch this head off", accent = Fold.Pink, selected = k in hub.knocks) { if (!hub.chatBusy) hub.toggleKnock(k) }
+    }
+    Text("Tip: long-press any ring or head on the web to switch it off.", style = Type.caption, modifier = Modifier.padding(top = Sp.x2))
+}

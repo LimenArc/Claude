@@ -381,6 +381,9 @@ std::string Model::run(const int* tokens, int n, int start, std::vector<float>* 
         trOut_.assign((size_t)(trL + 1) * C, 0.f);
         memcpy(&trOut_[(size_t)trL * C], &x[(size_t)(n - 1) * C], (size_t)C * 4);  // the word's own embedding
         trHeads.assign((size_t)H * trW, 0.f);
+        int nAttn = 0; for (int l = 0; l < trL; l++) if (c_.kind[l] == 0) nAttn++;
+        traceHeads.assign(3 + (size_t)nAttn * H * trW, 0.f);
+        traceHeads[0] = (float)nAttn; traceHeads[1] = (float)H; traceHeads[2] = (float)trW;
     }
     auto trStat = [&](int l, int f) -> float& { return trace[4 + (size_t)l * 4 + f]; };
     auto trNeur = [&](int l) { return &trace[4 + (size_t)trL * 4 + (size_t)l * trK * 2]; };
@@ -436,6 +439,8 @@ std::string Model::run(const int* tokens, int n, int start, std::vector<float>* 
             if (traceOn) {
                 float* ta = trAttn(l);
                 for (int w = 0; w < trW; w++) { double acc = 0; for (int hh = 0; hh < H; hh++) acc += trHeads[(size_t)hh * trW + w]; ta[w] = (float)(acc / H); }
+                { int ai2 = 0; for (int l2 = 0; l2 < l; l2++) if (c_.kind[l2] == 0) ai2++;
+                  std::copy(trHeads.begin(), trHeads.end(), traceHeads.begin() + 3 + (size_t)ai2 * H * trW); }
                 std::fill(trHeads.begin(), trHeads.end(), 0.f);
                 trStat(l, 0) = 0.f;
             }

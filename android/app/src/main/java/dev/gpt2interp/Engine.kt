@@ -52,6 +52,7 @@ object Native {
     external fun lmLastResid(h: Long): FloatArray
     external fun lmTraceOn(h: Long, on: Boolean, k: Int, w: Int)
     external fun lmTrace(h: Long): FloatArray
+    external fun lmTraceHeads(h: Long): FloatArray
     external fun lmAttribute(h: Long, tok: Int): FloatArray
 }
 
@@ -117,6 +118,7 @@ class LmEngine(private val handle: Long) {
     /** Record a per-token trace (layer norms, top-k MLP neurons, attention over the last w positions) on every forward. */
     suspend fun traceOn(on: Boolean, k: Int = 32, w: Int = 48) = withContext(Engine.dispatcher) { Native.lmTraceOn(handle, on, k, w) }
     suspend fun trace(): FloatArray = withContext(Engine.dispatcher) { Native.lmTrace(handle) }
+    suspend fun traceHeads(): FloatArray = withContext(Engine.dispatcher) { Native.lmTraceHeads(handle) }
     /** Direct logit attribution of [tok] per layer, then the embedding, then the total. */
     suspend fun attribute(tok: Int): FloatArray = withContext(Engine.dispatcher) { Native.lmAttribute(handle, tok) }
     suspend fun lastMlp(): FloatArray = withContext(Engine.dispatcher) { Native.lmLastMlp(handle) }

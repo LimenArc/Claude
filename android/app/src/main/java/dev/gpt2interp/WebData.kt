@@ -21,8 +21,19 @@ class TokenTrace(
     /** Texts of the words in the attention window, oldest first; window[w - 1] is the word being read. */
     val window: List<String>,
     val dla: FloatArray,
+    /** Per-head attention of this word, full-attention layers only, stored as sqrt(weight) in a byte: [attn layer][head][window]. */
+    val heads: ByteArray? = null, val nHeads: Int = 0,
 ) {
     fun attnAt(l: Int, i: Int) = attn[l * w + i]
+    /** Index among the full-attention layers (-1 for a linear layer). */
+    fun attnIndex(l: Int): Int { if (l !in 0 until layers || kinds[l] != 0) return -1; var a = 0; for (x in 0 until l) if (kinds[x] == 0) a++; return a }
+    /** How much head [h] of layer [l] looked at window slot [i] (0 when not recorded). */
+    fun headAt(l: Int, h: Int, i: Int): Float {
+        val hd = heads ?: return 0f; val a = attnIndex(l); if (a < 0 || h !in 0 until nHeads) return 0f
+        val v = (hd[(a * nHeads + h) * w + i].toInt() and 0xff) / 255f; return v * v
+    }
+    /** The window slot head [h] of layer [l] looked at most, and how much. */
+    fun headTop(l: Int, h: Int): Pair<Int, Float> { var b = -1; var bv = 0f; for (i in 0 until w) { val v = headAt(l, h, i); if (v > bv) { bv = v; b = i } }; return b to bv }
     fun actMax(l: Int): Float { var m = 0f; for (i in 0 until k) m = maxOf(m, abs(acts[l * k + i])); return m }
     /** Layers sorted by how much they pushed this word, strongest first (positive = for it). */
     fun topLayers(n: Int) = (0 until layers).sortedByDescending { dla[it] }.take(n)
@@ -52,7 +63,16 @@ class TokenTrace(
 
     companion object {
         /** Parses the engine's flat trace: [L, K, W, pos, L x {kind, resid, mixer, mlp}, L x K x {neuron, act}, L x W attention]. */
-        fun parse(raw: FloatArray, dla: FloatArray, text: String, p: Float, alts: List<Pair<String, Float>>, windowText: (Int) -> String?): TokenTrace? {
+        /** Packs the engine's per-head attention ([nAttn, H, W, weights...]) into bytes; null if it doesn't match this word's window. */
+        fun packHeads(raw: FloatArray?, w: Int): Pair<ByteArray, Int>? {
+            if (raw == null || raw.size < 3) return null
+            val nA = raw[0].toInt(); val h = raw[1].toInt(); val ww = raw[2].toInt()
+            if (ww != w || raw.size != 3 + nA * h * ww || nA == 0) return null
+            val b = ByteArray(nA * h * ww) { (kotlin.math.sqrt(raw[3 + it].coerceIn(0f, 1f)) * 255f).roundToInt().toByte() }
+            return b to h
+        }
+
+        fun parse(raw: FloatArray, dla: FloatArray, text: String, p: Float, alts: List<Pair<String, Float>>, headsRaw: FloatArray? = null, windowText: (Int) -> String?): TokenTrace? {
             if (raw.size < 4) return null
             val L = raw[0].toInt(); val K = raw[1].toInt(); val W = raw[2].toInt(); val pos = raw[3].toInt()
             if (L <= 0 || raw.size != 4 + L * (4 + 2 * K + W)) return null
@@ -67,8 +87,9 @@ class TokenTrace(
             val attn = raw.copyOfRange(ab, ab + L * W)
             val w0 = pos - W + 1
             val window = (0 until W).map { i -> if (w0 + i < 0) "" else windowText(w0 + i) ?: "" }
+            val hp = packHeads(headsRaw, W)
             return TokenTrace(text, p, alts, L, K, W, pos, kinds, resid, mixer, mlp, neurons, acts, attn, window,
-                if (dla.size == L + 2) dla else FloatArray(L + 2))
+                if (dla.size == L + 2) dla else FloatArray(L + 2), hp?.first, hp?.second ?: 0)
         }
 
         /** Layer kinds of a model before any word has been traced (Qwen3.5: every fourth layer is full attention). */

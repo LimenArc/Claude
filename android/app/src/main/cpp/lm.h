@@ -76,6 +76,8 @@ public:
     int traceK = 32, traceW = 48;
     // [L, K, W, pos, then L x {kind, |resid|, |mixer out|, |mlp out|}, then L x K x {neuron, act}, then L x W attention]
     std::vector<float> trace;
+    // Per-head attention of the newest token, full-attention layers only: [nAttn, H, W, then nAttn x H x W weights].
+    std::vector<float> traceHeads;
     // Contribution of each layer to the logit of `tok` (the word picked from the last forward): L layers, then the input embedding, then the sum (= the logit when no steering).
     std::vector<float> attribute(int tok) const;
 
