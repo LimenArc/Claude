@@ -30,6 +30,12 @@ interface RemoteBackend {
 
     /** Whether the Fold has its picture model downloaded. */
     fun imagineReady(): Boolean = false
+    /** The Fold's GPT-2 small weights (aligned float32 file), for building the iPhone helper package; null if not downloaded. */
+    fun gpt2Weights(): java.io.File? = null
+    /** Where the helper package is kept. */
+    fun helperDir(): java.io.File? = null
+    /** GPT-2 tokenizer files from the app ("vocab.json", "merges.txt"). */
+    fun tokenizerAsset(name: String): java.io.InputStream? = null
 
     /**
      * Makes a 512x512 picture on the Fold. [onStep] gets each step and a small JPEG of the picture so far.

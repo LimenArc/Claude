@@ -421,5 +421,7 @@ html,body{font-feature-settings:"cv11","ss01","ss03";letter-spacing:-.011em}
 .img-gallery figure{margin:0;position:relative}
 .img-gallery img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:14px;display:block}
 .img-gallery figcaption{position:absolute;left:6px;bottom:6px;font-size:10px;padding:2px 6px;border-radius:8px;background:rgba(0,0,0,.55);color:#fff}
+.helper-card{margin-top:12px}.helper-card .row{gap:8px;align-items:center}.helper-bar{position:relative;left:auto;right:auto;bottom:auto;margin:10px 0 2px}
+#helperHelp[aria-pressed="true"]{background:rgba(94,230,168,.16);border-color:rgba(94,230,168,.6);color:var(--ink)}
 .voice-pick{max-width:150px;color:var(--ink2);appearance:none;-webkit-appearance:none}
 .pill.listening{border-color:transparent;background:var(--lit);box-shadow:0 0 22px rgba(255,111,174,.35)}
