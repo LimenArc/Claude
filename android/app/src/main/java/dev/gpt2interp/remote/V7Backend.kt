@@ -39,6 +39,7 @@ class V7Backend(
     private val lab: GuestLab,
     private val labReady: () -> Boolean,
     private val lock: kotlinx.coroutines.sync.Mutex,
+    private val image: dev.gpt2interp.ImageHub? = null,
 ) : RemoteBackend {
 
     private val dials: List<Dial> by lazy {
@@ -60,6 +61,7 @@ class V7Backend(
             chatKinds = hub.webKinds()?.toList() ?: emptyList(),
             chatHeads = hub.chatEntry()?.heads ?: 0,
             steerLayer = hub.brainKit?.takeIf { it.modelId == hub.chatEntry()?.id }?.steerLayer ?: -1,
+            imagineReady = imagineReady(),
         )
     }
 
@@ -76,7 +78,7 @@ class V7Backend(
         }
         val history = req.messages.map { (it.role == "user") to it.text }
         val job = CoroutineScope(Dispatchers.Main).launch {
-            try { lock.withLock { hub.guestReply(history, req.dials, req.obsessed, sink, req.knocks.map { Knock(it.first, it.second, it.third) }) }; queue.put(done) }
+            try { lock.withLock { hub.guestReply(history, req.dials, req.obsessed, sink, req.knocks.map { dev.gpt2interp.Knock(it.first, it.second, it.third) }) }; queue.put(done) }
             catch (t: Throwable) { queue.put(t) }
         }
         try {
@@ -99,6 +101,23 @@ class V7Backend(
     override fun labGenerate(prompt: String, changes: List<Change>, maxTokens: Int, temperature: Float,
                              emit: (String) -> Unit, cancelled: () -> Boolean) =
         runBlocking { lab.generate(prompt, changes, maxTokens, temperature, emit, cancelled) }
+    override fun imagineReady() = image?.ready == true && dev.gpt2interp.ImageNative.ok
+
+    override fun imagine(prompt: String, steps: Int, device: String, onStep: (Int, Int, ByteArray?) -> Unit, cancelled: () -> Boolean): Pair<ByteArray, Float> {
+        val img = image ?: throw UserFacingException("Pictures aren't available on this Fold.")
+        if (!imagineReady()) throw UserFacingException("The Fold doesn't have the picture model yet. Open Imagine on the Fold and get it there first.")
+        if (img.busy) throw UserFacingException("The Fold is making a picture right now. Try again in a moment.")
+        return runBlocking {
+            val watcher = launch(Dispatchers.Default) { while (true) { if (cancelled()) { img.cancel(); break }; kotlinx.coroutines.delay(250) } }
+            try {
+                val pic = img.make(prompt, steps, device) { s, n, b -> onStep(s, n, b?.let { img.jpeg(android.graphics.Bitmap.createScaledBitmap(it, 256, 256, true), 70) }) }
+                val bmp = android.graphics.BitmapFactory.decodeFile(pic.file.absolutePath)
+                img.jpeg(bmp, 88) to pic.seconds
+            } catch (e: IllegalStateException) { throw UserFacingException(e.message ?: "The picture could not be made.") }
+            finally { watcher.cancel() }
+        }
+    }
+
     override fun labPatch(clean: String, corrupt: String, answer: String, wrong: String) = runBlocking { lab.patch(clean, corrupt, answer, wrong) }
     override fun labInduction(): Array<FloatArray> = runBlocking { lab.induction() }
 }

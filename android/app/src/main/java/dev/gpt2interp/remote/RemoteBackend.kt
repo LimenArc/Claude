@@ -27,6 +27,16 @@ interface RemoteBackend {
 
     /** Induction score per [layer][head]. */
     fun labInduction(): Array<FloatArray>
+
+    /** Whether the Fold has its picture model downloaded. */
+    fun imagineReady(): Boolean = false
+
+    /**
+     * Makes a 512x512 picture on the Fold. [onStep] gets each step and a small JPEG of the picture so far.
+     * Returns the finished picture as JPEG and the seconds it took.
+     */
+    fun imagine(prompt: String, steps: Int, device: String, onStep: (Int, Int, ByteArray?) -> Unit, cancelled: () -> Boolean): Pair<ByteArray, Float> =
+        throw UserFacingException("Pictures aren't available on this Fold.")
 }
 
 data class BackendInfo(
@@ -46,6 +56,7 @@ data class BackendInfo(
     /** Chat model's attention heads per layer, and the layer the steering dials push at (-1 until known). */
     val chatHeads: Int = 0,
     val steerLayer: Int = -1,
+    val imagineReady: Boolean = false,
 )
 
 /** Live numbers for the glass box panel. Memory in megabytes; -1 when unknown. */

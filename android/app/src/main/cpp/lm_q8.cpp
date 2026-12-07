@@ -12,6 +12,8 @@
 #endif
 #endif
 
+namespace lm {
+
 bool lmQ8Available() {
 #if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
     static const bool ok = (getauxval(AT_HWCAP) & HWCAP_ASIMDDP) != 0;
@@ -60,3 +62,5 @@ float lmQ8Dot(const int8_t* w, const int8_t* q, const float* s, int64_t n) {
     return t;
 #endif
 }
+
+}  // namespace lm
