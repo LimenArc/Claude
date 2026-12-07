@@ -142,10 +142,16 @@ const Web3D = (() => {
       over(); ctx.strokeStyle = rgba(col, a); ctx.lineWidth = (isSel ? 2.2 : 1.2) * g.dep[l]; if (k) ctx.setLineDash([6, 5]); ctx.stroke(); ctx.setLineDash([]);
       if (g.has && g.dla[l] > .35 && k !== 3) glow(g.cx[l], g.cy[l], g.rr[l] * 1.25, INK.gold, .3 * g.dla[l] * fog);
       if (k) {
+        // The whole ring turns red and pulses slowly, so a switched-off layer reads from across the web.
+        const pulse = .7 + .3 * Math.sin(now * .0024 + l);
+        ctx.beginPath();
+        for (let i = 0; i <= RING; i++) { const o = o0 + (i % RING) * 3; i ? ctx.lineTo(g.pr[o], g.pr[o + 1]) : ctx.moveTo(g.pr[o], g.pr[o + 1]); }
+        add(); ctx.strokeStyle = rgba(INK.knock, .22 * pulse * fog); ctx.lineWidth = 9 * g.dep[l]; ctx.stroke();
+        over(); ctx.strokeStyle = rgba(INK.knock, .85 * fog); ctx.lineWidth = 1.8 * g.dep[l]; ctx.setLineDash([6, 5]); ctx.stroke(); ctx.setLineDash([]);
         const s = Math.min(g.rr[l] * .28, 14);
         ctx.strokeStyle = rgba(INK.knock, .9 * fog); ctx.lineWidth = 2.2;
         ctx.beginPath(); ctx.moveTo(g.cx[l] - s, g.cy[l] - s); ctx.lineTo(g.cx[l] + s, g.cy[l] + s); ctx.moveTo(g.cx[l] - s, g.cy[l] + s); ctx.lineTo(g.cx[l] + s, g.cy[l] - s); ctx.stroke();
-        if (focus < 0 || focus === l) { ctx.font = '600 9px "JB Mono", ui-monospace, monospace'; ctx.fillStyle = rgba(INK.knock, 1); ctx.textAlign = 'center'; ctx.fillText(k === 1 ? 'attention off' : k === 2 ? 'MLP off' : 'off', g.cx[l], g.cy[l] - g.rr[l] - 5); }
+        if (focus < 0 || focus === l) { ctx.font = '700 11px "JB Mono", ui-monospace, monospace'; ctx.fillStyle = rgba(INK.knock, 1); ctx.textAlign = 'center'; ctx.fillText('LAYER ' + (l + 1) + (k === 1 ? ' · ATTENTION OFF' : k === 2 ? ' · MLP OFF' : ' OFF'), g.cx[l], g.cy[l] - g.rr[l] - 5); }
       }
       ctx.fillStyle = 'rgba(255,255,255,.12)';
       for (let i = 0; i < AMB; i++) {
