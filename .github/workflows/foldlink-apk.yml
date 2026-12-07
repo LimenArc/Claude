@@ -119,6 +119,7 @@ jobs:
           [ -f shots/inner-web.mp4 ] || exit 0
           ls -l shots/inner-web.mp4
           mkdir -p frames
+          command -v ffmpeg >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null)
           ffmpeg -loglevel error -i shots/inner-web.mp4 -vf "fps=1/4,scale=420:-1" frames/f%02d.jpg || true
           ffprobe -v error -show_entries format=duration -of csv=p=0 shots/inner-web.mp4 || true
           python - <<'PY'

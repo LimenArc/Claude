@@ -116,7 +116,7 @@ fun LiveScreen(vm: AppViewModel, goModels: () -> Unit) {
     var inspect by remember { mutableStateOf<Inspect?>(null) }
     var panel by remember { mutableStateOf<String?>(DebugShots.shot?.takeIf { it == "knock" || it == "voice" }) }   // dials, history, models, settings
     // Opens on the web itself, full screen, with the message box over it. Sending the first message brings the chat in.
-    var webOnly by remember { mutableStateOf(hub.chatMessages.isEmpty()) }
+    var webOnly by remember { mutableStateOf(hub.chatMessages.isEmpty() && panel == null) }
     var seenMsgs by remember { mutableStateOf(hub.chatMessages.size) }
     LaunchedEffect(hub.chatMessages.size) { if (hub.chatMessages.size > seenMsgs) webOnly = false; seenMsgs = hub.chatMessages.size }
     val camera = remember { WebCamera() }
