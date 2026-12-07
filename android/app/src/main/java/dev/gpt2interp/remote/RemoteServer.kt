@@ -98,6 +98,7 @@ class RemoteServer(
         "/api/logout" -> { auth.signOut(session.token); json(Response.Status.OK, JSONObject()) }
         "/api/chat" -> post(s) { chat(it, session.token) }
         "/api/chat/stop" -> post(s) { activeStreams[session.token]?.set(true); json(Response.Status.OK, JSONObject()) }
+        "/api/imagine" -> post(s) { imagine(it, session.token) }
         "/api/lab/run" -> post(s) { labRun(it) }
         "/api/lab/attn" -> labAttention(s)
         "/api/lab/focus" -> post(s) { labFocus(it) }
@@ -128,6 +129,7 @@ class RemoteServer(
             .put("queue", waiting.get())
             .put("people", auth.activeCount())
             .put("chat", JSONObject().put("ready", i.chatReady).put("model", i.chatModel ?: JSONObject.NULL).put("kinds", JSONArray(i.chatKinds)).put("heads", i.chatHeads).put("steerLayer", i.steerLayer))
+            .put("imagine", JSONObject().put("ready", i.imagineReady))
             .put("lab", JSONObject().put("ready", i.labReady).put("model", i.labModel).put("layers", i.layers).put("heads", i.heads).put("neurons", i.neurons))
             .put("dials", JSONArray(i.dials.map { JSONObject().put("id", it.id).put("left", it.left).put("right", it.right) }))
             .put("concepts", JSONArray(i.concepts.map { JSONObject().put("id", it.id).put("emoji", it.emoji).put("label", it.label) }))
@@ -158,6 +160,19 @@ class RemoteServer(
                     .put("a", scored(pc.nearMisses)).apply { pc.web?.let { put("web", it) } })
             }, cancelled)
             emit(JSONObject().put("done", true).put("tps", done.tokensPerSecond).put("about", JSONArray(done.about)))
+        }
+    }
+
+    private fun imagine(b: JSONObject, token: String): Response {
+        val text = prompt(b, "prompt")
+        val steps = b.optInt("steps", 2).coerceIn(1, 4)
+        val who = b.optString("device", "iPhone").take(24).replace(Regex("[^\\p{L}\\p{N} ._'-]"), "").ifBlank { "iPhone" }
+        return sse(token) { emit, cancelled ->
+            val enc = java.util.Base64.getEncoder()
+            val (jpg, secs) = backend.imagine(text, steps, "Fold (for $who)", { st, n, prev ->
+                emit(JSONObject().put("step", st).put("of", n).apply { prev?.let { put("preview", enc.encodeToString(it)) } })
+            }, cancelled)
+            emit(JSONObject().put("done", true).put("jpg", enc.encodeToString(jpg)).put("seconds", round(secs, 1)).put("device", "Fold"))
         }
     }
 

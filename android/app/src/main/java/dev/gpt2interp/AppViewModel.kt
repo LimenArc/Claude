@@ -523,7 +523,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun startSharing() {
         val app = getApplication<Application>()
-        dev.gpt2interp.remote.RemoteHost.start(app, dev.gpt2interp.remote.V7Backend(app, hub, guestLab, { engine != null }, engineLock))
+        dev.gpt2interp.remote.RemoteHost.start(app, dev.gpt2interp.remote.V7Backend(app, hub, guestLab, { engine != null }, engineLock, image))
     }
 
     override fun onCleared() {

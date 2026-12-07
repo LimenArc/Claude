@@ -69,6 +69,13 @@ with sync_playwright() as p:
             page.locator("#webExpand").click()
         except Exception as e:
             print("inspect shots skipped:", e, flush=True)
+        page.locator('.tabbar button[data-tab="imagine"]').click()
+        page.locator("#imgInput").fill("a quiet mountain lake at sunset")
+        page.locator("#imgForm").evaluate("f => f.requestSubmit()")
+        page.wait_for_timeout(1200)
+        shot(page, f"{label}-3g-imagine-drawing")
+        page.wait_for_function("document.querySelector('#imgMeta').textContent.startsWith('Made on')", timeout=15000)
+        shot(page, f"{label}-3h-imagine-done")
         page.locator('.tabbar button[data-tab="play"]').click()
         shot(page, f"{label}-4-play")
         page.locator("#playCards .card", has_text="Switch off a head").click()

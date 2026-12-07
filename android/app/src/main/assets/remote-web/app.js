@@ -6,6 +6,7 @@ const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
 const DEMO = /[?&]demo\b/.test(location.search);
 
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 function el(tag, attrs, ...kids) {
   const n = document.createElement(tag);
   if (attrs) for (const k in attrs) {
@@ -195,6 +196,7 @@ function sayLine(t) {
   if (!t) return;
   const u = new SpeechSynthesisUtterance(t);
   u.rate = 1.04;
+  const v = pickedVoice(); if (v) { u.voice = v; u.lang = v.lang; }
   speechSynthesis.speak(u);
 }
 function speakFeed(piece, done) {
@@ -216,6 +218,7 @@ function setSpeak(on) {
 }
 function initVoice() {
   if (!voice.ok) $('#speakBtn').classList.add('hidden'); else setSpeak(voice.on);
+  initVoicePicker(); Talk.init();
   $('#speakBtn').addEventListener('click', () => setSpeak(!voice.on));
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   // Safari only lets a page use the microphone over https; on the home network link the keyboard's own mic key still works.
@@ -916,6 +919,158 @@ const Brain = (() => {
   };
 })();
 
+
+/* ================= Voices: pick one, and a hands-free talk loop ================= */
+function pickedVoice() {
+  if (!voice.ok) return null;
+  let name = ''; try { name = localStorage.getItem('foldlab.voice') || ''; } catch {}
+  return name ? speechSynthesis.getVoices().find(v => v.name === name) || null : null;
+}
+function initVoicePicker() {
+  const sel = $('#voicePick');
+  if (!voice.ok || !sel) return;
+  const fill = () => {
+    const lang = (navigator.language || 'en').slice(0, 2);
+    const vs = speechSynthesis.getVoices().filter(v => v.lang && v.lang.slice(0, 2) === lang);
+    if (!vs.length) return;
+    // Siri and "enhanced" voices sound far better; put them first.
+    vs.sort((a, b) => (/(siri|enhanced|premium)/i.test(b.name) - /(siri|enhanced|premium)/i.test(a.name)) || a.name.localeCompare(b.name));
+    let cur = ''; try { cur = localStorage.getItem('foldlab.voice') || ''; } catch {}
+    sel.textContent = '';
+    sel.append(el('option', { value: '', text: 'Voice: default' }));
+    for (const v of vs) { const o = el('option', { value: v.name, text: v.name.replace(/\s*\(.*\)$/, '') }); if (v.name === cur) o.selected = true; sel.append(o); }
+    sel.classList.remove('hidden');
+  };
+  fill();
+  speechSynthesis.addEventListener?.('voiceschanged', fill);
+  sel.addEventListener('change', () => {
+    try { localStorage.setItem('foldlab.voice', sel.value); } catch {}
+    speakStop(); speakUnlock(); sayLine('Hi, this is how I sound.');
+  });
+}
+/** One listen: resolves to what was said, or '' if nothing. */
+function listenOnce(btn) {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  return new Promise(res => {
+    const r = new SR();
+    r.lang = navigator.language || 'en-US'; r.interimResults = false; r.maxAlternatives = 1;
+    let said = '';
+    btn?.classList.add('listening');
+    r.onresult = e => { said = e.results?.[0]?.[0]?.transcript || ''; };
+    r.onerror = e => { if (e.error === 'not-allowed') { toast('Microphone not allowed. Allow it for this page in Safari settings.'); Talk.stop(); } };
+    r.onend = () => { btn?.classList.remove('listening'); res(said.trim()); };
+    Talk.rec = r;
+    try { r.start(); } catch { btn?.classList.remove('listening'); res(''); }
+  });
+}
+const waitQuiet = async () => { await sleep(250); while (voice.ok && (speechSynthesis.speaking || speechSynthesis.pending)) await sleep(200); await sleep(250); };
+/** Hands-free: listen, send, read the answer aloud, listen again, for as long as it's on. No time limit. */
+const Talk = {
+  on: false, rec: null,
+  can() { return !!(window.SpeechRecognition || window.webkitSpeechRecognition) && window.isSecureContext; },
+  init() {
+    const b = $('#talkBtn');
+    b.classList.remove('hidden');
+    b.addEventListener('click', () => {
+      if (!this.can()) { toast('Hands-free talk needs the https link (Safari only allows the microphone there). On this link, tap the mic key on your keyboard instead.', 5200); return; }
+      this.on ? this.stop() : this.start();
+    });
+  },
+  async start() {
+    this.on = true; setSpeak(true); speakUnlock();
+    const b = $('#talkBtn'); b.setAttribute('aria-pressed', 'true'); b.lastChild.textContent = 'Talking';
+    toast('Hands-free is on. Talk, then pause. Tap Talking to stop.');
+    let quiet = 0;
+    while (this.on) {
+      await waitQuiet();
+      if (!this.on) break;
+      const said = await listenOnce(b);
+      if (!this.on) break;
+      if (!said) { if (++quiet % 4 === 0) toast('Still listening. Tap Talking to stop.'); continue; }
+      quiet = 0;
+      if (/^(stop|stop talking|that's all|goodbye)\.?$/i.test(said)) { this.stop(); sayLine('Okay, stopping.'); break; }
+      if (document.querySelector('#tab-imagine.active')) { $('#imgInput').value = said; await Imagine.make(); continue; }
+      await sendChat(said);
+    }
+  },
+  stop() {
+    this.on = false; try { this.rec?.abort(); } catch {}
+    const b = $('#talkBtn'); b.setAttribute('aria-pressed', 'false'); b.lastChild.textContent = 'Talk'; b.classList.remove('listening');
+  },
+};
+
+/* ================= Imagine: the Fold draws, this page shows it ================= */
+const Imagine = {
+  busy: false, ctrl: null, steps: 2, gallery: [],
+  init() {
+    $('#imgForm').addEventListener('submit', e => { e.preventDefault(); this.busy ? this.cancel() : this.make(); });
+    $('#imgInput').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('#imgForm').requestSubmit(); } });
+    $$('#imgSteps button').forEach(b => b.addEventListener('click', () => { this.steps = +b.dataset.s; $$('#imgSteps button').forEach(x => x.classList.toggle('on', x === b)); }));
+    if (Talk.can()) {
+      const m = $('#imgMic'); m.classList.remove('hidden');
+      m.addEventListener('click', async () => { speakUnlock(); const t = await listenOnce(m); if (t) { $('#imgInput').value = t; this.make(); } });
+    }
+  },
+  setBusy(on) {
+    this.busy = on;
+    const b = $('#imgGo');
+    b.classList.toggle('stop', on);
+    b.innerHTML = on ? '<svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>' : '<svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg>';
+    $('#imgProg').classList.toggle('hidden', !on);
+  },
+  cancel() { this.ctrl?.abort(); },
+  async make() {
+    const prompt = $('#imgInput').value.trim();
+    if (!prompt || this.busy) return;
+    if (INFO && INFO.imagine && !INFO.imagine.ready) { toast('Imagine isn’t set up on the Fold yet. Open Imagine on the Fold once to get its picture model.', 5000); return; }
+    this.setBusy(true); this.ctrl = new AbortController();
+    const img = $('#imgOut'), meta = $('#imgMeta'), bar = $('#imgProg i');
+    bar.style.width = '0'; meta.textContent = 'Starting on the Fold…';
+    try {
+      await stream('/api/imagine', { prompt, steps: this.steps }, ev => {
+        if (ev.error) throw new ApiError(500, ev.error);
+        if (ev.of) { bar.style.width = (100 * ev.step / ev.of).toFixed(0) + '%'; meta.textContent = `Drawing on the Fold · step ${ev.step} of ${ev.of}`; }
+        if (ev.preview) { img.src = 'data:image/jpeg;base64,' + ev.preview; img.classList.remove('hidden'); $('#imgEmpty').classList.add('hidden'); }
+        if (ev.jpg) {
+          const src = 'data:image/jpeg;base64,' + ev.jpg;
+          img.src = src; img.classList.remove('hidden'); $('#imgEmpty').classList.add('hidden');
+          const who = ev.device || 'Fold';
+          meta.textContent = `Made on the ${who} in ${(+ev.seconds || 0).toFixed(1)} s`;
+          this.keep(src, prompt, who);
+          if (Talk.on) sayLine('Here it is.');
+        }
+      }, this.ctrl.signal);
+    } catch (e) {
+      meta.textContent = e.name === 'AbortError' ? 'Stopped.' : e.message;
+      if (e.name === 'AbortError' && !DEMO) api('/api/chat/stop', {}).catch(() => {});
+    } finally { this.setBusy(false); this.ctrl = null; }
+  },
+  keep(src, prompt, who) {
+    const f = el('figure');
+    const i = el('img', { src, alt: prompt }); i.title = prompt;
+    i.addEventListener('click', () => { $('#imgOut').src = src; $('#imgMeta').textContent = prompt; scrollTo({ top: 0, behavior: 'smooth' }); });
+    f.append(i, el('figcaption', { text: who }));
+    $('#imgGallery').prepend(f);
+  },
+};
+async function demoImagine(body, onEvent, signal) {
+  const n = { 1: 4, 2: 8, 4: 16 }[body.steps] || 8, c = document.createElement('canvas'); c.width = c.height = 256;
+  const g = c.getContext('2d'), t0 = performance.now();
+  for (let s = 1; s <= n; s++) {
+    if (signal?.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+    await sleep(220);
+    const k = s / n;
+    const sky = g.createLinearGradient(0, 0, 0, 256); sky.addColorStop(0, `hsl(${30 + 10 * k},80%,${40 + 25 * k}%)`); sky.addColorStop(1, `hsl(${260 - 40 * k},40%,${20 + 30 * k}%)`);
+    g.fillStyle = sky; g.fillRect(0, 0, 256, 256);
+    for (let i = 0; i < 900 * (1 - k); i++) { g.fillStyle = `rgba(255,255,255,${.25 * Math.random()})`; g.fillRect(Math.random() * 256, Math.random() * 256, 2, 2); }
+    g.fillStyle = `rgba(255,236,200,${k})`; g.beginPath(); g.arc(180, 90, 26, 0, 7); g.fill();
+    g.fillStyle = `rgba(30,20,50,${k})`; g.beginPath(); g.moveTo(0, 256); g.lineTo(70, 150); g.lineTo(140, 210); g.lineTo(200, 140); g.lineTo(256, 200); g.lineTo(256, 256); g.fill();
+    const b64 = c.toDataURL('image/jpeg', .8).split(',')[1];
+    onEvent({ step: s, of: n, preview: b64 });
+  }
+  onEvent({ done: true, jpg: c.toDataURL('image/jpeg', .9).split(',')[1], seconds: (performance.now() - t0) / 1000, device: 'Fold (demo)' });
+}
+
 /* ================= Demo mode (fake data, for previewing the page without the Fold) ================= */
 const Demo = (() => {
   let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
@@ -950,7 +1105,7 @@ const Demo = (() => {
       await sleep(250);
       if (path === '/api/login') { if (body.code !== '123456') throw new ApiError(401, 'Wrong code'); return { token: 'demo' }; }
       if (path === '/api/info') return {
-        phone: 'Galaxy Z Fold 7 (demo)', queue: 0, chat: { ready: true, model: 'Qwen3.5 4B (demo)', kinds: Array.from({ length: 24 }, (_, l) => ((l + 1) % 4 ? 1 : 0)), heads: 8, steerLayer: 12 }, lab: { ready: true, model: 'GPT-2 small', layers: 12, heads: 12, neurons: 3072 },
+        phone: 'Galaxy Z Fold 7 (demo)', queue: 0, chat: { ready: true, model: 'Qwen3.5 4B (demo)', kinds: Array.from({ length: 24 }, (_, l) => ((l + 1) % 4 ? 1 : 0)), heads: 8, steerLayer: 12 }, imagine: { ready: true }, lab: { ready: true, model: 'GPT-2 small', layers: 12, heads: 12, neurons: 3072 },
         dials: [{ id: 'cheerful', left: 'Gloomy', right: 'Cheerful' }, { id: 'formal', left: 'Casual', right: 'Formal' }, { id: 'pirate', left: 'Landlubber', right: 'Pirate' }, { id: 'poetic', left: 'Plain', right: 'Poetic' }],
         vitals: { appRamMb: 2380 + Math.round(rnd() * 120), freeRamMb: 5100 + Math.round(rnd() * 300), totalRamMb: 11800, tps: 0, busy: false },
         concepts: [['food', '🍕', 'food'], ['animals', '🐾', 'animals'], ['jokes', '😂', 'jokes'], ['sarcasm', '🙄', 'sarcasm'], ['money', '💰', 'money'], ['sadness', '😢', 'sadness']].map(([id, emoji, label]) => ({ id, emoji, label })),
@@ -982,6 +1137,7 @@ const Demo = (() => {
       throw new ApiError(404, 'Not in demo');
     },
     async stream(path, body, onEvent, signal) {
+      if (path === '/api/imagine') return demoImagine(body, onEvent, signal);
       const text = path === '/api/chat'
         ? (body.dials.pirate ? "Arr, me day be fine! I sailed past a pizza shop and a scruffy dog barked at me parrot." : "Sure! Pizza is a warm, cheesy food, and dogs are loyal animals who'd happily share it with you.")
         : ' and she said thank you.';
@@ -1004,7 +1160,7 @@ const Demo = (() => {
 function boot() {
   $$('.tabbar button').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
   $('#statusChip').addEventListener('click', refreshInfo);
-  initGate(); initChat(); initDials(); initLab(); Brain.init();
+  initGate(); initChat(); initDials(); initLab(); Brain.init(); Imagine.init();
   Web3D.init($('#webCanvas'), p => { if (p) openLayer(p); else Web3D.select(-1); }, holdOnWeb);
   $('#knockBtn').addEventListener('click', () => {
     const card = $('#wordBody'); card.textContent = '';
