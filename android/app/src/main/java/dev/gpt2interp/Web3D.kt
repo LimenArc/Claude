@@ -428,7 +428,7 @@ private fun DrawScope.drawWeb(
 
     // Steering: the push enters at its layer as orange waves rolling out of the ring.
     for ((i, st) in steer.withIndex()) {
-        val l = st.layer.coerceIn(0, L - 1)
+        val l = st.layer.coerceIn(0, max(0, L - 1))
         if (l + 1 > shown) continue
         val c = g.ringCenter(l); val rr = g.ringRadius(l)
         for (k in 0 until 3) {
@@ -438,7 +438,7 @@ private fun DrawScope.drawWeb(
         if (i == 0) {
             val txt = steer.joinToString("  ") { "${it.label} ${if (it.strength >= 0) "+" else "−"}${"%.1f".format(abs(it.strength))}" }
             val lab = tm.measure("steering: $txt", TextStyle(fontFamily = Type.Mono, fontSize = 10.sp, color = SteerInk, fontWeight = FontWeight(600)))
-            drawText(lab, topLeft = Offset((c.x - lab.size.width / 2).coerceIn(4 * dp, area.width - lab.size.width - 4 * dp), (c.y - rr * 1.5f - lab.size.height).coerceAtLeast(2 * dp)))
+            drawText(lab, topLeft = Offset((c.x - lab.size.width / 2).coerceIn(4 * dp, max(4 * dp, area.width - lab.size.width - 4 * dp)), (c.y - rr * 1.5f - lab.size.height).coerceAtLeast(2 * dp)))
         }
     }
 
@@ -529,8 +529,10 @@ private fun DrawScope.drawWeb(
     if (L > 1 && shown >= 1f) {
         val st = TextStyle(fontFamily = Type.Mono, fontSize = 10.sp, color = Fold.Ink3, letterSpacing = 1.sp)
         fun under(l: Int, text: String, style: TextStyle = st) {
-            val c = g.ringCenter(l); val r = tm.measure(text, style)
-            drawText(r, topLeft = Offset((c.x - r.size.width / 2).coerceIn(2f, area.width - r.size.width - 2f), (c.y + g.ringRadius(l) + 8 * dp).coerceAtMost(area.height - r.size.height - 2)))
+            // Wraps on a narrow screen (the Fold's cover) rather than running off it.
+            val c = g.ringCenter(l); val r = tm.measure(text, style, constraints = androidx.compose.ui.unit.Constraints(maxWidth = max(1, (area.width - 8f).toInt())))
+            val x = (c.x - r.size.width / 2).coerceIn(2f, max(2f, area.width - r.size.width - 2f))
+            drawText(r, topLeft = Offset(x, (c.y + g.ringRadius(l) + 8 * dp).coerceAtMost(area.height - r.size.height - 2)))
         }
         if (focus in 0 until L) {
             under(focus, "LAYER ${focus + 1} · " + (if (g.kinds[focus] == 0) "${g.H} attention heads · tap one" else "linear attention · no separate heads") + " · double-tap to go back",
