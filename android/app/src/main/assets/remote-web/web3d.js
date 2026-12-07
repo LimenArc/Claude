@@ -78,7 +78,12 @@ const Web3D = (() => {
     } else {
       cam.cx += (0 - cam.cx) * k;
       if (!cam.touched) cam.zoom += (1 - cam.zoom) * k;
-      if (idle) cam.yaw += dt * .07;
+      // Idle at home: sway gently around the side view. Never drift to looking straight down the spine,
+      // where every ring stacks on top of the others and the glow washes out.
+      if (idle) {
+        const ty = -0.62 + .42 * Math.sin(now * .00022), dy = Math.atan2(Math.sin(ty - cam.yaw), Math.cos(ty - cam.yaw));
+        cam.yaw += dy * k * .5; cam.pitch += (.30 - cam.pitch) * k * .5; cam.roll += (0 - cam.roll) * k * .5;
+      }
     }
   }
 

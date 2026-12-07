@@ -33,6 +33,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.sp
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.hypot
@@ -129,7 +130,12 @@ fun NeuralWeb3D(
             } else {
                 camera.cx += (0f - camera.cx) * k
                 if (camera.touchedAt == 0L) camera.zoom += (1f - camera.zoom) * k
-                if (idle) camera.yaw += dt * 0.07f
+                // Idle at home: sway around the side view, never drift to looking down the spine (rings stack and wash out).
+                if (idle) {
+                    val ty = -0.62f + .42f * sin((System.currentTimeMillis() % 28560L) * (2f * PI.toFloat() / 28560f))
+                    val dy = atan2(sin(ty - camera.yaw), cos(ty - camera.yaw))
+                    camera.yaw += dy * k * .5f; camera.pitch += (.30f - camera.pitch) * k * .5f; camera.roll += (0f - camera.roll) * k * .5f
+                }
             }
         }
     }
