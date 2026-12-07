@@ -58,6 +58,8 @@ class V7Backend(
             dials = dials, concepts = concepts,
             vitals = VitalsReader.read(ctx, hub.liveSpeed, lock.isLocked),
             chatKinds = hub.webKinds()?.toList() ?: emptyList(),
+            chatHeads = hub.chatEntry()?.heads ?: 0,
+            steerLayer = hub.brainKit?.takeIf { it.modelId == hub.chatEntry()?.id }?.steerLayer ?: -1,
         )
     }
 
@@ -74,7 +76,7 @@ class V7Backend(
         }
         val history = req.messages.map { (it.role == "user") to it.text }
         val job = CoroutineScope(Dispatchers.Main).launch {
-            try { lock.withLock { hub.guestReply(history, req.dials, req.obsessed, sink) }; queue.put(done) }
+            try { lock.withLock { hub.guestReply(history, req.dials, req.obsessed, sink, req.knocks.map { Knock(it.first, it.second, it.third) }) }; queue.put(done) }
             catch (t: Throwable) { queue.put(t) }
         }
         try {

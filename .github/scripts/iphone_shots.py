@@ -57,6 +57,15 @@ with sync_playwright() as p:
             page.locator("#webExpand").click()
             page.wait_for_timeout(1200)
             shot(page, f"{label}-3d-web")
+            # Hands-on web: fly into an attention layer, pick a head, hold to knock out, then steer with a dial.
+            page.evaluate("Web3D.fly(11)")
+            page.wait_for_timeout(2500)
+            shot(page, f"{label}-3e-fly")
+            page.evaluate("toggleKnock({layer: 11, part: 1, head: 2}); toggleKnock({layer: 5, part: 3, head: -1})")
+            page.evaluate("chat.dials.cheerful = 0.8; updateDialBadge()")
+            page.evaluate("Web3D.home()")
+            page.wait_for_timeout(2500)
+            shot(page, f"{label}-3f-knock-steer")
             page.locator("#webExpand").click()
         except Exception as e:
             print("inspect shots skipped:", e, flush=True)

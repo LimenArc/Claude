@@ -43,6 +43,9 @@ data class BackendInfo(
     val vitals: Vitals,
     /** Chat model's layer kinds (0 = full attention, 1 = linear attention), so the page can draw the web before any word. */
     val chatKinds: List<Int> = emptyList(),
+    /** Chat model's attention heads per layer, and the layer the steering dials push at (-1 until known). */
+    val chatHeads: Int = 0,
+    val steerLayer: Int = -1,
 )
 
 /** Live numbers for the glass box panel. Memory in megabytes; -1 when unknown. */
@@ -62,6 +65,8 @@ data class ChatRequest(
     val dials: Map<String, Float>,
     val obsessed: String,
     val peek: Boolean,
+    /** Parts of the model the guest switched off for this reply: layer, part (1 attention, 2 MLP, 3 whole), head or -1. */
+    val knocks: List<Triple<Int, Int, Int>> = emptyList(),
 )
 
 data class StreamDone(val tokensPerSecond: Double, val about: List<String> = emptyList())

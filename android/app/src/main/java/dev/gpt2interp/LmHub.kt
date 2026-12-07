@@ -746,7 +746,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         if (guest == null) { replyTraces.clear(); speedHistory.clear() }
         var pendingTrace: FloatArray? = null
         var pendingHeads: FloatArray? = null
-        suspend fun snap() { pendingTrace = if (webOn) eng.trace() else null; pendingHeads = if (webOn && guest == null) eng.traceHeads() else null }
+        suspend fun snap() { pendingTrace = if (webOn) eng.trace() else null; pendingHeads = if (webOn) eng.traceHeads() else null }
         suspend fun grab(tokId: Int) {
             if (!brain) return
             val m = eng.lastMlp()
