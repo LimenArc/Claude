@@ -416,11 +416,16 @@ private fun DrawScope.drawWeb(
         }
         // Knocked out: a red cross through the ring's middle and a small label.
         if (kb != 0 && appear > .5f) {
+            // The whole ring turns red and pulses slowly, so a switched-off layer reads from across the web.
+            val pulse = .7f + .3f * sin(t * 2.4f + l)
+            drawPoints(ptsBuf, PointMode.Polygon, KnockInk.al(.22f * pulse * fog), strokeWidth = 9f * dp * depth, cap = StrokeCap.Round, blendMode = BlendMode.Plus)
+            drawPoints(ptsBuf, PointMode.Polygon, KnockInk.al(.85f * fog), strokeWidth = 1.8f * dp * depth, cap = StrokeCap.Round,
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f * dp, 5f * dp)))
             val c = g.ringCenter(l); val s = min(g.ringRadius(l) * .28f, 14 * dp)
             drawLine(KnockInk.al(.9f * fog), Offset(c.x - s, c.y - s), Offset(c.x + s, c.y + s), 2.2f * dp, StrokeCap.Round)
             drawLine(KnockInk.al(.9f * fog), Offset(c.x - s, c.y + s), Offset(c.x + s, c.y - s), 2.2f * dp, StrokeCap.Round)
             if (focus < 0 || focus == l) {
-                val lab = tm.measure(when (kb) { 1 -> "attention off"; 2 -> "MLP off"; else -> "off" }, TextStyle(fontFamily = Type.Mono, fontSize = 9.sp, color = KnockInk))
+                val lab = tm.measure(when (kb) { 1 -> "LAYER ${l + 1} · ATTENTION OFF"; 2 -> "LAYER ${l + 1} · MLP OFF"; else -> "LAYER ${l + 1} OFF" }, TextStyle(fontFamily = Type.Mono, fontSize = 11.sp, fontWeight = FontWeight(700), color = KnockInk))
                 drawText(lab, topLeft = Offset(c.x - lab.size.width / 2, c.y - g.ringRadius(l) - lab.size.height - 3 * dp))
             }
         }
