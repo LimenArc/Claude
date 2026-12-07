@@ -27,12 +27,12 @@ cfgv = [rp["rope_theta"], tcfg.rms_norm_eps, 0, 1, 1, 4, 8192, tcfg.num_attentio
         rp.get("partial_rotary_factor", 1.0), tcfg.linear_key_head_dim]
 GEN = 48
 
-def run(files, tag, extra=None):
+def run(files, tag, extra=None, env=None):
     req = {"files": files, "cfg": cfgv, "prompt": prompt, "gen": GEN, "rewind": len(prompt) - 2, "out": os.path.join(work, tag)}
     if extra: req.update(extra)
     path = os.path.join(work, tag + "_req.json")
     json.dump(req, open(path, "w"))
-    r = subprocess.run([binary, path], capture_output=True, text=True)
+    r = subprocess.run([binary, path], capture_output=True, text=True, env={**os.environ, **(env or {})})
     print(f"[{tag}]", r.stdout[-1500:], r.stderr[-1500:])
     if r.returncode != 0: sys.exit(f"{tag}: engine failed")
     return json.load(open(req["out"] + ".json"))["gen"] if not extra else None
@@ -45,8 +45,12 @@ q8 = os.path.join(work, "model-q8.safetensors")
 run(files, "quantize", {"quantize_only": q8})
 print(f"8-bit file: {os.path.getsize(q8) / 1e9:.2f} GB (16-bit was {sum(os.path.getsize(f) for f in files) / 1e9:.2f} GB)")
 shutil.rmtree(os.path.dirname(os.path.dirname(os.path.realpath(files[0]))), ignore_errors=True)   # the snapshot's blobs
+print("8-bit, plain kernel (no int8 dot-product instructions):")
+g8s = run([q8], "int8slow", env={"LM_NO_Q8": "1"})
+print("8-bit, int8 dot-product kernel (what the Fold uses):")
 g8 = run([q8], "int8")
 print("8-bit answer: ", tok.decode(g8).replace("\n", " "))
+print("8-bit plain answer: ", tok.decode(g8s).replace("\n", " "))
 same = 0
 for a, b in zip(g16, g8):
     if a != b: break

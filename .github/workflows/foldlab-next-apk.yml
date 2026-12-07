@@ -24,7 +24,7 @@ jobs:
           pip install --quiet "transformers>=5.26" safetensors huggingface_hub numpy
           python -c "import transformers, torch; print('transformers', transformers.__version__, 'torch', torch.__version__)"
       - name: Build the engine test driver
-        run: g++ -O2 -fopenmp -std=c++17 -I android/app/src/main/cpp python/lmcheck.cpp android/app/src/main/cpp/lm.cpp android/app/src/main/cpp/gpt2.cpp -o lmcheck
+        run: g++ -O2 -fopenmp -std=c++17 -I android/app/src/main/cpp python/lmcheck.cpp android/app/src/main/cpp/lm.cpp android/app/src/main/cpp/lm_q8.cpp android/app/src/main/cpp/gpt2.cpp -o lmcheck
       - name: Tiny random models (both checkpoint layouts)
         run: |
           python python/qwen35_check.py tiny "$RUNNER_TEMP/tiny" ./lmcheck
@@ -48,7 +48,9 @@ jobs:
       - name: Room for a 9 GB download
         run: df -h / ; nproc ; free -g ; lscpu | grep -iE "model name|flags" | head -3
       - name: Build the engine test driver (same flags as the app)
-        run: g++ -O3 -fopenmp -ffp-contract=fast -std=c++17 -I android/app/src/main/cpp python/lmcheck.cpp android/app/src/main/cpp/lm.cpp android/app/src/main/cpp/gpt2.cpp -o lmcheck
+        run: |
+          g++ -O3 -march=armv8.2-a+dotprod -std=c++17 -c android/app/src/main/cpp/lm_q8.cpp -o lm_q8.o
+          g++ -O3 -fopenmp -ffp-contract=fast -std=c++17 -I android/app/src/main/cpp python/lmcheck.cpp android/app/src/main/cpp/lm.cpp android/app/src/main/cpp/gpt2.cpp lm_q8.o -o lmcheck
       - name: Qwen3.5-4B, 16-bit vs 8-bit, and speed
         run: |
           pip install --quiet "transformers>=5.26" huggingface_hub tokenizers jinja2
