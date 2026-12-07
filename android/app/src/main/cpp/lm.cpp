@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <limits>
@@ -33,6 +34,15 @@ static inline float h2f(uint16_t h) {
     } else if (e == 31) f = s | 0x7f800000 | (m << 13);
     else f = s | ((e + 112) << 23) | (m << 13);
     float r; memcpy(&r, &f, 4); return r;
+}
+
+bool lmQ8Available();
+void lmQ8Quant(const float* x, int64_t n, int8_t* q, float* s);
+float lmQ8Dot(const int8_t* w, const int8_t* q, const float* s, int64_t n);
+// 8-bit weights use the int8 dot-product path when the CPU has it (set LM_NO_Q8=1 to compare without).
+static bool useQ8(const W& w) {
+    static const bool on = lmQ8Available() && !getenv("LM_NO_Q8");
+    return on && w.dt == I8 && w.cols % 32 == 0 && w.scale;
 }
 
 static float rowDot(const W& w, int64_t row, const float* x) {
@@ -314,9 +324,19 @@ void Model::resetState() {
 // ---------------------------------------------------------------- linear layers (+ LoRA)
 void Model::linear(const float* x, int T, const W& w, const W* bias, float* y, int layer, int target) const {
     const int64_t out = w.rows, in = w.cols;
+    if (useQ8(w)) {
+        std::vector<int8_t> q((size_t)T * in); std::vector<float> qs((size_t)T * (in / 32));
+        for (int t = 0; t < T; t++) lmQ8Quant(x + (size_t)t * in, in, &q[(size_t)t * in], &qs[(size_t)t * (in / 32)]);
+        const int8_t* wp = (const int8_t*)w.p;
+#pragma omp parallel for schedule(static)
+        for (int64_t o = 0; o < out; o++)
+            for (int t = 0; t < T; t++)
+                y[(size_t)t * out + o] = lmQ8Dot(wp + o * in, &q[(size_t)t * in], &qs[(size_t)t * (in / 32)], in) * w.scale[o] + (bias && bias->ok() ? ((const float*)bias->p)[o] : 0.f);
+    } else {
 #pragma omp parallel for schedule(static)
     for (int64_t o = 0; o < out; o++)
         for (int t = 0; t < T; t++) y[(size_t)t * out + o] = rowDot(w, o, x + (size_t)t * in) + (bias && bias->ok() ? ((const float*)bias->p)[o] : 0.f);
+    }
     if (lora_.enabled && layer >= 0) {
         const int r = lora_.r;
         const float* A = lora_.A.data() + lora_.offA[layer * NT + target];
@@ -549,8 +569,16 @@ std::string Model::run(const int* tokens, int n, int start, std::vector<float>* 
     }
     logits->resize(c_.vocab);
     float* lg = logits->data();
+    if (useQ8(head_)) {
+        std::vector<int8_t> q(C); std::vector<float> qs(C / 32);
+        lmQ8Quant(last.data(), C, q.data(), qs.data());
+        const int8_t* wp = (const int8_t*)head_.p;
+#pragma omp parallel for schedule(static)
+        for (int vI = 0; vI < c_.vocab; vI++) lg[vI] = lmQ8Dot(wp + (int64_t)vI * C, q.data(), qs.data(), C) * head_.scale[vI];
+    } else {
 #pragma omp parallel for schedule(static)
     for (int vI = 0; vI < c_.vocab; vI++) lg[vI] = rowDot(head_, vI, last.data());
+    }
     return "";
 }
 
