@@ -580,7 +580,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
     var chatInput by mutableStateOf("")
     var chatThink by mutableStateOf(false)
     var chatBusy by mutableStateOf(false); private set
-    var chatStatus by mutableStateOf<String?>(null); private set
+    var chatStatus by mutableStateOf<String?>(null)
     var chatModelId by mutableStateOf(prefs.getString("chat_model", null)); private set
     var chatAgentId by mutableStateOf(prefs.getString("chat_agent", null)); private set
     var compareBase by mutableStateOf(false)
@@ -745,7 +745,8 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         eng.traceOn(webOn, 32, 48)
         if (guest == null) { replyTraces.clear(); speedHistory.clear() }
         var pendingTrace: FloatArray? = null
-        suspend fun snap() { pendingTrace = if (webOn) eng.trace() else null }
+        var pendingHeads: FloatArray? = null
+        suspend fun snap() { pendingTrace = if (webOn) eng.trace() else null; pendingHeads = if (webOn && guest == null) eng.traceHeads() else null }
         suspend fun grab(tokId: Int) {
             if (!brain) return
             val m = eng.lastMlp()
@@ -768,7 +769,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                 val raw = pendingTrace
                 if (raw != null) {
                     val dla = eng.attribute(next)
-                    tr = TokenTrace.parse(raw, dla, t.tokenText(next), p[next], alts) { i -> seq.getOrNull(i)?.let { t.tokenText(it) } }
+                    tr = TokenTrace.parse(raw, dla, t.tokenText(next), p[next], alts, pendingHeads) { i -> seq.getOrNull(i)?.let { t.tokenText(it) } }
                 }
                 conf += TokInfo(t.tokenText(next), p[next], alts, if (guest == null) tr else null)
             }

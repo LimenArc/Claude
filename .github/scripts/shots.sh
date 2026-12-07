@@ -34,15 +34,21 @@ for disp in "inner 1968x2184 420" "cover 1080x2520 420"; do
   adb shell appops set --uid $PKG MANAGE_EXTERNAL_STORAGE allow 2>/dev/null || adb shell appops set $PKG MANAGE_EXTERNAL_STORAGE allow || true
   adb logcat -c
   adb shell am start -W -n $PKG/dev.gpt2interp.MainActivity --es shot live --es real "$REAL" >/dev/null
-  for stage in home thinking live word layer web; do
+  for stage in home thinking live word layer web heads knockweb steerweb; do
     if wait_ready "$stage" 900; then
       adb exec-out screencap -p > "shots/$1-real-$stage.png"; echo "took $1-real-$stage"
+      # A short screen recording of the hands-on web (flying into a layer, heads, knock-outs), inner screen only.
+      if [ "$stage" = web ] && [ "$1" = inner ]; then
+        (adb shell screenrecord --time-limit 40 --bit-rate 8000000 /sdcard/web.mp4 || true) &
+        REC=$!
+      fi
     else break; fi
   done
+  if [ -n "${REC:-}" ]; then wait "$REC" || true; sleep 2; adb pull /sdcard/web.mp4 shots/inner-web.mp4 || true; REC=; fi
   adb logcat -d | grep -E "FoldShots|AndroidRuntime|FATAL" | tail -20 || true
   adb logcat -d | grep -A12 "ANR in" | head -40 || true
   # 2. The other screens.
-  for screen in welcome download play models; do
+  for screen in welcome download play models imagine knock voice; do
     adb shell pm clear $PKG >/dev/null
     adb shell appops set --uid $PKG MANAGE_EXTERNAL_STORAGE allow 2>/dev/null || true
     adb shell am start -W -n $PKG/dev.gpt2interp.MainActivity --es shot "$screen" >/dev/null

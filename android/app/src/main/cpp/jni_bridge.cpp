@@ -248,5 +248,6 @@ JNIEXPORT void JNICALL Java_dev_gpt2interp_Native_lmTraceOn(JNIEnv*, jobject, jl
     if (!on) m.trace.clear();
 }
 JNIEXPORT jfloatArray JNICALL Java_dev_gpt2interp_Native_lmTrace(JNIEnv* env, jobject, jlong h) { return toJava(env, LH(h)->model.trace); }
+JNIEXPORT jfloatArray JNICALL Java_dev_gpt2interp_Native_lmTraceHeads(JNIEnv* env, jobject, jlong h) { return toJava(env, LH(h)->model.traceHeads); }
 JNIEXPORT jfloatArray JNICALL Java_dev_gpt2interp_Native_lmAttribute(JNIEnv* env, jobject, jlong h, jint tok) { return toJava(env, LH(h)->model.attribute(tok)); }
 }
