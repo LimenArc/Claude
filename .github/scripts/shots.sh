@@ -10,6 +10,9 @@ adb shell pm grant $PKG android.permission.POST_NOTIFICATIONS 2>/dev/null || tru
 # Turn it off (we launch our own screen directly), and let the system settle.
 adb shell pm disable-user --user 0 com.google.android.apps.nexuslauncher >/dev/null 2>&1 || true
 adb shell pm disable-user --user 0 com.android.launcher3 >/dev/null 2>&1 || true
+# "System isn't responding" pop-ups come from the emulator's own slowness on a software GPU, not the app; hide them
+# (a test-only setting) so they don't cover the screenshots.
+adb shell settings put global hide_error_dialogs 1 || true
 sleep 20
 mkdir -p shots
 REAL=${REAL_MODEL:-Qwen/Qwen3.5-0.8B}
@@ -36,10 +39,11 @@ for disp in "inner 1968x2184 420" "cover 1080x2520 420"; do
   adb shell am start -W -n $PKG/dev.gpt2interp.MainActivity --es shot live --es real "$REAL" >/dev/null
   for stage in home thinking live word layer web heads knockweb steerweb; do
     if wait_ready "$stage" 900; then
+      adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null 2>&1 || true
       adb exec-out screencap -p > "shots/$1-real-$stage.png"; echo "took $1-real-$stage"
       # A short screen recording of the hands-on web (flying into a layer, heads, knock-outs), inner screen only.
       if [ "$stage" = web ] && [ "$1" = inner ]; then
-        (adb shell screenrecord --time-limit 40 --bit-rate 8000000 /sdcard/web.mp4 || true) &
+        (adb shell screenrecord --time-limit 40 --bit-rate 4000000 --size 984x1092 /sdcard/web.mp4 || true) &
         REC=$!
       fi
     else break; fi
