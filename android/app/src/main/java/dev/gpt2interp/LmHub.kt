@@ -678,7 +678,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
     private suspend fun runSearch(q: String): ToolCalls.Result = withContext(Dispatchers.IO) { ToolCalls.search(q) }
     private fun searchNote(r: ToolCalls.Result) =
         if (r.hits.isEmpty()) "Searched the web for \u201C${r.query}\u201D: nothing came back"
-        else "Searched the web for \u201C${r.query}\u201D: ${r.hits.size} results from ${r.source} (" + r.hits.take(3).joinToString(", ") { ToolCalls.host(it.url) } + ")"
+        else "Searched the web for \u201C${r.query}\u201D: ${r.hits.size} results from ${r.source} (" + r.hits.map { ToolCalls.site(it) }.distinct().take(3).joinToString(", ") + ")"
 
     fun toggleSpeak() { speakOn = !speakOn; prefs.edit().putBoolean("speak", speakOn).apply(); if (!speakOn) speaker.stop() }
     fun stopSpeaking() { speaker.stop() }
