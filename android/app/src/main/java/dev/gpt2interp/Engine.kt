@@ -45,6 +45,8 @@ object Native {
     external fun lmTrainStep(h: Long, tokens: IntArray, targets: IntArray, lr: Float, clip: Float): Float
     external fun lmConnect(h: Long, la: Int, a: IntArray, lb: Int, b: IntArray): FloatArray
     external fun lmQuantize(paths: Array<String>, dst: String): String
+    /** bits 8 or 4. 4-bit packs 2-D weights two to a byte in groups of 32 (about 0.63 bytes a weight). */
+    external fun lmQuantizeBits(paths: Array<String>, dst: String, bits: Int): String
     external fun lmBenchmark(): FloatArray
     external fun lmSetSteers(h: Long, layers: IntArray, vecs: FloatArray, scales: FloatArray)
     external fun lmSetKnockouts(h: Long, layers: ByteArray, heads: ByteArray)

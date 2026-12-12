@@ -56,6 +56,32 @@ jobs:
           pip install --quiet "transformers>=5.26" huggingface_hub tokenizers jinja2
           python python/qwen35_bench.py "$RUNNER_TEMP/q4" ./lmcheck Qwen/Qwen3.5-4B
 
+  engine-tools:
+    # The big chat model: Qwen3.5 in the app's 8-bit and 4-bit forms, speed, and web-search tool calls with the app's own prompt.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix:
+        repo: [Qwen/Qwen3.5-4B, Qwen/Qwen3.5-9B]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Tool-call reader test cases (same cases as the app's reader)
+        run: python python/toolcall.py
+      - name: Room
+        run: df -h / ; nproc ; free -g
+      - name: Build the engine test driver (same flags as the app)
+        run: |
+          g++ -O3 -march=armv8.2-a+dotprod -std=c++17 -c android/app/src/main/cpp/lm_q8.cpp -o lm_q8.o
+          g++ -O3 -fopenmp -ffp-contract=fast -std=c++17 -I android/app/src/main/cpp python/lmcheck.cpp android/app/src/main/cpp/lm.cpp android/app/src/main/cpp/gpt2.cpp lm_q8.o -o lmcheck
+      - name: 8-bit vs 4-bit, speed, web-search tool calls
+        run: |
+          pip install --quiet "transformers>=5.26" huggingface_hub tokenizers jinja2
+          python python/qwen_tools_bench.py "$RUNNER_TEMP/qt" ./lmcheck ${{ matrix.repo }}
+
   imagine-check:
     # The picture engine the app uses (same C++ wrapper), run on the real SD-Turbo model, so its pictures can be looked at.
     runs-on: ubuntu-latest

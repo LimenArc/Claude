@@ -39,10 +39,15 @@ static inline float h2f(uint16_t h) {
 bool lmQ8Available();
 void lmQ8Quant(const float* x, int64_t n, int8_t* q, float* s);
 float lmQ8Dot(const int8_t* w, const int8_t* q, const float* s, int64_t n);
+float lmQ4Dot(const uint8_t* w, const float* ws, const int8_t* q, const float* s, int64_t n);
 // 8-bit weights use the int8 dot-product path when the CPU has it (set LM_NO_Q8=1 to compare without).
 static bool useQ8(const W& w) {
     static const bool on = lmQ8Available() && !getenv("LM_NO_Q8");
     return on && w.dt == I8 && w.cols % 32 == 0 && w.scale;
+}
+static bool useQ4(const W& w) {
+    static const bool on = lmQ8Available() && !getenv("LM_NO_Q8");
+    return on && w.dt == I4 && w.scale;
 }
 
 static float rowDot(const W& w, int64_t row, const float* x) {
@@ -81,6 +86,16 @@ static float rowDot(const W& w, int64_t row, const float* x) {
             for (; i < n; i++) s += h2f(p[i]) * x[i];
             return s;
         }
+        case I4: {
+            const uint8_t* p = (const uint8_t*)w.p + row * (n / 2);
+            const float* sc = w.scale + row * (n / 32);
+            for (int64_t b = 0; b < n / 32; b++) {
+                float d = 0.f;
+                for (int j = 0; j < 16; j++) { const uint8_t v = p[b * 16 + j]; d += ((v & 15) - 8) * x[b * 32 + j] + ((v >> 4) - 8) * x[b * 32 + 16 + j]; }
+                s += d * sc[b];
+            }
+            return s;
+        }
         default: {  // I8
             const int8_t* p = (const int8_t*)w.p + row * n;
 #if defined(__ARM_NEON)
@@ -108,6 +123,12 @@ static void rowGet(const W& w, int64_t row, int64_t c0, int64_t c1, float* out) 
         case F32: memcpy(out, (const float*)w.p + row * n + c0, (c1 - c0) * 4); break;
         case BF16: { const uint16_t* p = (const uint16_t*)w.p + row * n; for (int64_t i = c0; i < c1; i++) out[i - c0] = bf2f(p[i]); break; }
         case F16: { const uint16_t* p = (const uint16_t*)w.p + row * n; for (int64_t i = c0; i < c1; i++) out[i - c0] = h2f(p[i]); break; }
+        case I4: {
+            const uint8_t* p = (const uint8_t*)w.p + row * (n / 2); const float* sc = w.scale + row * (n / 32);
+            for (int64_t i = c0; i < c1; i++) { const int64_t b = i / 32, j = i % 32; const uint8_t v = p[b * 16 + (j & 15)];
+                out[i - c0] = ((j < 16 ? (v & 15) : (v >> 4)) - 8) * sc[b]; }
+            break;
+        }
         default: { const int8_t* p = (const int8_t*)w.p + row * n; float sc = w.scale[row]; for (int64_t i = c0; i < c1; i++) out[i - c0] = p[i] * sc; }
     }
 }
@@ -145,6 +166,11 @@ W Model::tensor(const std::string& name, std::string& err, bool optional) {
         auto s = raw_.find(name + ".qscale");
         if (s == raw_.end() || s->second.dt != "F32") { err = "missing scale for " + name; return W(); }
         w.scale = (const float*)s->second.p;
+    } else if (r.dt == "I4") {
+        w.dt = I4;
+        auto s = raw_.find(name + ".qscale");
+        if (r.shape.size() != 2 || w.cols % 32 || s == raw_.end() || s->second.dt != "F32") { err = "bad 4-bit tensor " + name; return W(); }
+        w.scale = (const float*)s->second.p;
     } else { err = name + " has unsupported type " + r.dt; return W(); }
     w.p = r.p;
     if (r.shape.size() <= 1 && w.dt != F32) {  // small vectors: keep a float copy
@@ -173,7 +199,7 @@ std::string Model::load(const std::vector<std::string>& files, int ctx, const st
         for (auto& [name, e] : h) {
             if (ds + e.end > (uint64_t)sb.st_size) return "file truncated: " + path;
             const char* p = (const char*)m + ds + e.begin;
-            size_t al = e.dtype == "F32" ? 4 : (e.dtype == "I8" ? 1 : 2);
+            size_t al = e.dtype == "F32" ? 4 : (e.dtype == "I8" || e.dtype == "I4" ? 1 : 2);
             if ((uintptr_t)p % al) { copies_.emplace_back(p, p + (e.end - e.begin)); p = copies_.back().data(); }
             raw_[name] = {p, e.dtype, e.shape};
         }
@@ -332,6 +358,14 @@ void Model::linear(const float* x, int T, const W& w, const W* bias, float* y, i
         for (int64_t o = 0; o < out; o++)
             for (int t = 0; t < T; t++)
                 y[(size_t)t * out + o] = lmQ8Dot(wp + o * in, &q[(size_t)t * in], &qs[(size_t)t * (in / 32)], in) * w.scale[o] + (bias && bias->ok() ? ((const float*)bias->p)[o] : 0.f);
+    } else if (useQ4(w)) {
+        std::vector<int8_t> q((size_t)T * in); std::vector<float> qs((size_t)T * (in / 32));
+        for (int t = 0; t < T; t++) lmQ8Quant(x + (size_t)t * in, in, &q[(size_t)t * in], &qs[(size_t)t * (in / 32)]);
+        const uint8_t* wp = (const uint8_t*)w.p;
+#pragma omp parallel for schedule(static)
+        for (int64_t o = 0; o < out; o++)
+            for (int t = 0; t < T; t++)
+                y[(size_t)t * out + o] = lmQ4Dot(wp + o * (in / 2), w.scale + o * (in / 32), &q[(size_t)t * in], &qs[(size_t)t * (in / 32)], in) + (bias && bias->ok() ? ((const float*)bias->p)[o] : 0.f);
     } else {
 #pragma omp parallel for schedule(static)
     for (int64_t o = 0; o < out; o++)
@@ -575,6 +609,12 @@ std::string Model::run(const int* tokens, int n, int start, std::vector<float>* 
         const int8_t* wp = (const int8_t*)head_.p;
 #pragma omp parallel for schedule(static)
         for (int vI = 0; vI < c_.vocab; vI++) lg[vI] = lmQ8Dot(wp + (int64_t)vI * C, q.data(), qs.data(), C) * head_.scale[vI];
+    } else if (useQ4(head_)) {
+        std::vector<int8_t> q(C); std::vector<float> qs(C / 32);
+        lmQ8Quant(last.data(), C, q.data(), qs.data());
+        const uint8_t* wp = (const uint8_t*)head_.p;
+#pragma omp parallel for schedule(static)
+        for (int vI = 0; vI < c_.vocab; vI++) lg[vI] = lmQ4Dot(wp + (int64_t)vI * (C / 2), head_.scale + (int64_t)vI * (C / 32), q.data(), qs.data(), C);
     } else {
 #pragma omp parallel for schedule(static)
     for (int vI = 0; vI < c_.vocab; vI++) lg[vI] = rowDot(head_, vI, last.data());
@@ -876,7 +916,10 @@ float Model::trainStep(const int* tokens, const int* targets, int T, float lr, f
 }
 
 // ---------------------------------------------------------------- int8 compression
-std::string quantizeToInt8(const std::vector<std::string>& src, const std::string& dst) {
+std::string quantizeToInt8(const std::vector<std::string>& src, const std::string& dst) { return quantize(src, dst, 8); }
+
+std::string quantize(const std::vector<std::string>& src, const std::string& dst, int bits) {
+    if (bits != 8 && bits != 4) return "bits must be 8 or 4";
     struct Item { std::string name, dt; std::vector<int64_t> shape; const char* p; };
     std::vector<Item> items;
     std::vector<std::pair<void*, size_t>> maps;
@@ -899,14 +942,21 @@ std::string quantizeToInt8(const std::vector<std::string>& src, const std::strin
     // layout: 2-D -> I8 [r,c] + F32 scale [r]; others -> F32
     std::string header = "{";
     uint64_t off = 0;
-    struct Out { const Item* it; bool q; uint64_t o, n, so; };
+    struct Out { const Item* it; bool q; uint64_t o, n, so; bool q4; };
     std::vector<Out> outs;
     auto shp = [](const std::vector<int64_t>& s) { std::string r = "["; for (size_t i = 0; i < s.size(); i++) r += (i ? "," : "") + std::to_string(s[i]); return r + "]"; };
     for (auto& it : items) {
         uint64_t numel = 1; for (auto d : it.shape) numel *= d;
         bool q = it.shape.size() == 2;
-        Out o{&it, q, off, numel, 0};
-        if (q) {
+        Out o{&it, q, off, numel, 0, q && bits == 4 && it.shape[1] % 32 == 0};
+        if (o.q4) {
+            const uint64_t g = (uint64_t)it.shape[0] * (it.shape[1] / 32);
+            header += (header.size() > 1 ? "," : "") + std::string("\"") + it.name + "\":{\"dtype\":\"I4\",\"shape\":" + shp(it.shape) + ",\"data_offsets\":[" + std::to_string(off) + "," + std::to_string(off + numel / 2) + "]}";
+            off = (off + numel / 2 + 63) / 64 * 64;
+            o.so = off;
+            header += ",\"" + it.name + ".qscale\":{\"dtype\":\"F32\",\"shape\":[" + std::to_string(it.shape[0]) + "," + std::to_string(it.shape[1] / 32) + "],\"data_offsets\":[" + std::to_string(off) + "," + std::to_string(off + g * 4) + "]}";
+            off = (off + g * 4 + 63) / 64 * 64;
+        } else if (q) {
             header += (header.size() > 1 ? "," : "") + std::string("\"") + it.name + "\":{\"dtype\":\"I8\",\"shape\":" + shp(it.shape) + ",\"data_offsets\":[" + std::to_string(off) + "," + std::to_string(off + numel) + "]}";
             off = (off + numel + 63) / 64 * 64;
             o.so = off;
@@ -932,7 +982,38 @@ std::string quantizeToInt8(const std::vector<std::string>& src, const std::strin
         W w; w.p = it.p; w.dt = it.dt == "F32" ? F32 : it.dt == "F16" ? F16 : BF16;
         w.rows = o.q ? it.shape[0] : 1; w.cols = o.q ? it.shape[1] : (int64_t)o.n;
         padTo(o.o);
-        if (o.q) {
+        if (o.q4) {
+            // Per group of 32: the value with the largest size maps to -8, so the full 16 levels are used (as Q4_0).
+            const int64_t G = w.cols / 32;
+            std::vector<float> row(w.cols), scales((size_t)w.rows * G);
+            std::vector<uint8_t> qrow(w.cols / 2);
+            for (int64_t r = 0; r < w.rows && ok; r++) {
+                rowGet(w, r, 0, w.cols, row.data());
+                for (int64_t b = 0; b < G; b++) {
+                    const float* x = &row[b * 32];
+                    float mx = 0.f, amax = 0.f;
+                    for (int j = 0; j < 32; j++) if (std::fabs(x[j]) > amax) { amax = std::fabs(x[j]); mx = x[j]; }
+                    // Try a few scales near that one and keep the one with the smallest squared error.
+                    float d = mx / -8.f, best = 1e30f;
+                    for (float fct : {1.f, .97f, .94f, .91f, .88f, 1.03f}) {
+                        const float dd = mx / -8.f * fct, iid = dd != 0.f ? 1.f / dd : 0.f;
+                        float e = 0.f;
+                        for (int j = 0; j < 32; j++) { const float qv = (float)(std::min(15, std::max(0, (int)std::lround(x[j] * iid) + 8)) - 8) * dd - x[j]; e += qv * qv; }
+                        if (e < best) { best = e; d = dd; }
+                    }
+                    const float id = d != 0.f ? 1.f / d : 0.f;
+                    scales[(size_t)r * G + b] = d;
+                    for (int j = 0; j < 16; j++) {
+                        const int lo = std::min(15, std::max(0, (int)std::lround(x[j] * id) + 8));
+                        const int hi = std::min(15, std::max(0, (int)std::lround(x[j + 16] * id) + 8));
+                        qrow[b * 16 + j] = (uint8_t)(lo | (hi << 4));
+                    }
+                }
+                ok = fwrite(qrow.data(), 1, qrow.size(), f) == qrow.size();
+            }
+            padTo(o.so);
+            ok = ok && fwrite(scales.data(), 4, scales.size(), f) == scales.size();
+        } else if (o.q) {
             std::vector<float> row(w.cols), scales(w.rows);
             std::vector<int8_t> qrow(w.cols);
             for (int64_t r = 0; r < w.rows && ok; r++) {

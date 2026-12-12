@@ -1,0 +1,16 @@
+[
+ {"text": "The sky is blue because of Rayleigh scattering.", "status": "none"},
+ {"text": "<tool_call>\n{\"name\": \"web_search\", \"arguments\": {\"query\": \"Super Bowl winner latest\"}}\n</tool_call>", "status": "ok", "query": "Super Bowl winner latest"},
+ {"text": "Let me check.\n<tool_call>\n{\"name\": \"web_search\", \"arguments\": {\"query\": \"  bitcoin   price\\ntoday \"}}\n</tool_call>", "status": "ok", "query": "bitcoin price today"},
+ {"text": "<tool_call>\n{\"name\": \"web_search\", \"arguments\": {\"query\": \"weather Paris\"}}", "status": "ok", "query": "weather Paris"},
+ {"text": "<tool_call>\n{\"name\": \"web_search\", \"arguments\": \"{\\\"query\\\": \\\"nested string args\\\"}\"}\n</tool_call>", "status": "ok", "query": "nested string args"},
+ {"text": "{\"name\": \"web_search\", \"arguments\": {\"query\": \"no tags\"}}", "status": "ok", "query": "no tags"},
+ {"text": "<tool_call>\n<function=web_search>\n<parameter=query>\nlatest iPhone release\n</parameter>\n</function>\n</tool_call>", "status": "ok", "query": "latest iPhone release"},
+ {"text": "<tool_call>\n{\"name\": \"web_search\", \"arguments\": {\"query\": \"a {brace} in \\\"quotes\\\"\"}}\n</tool_call>", "status": "ok", "query": "a {brace} in \"quotes\""},
+ {"text": "<tool_call>\n{\"name\": \"web_search\", \"arguments\": {\"query\": \"cut off", "status": "bad"},
+ {"text": "<tool_call>\n{\"name\": \"send_email\", \"arguments\": {\"to\": \"x\"}}\n</tool_call>", "status": "bad"},
+ {"text": "<tool_call>\n{\"name\": \"web_search\", \"arguments\": {\"query\": \"   \"}}\n</tool_call>", "status": "bad"},
+ {"text": "<tool_call>\n{\"name\": \"web_search\", \"arguments\": {\"q\": \"wrong key\"}}\n</tool_call>", "status": "bad"},
+ {"text": "<tool_call>\nweb_search(\"plain call\")\n</tool_call>", "status": "bad"},
+ {"text": "<tool_call>\n<function=run_shell>\n<parameter=query>\nrm -rf\n</parameter>\n</function>\n</tool_call>", "status": "bad"}
+]
