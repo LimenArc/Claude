@@ -97,24 +97,32 @@ object ToolCalls {
 
     private const val UA = "Mozilla/5.0 (Linux; Android 15; SM-F966U) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36"
 
-    /** Blocking; call off the main thread. DuckDuckGo first, then its lite page, then Wikipedia. */
+    /**
+     * Blocking; call off the main thread. Web results from DuckDuckGo (its HTML page, then its lite page) plus headlines
+     * from Google News' public RSS feed, so recent events show up even when a web page hasn't caught up; Wikipedia if
+     * both come back empty. None of these needs an account or key.
+     */
     fun search(query: String, max: Int = 5): Result {
         val errs = ArrayList<String>()
-        for ((name, fetch) in listOf<Pair<String, () -> List<Hit>>>(
-            "DuckDuckGo" to { ddgHtml(query) }, "DuckDuckGo" to { ddgLite(query) }, "Wikipedia" to { wikipedia(query) })) {
-            try {
-                val hits = fetch().filter { it.title.isNotBlank() }.distinctBy { it.url }.take(max)
-                if (hits.isNotEmpty()) return Result(query, name, hits)
-                errs += "$name: no results"
-            } catch (t: Throwable) { errs += "$name: ${t.message ?: t.javaClass.simpleName}" }
-        }
+        fun tryGet(name: String, f: () -> List<Hit>): List<Hit> = try {
+            f().filter { it.title.isNotBlank() }.also { if (it.isEmpty()) errs += "$name: no results" }
+        } catch (t: Throwable) { errs += "$name: ${t.message ?: t.javaClass.simpleName}"; emptyList() }
+        var web = tryGet("DuckDuckGo") { ddgHtml(query) }
+        if (web.isEmpty()) web = tryGet("DuckDuckGo lite") { ddgLite(query) }
+        val news = tryGet("Google News") { googleNews(query) }
+        val hits = (web.take(max - minOf(2, news.size)) + news.take(max)).distinctBy { it.url }.take(max)
+        val src = listOfNotNull("DuckDuckGo".takeIf { web.isNotEmpty() }, "Google News".takeIf { news.isNotEmpty() }).joinToString(" and ")
+        if (hits.isNotEmpty()) return Result(query, src, hits)
+        val wiki = tryGet("Wikipedia") { wikipedia(query) }
+        if (wiki.isNotEmpty()) return Result(query, "Wikipedia", wiki.take(max))
         return Result(query, "", emptyList(), errs.joinToString("; "))
     }
 
-    private fun http(url: String, post: String? = null): String {
+    private fun http(url: String, post: String? = null, ua: String = UA): String {
         val c = URL(url).openConnection() as HttpURLConnection
         c.connectTimeout = 8000; c.readTimeout = 10000; c.instanceFollowRedirects = true
-        c.setRequestProperty("User-Agent", UA); c.setRequestProperty("Accept-Language", "en-US,en;q=0.8")
+        c.setRequestProperty("User-Agent", ua); c.setRequestProperty("Accept-Language", "en-US,en;q=0.8")
+        c.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
         if (post != null) {
             c.requestMethod = "POST"; c.doOutput = true
             c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
@@ -128,7 +136,8 @@ object ToolCalls {
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
     private fun ddgHtml(q: String): List<Hit> {
-        val page = http("https://html.duckduckgo.com/html/", "q=${enc(q)}&kl=us-en")
+        val page = runCatching { http("https://html.duckduckgo.com/html/?q=${enc(q)}&kl=us-en") }.getOrNull()
+            ?: http("https://html.duckduckgo.com/html/", "q=${enc(q)}&kl=us-en")
         if (page.contains("anomaly-modal") || page.contains("challenge-form")) throw IllegalStateException("asked for a check")
         val links = Regex("""<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>""", RegexOption.DOT_MATCHES_ALL).findAll(page).toList()
         val snips = Regex("""class="result__snippet"[^>]*>(.*?)</(?:a|div|td)>""", RegexOption.DOT_MATCHES_ALL).findAll(page).map { text(it.groupValues[1]) }.toList()
@@ -144,12 +153,28 @@ object ToolCalls {
     }
 
     private fun wikipedia(q: String): List<Hit> {
-        val o = JSONObject(http("https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit=4&srsearch=${enc(q)}"))
+        val o = JSONObject(http("https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit=4&srsearch=${enc(q)}",
+            ua = "FoldLab/1.0 (personal on-device assistant)"))
         val a = o.optJSONObject("query")?.optJSONArray("search") ?: JSONArray()
         return List(a.length()) { a.getJSONObject(it) }.map { r ->
             val t = r.optString("title")
             Hit(t, "https://en.wikipedia.org/wiki/" + enc(t.replace(' ', '_')).replace("%2F", "/"), text(r.optString("snippet")))
         }
+    }
+
+    /** Headlines with their site and date, newest news first (public RSS, no key). */
+    private fun googleNews(q: String): List<Hit> {
+        val x = http("https://news.google.com/rss/search?q=${enc(q)}&hl=en-US&gl=US&ceid=US:en", ua = "FoldLab/1.0 (personal on-device assistant)")
+        return Regex("""<item>(.*?)</item>""", RegexOption.DOT_MATCHES_ALL).findAll(x).take(6).mapNotNull { m ->
+            val item = m.groupValues[1]
+            fun tag(n: String) = Regex("""<$n[^>]*>(.*?)</$n>""", RegexOption.DOT_MATCHES_ALL).find(item)?.groupValues?.get(1)
+                ?.removePrefix("<![CDATA[")?.removeSuffix("]]>")
+            val title = tag("title")?.let { t -> text(t) } ?: return@mapNotNull null
+            val src = tag("source")?.let { t -> text(t) } ?: ""
+            val date = tag("pubDate")?.let { d -> d.substringBefore(" 00:").substringBeforeLast(":").substringBeforeLast(" ").trim() } ?: ""
+            val link = tag("link")?.trim() ?: return@mapNotNull null
+            Hit(title.removeSuffix(" - $src"), link, listOf(src, date).filter { it.isNotEmpty() }.joinToString(", "))
+        }.toList()
     }
 
     /** DuckDuckGo wraps links as //duckduckgo.com/l/?uddg=<real url>; ads go through y.js and are dropped. */
@@ -176,9 +201,12 @@ object ToolCalls {
         fun safe(s: String, n: Int) = s.take(n).replace("<", "‹").replace(">", "›").replace("|", "¦")
         if (r.hits.isEmpty()) return "No results for \"${safe(r.query, 120)}\" (search failed: ${safe(r.error ?: "unknown", 160)})."
         return r.hits.mapIndexed { i, h ->
-            "${i + 1}. ${safe(h.title, 120)} - ${safe(host(h.url), 60)}\n${safe(h.snippet, 320)}"
+            "${i + 1}. ${safe(h.title, 140)} - ${safe(site(h), 60)}\n${safe(h.snippet, 240)}"
         }.joinToString("\n")
     }
+
+    /** The site a hit came from; Google News links all point at news.google.com, so use the paper's name it lists. */
+    fun site(h: Hit): String = host(h.url).let { if (it == "news.google.com") h.snippet.substringBefore(",").ifBlank { "news" } else it }
 
     fun host(url: String): String = runCatching { URL(url).host.removePrefix("www.") }.getOrDefault(url)
 }
