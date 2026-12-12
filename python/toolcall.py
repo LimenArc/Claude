@@ -1,6 +1,16 @@
 """Reads a web_search call out of a model's reply, the same way the app does (ToolCalls.kt). Shared test cases: toolcall_cases.json."""
 import json, re
 
+# Questions about what's true now. The 4B model answers some of these from memory (wrongly) instead of searching,
+# so the app starts its reply with the opening of a search call and lets the model write the query.
+LEAD = "<tool_call>\n<function=web_search>\n<parameter=query>\n"
+RECENT = re.compile(r"\b(latest|newest|most recent|recent(ly)?|current(ly)?|now|nowadays|today|tonight|yesterday|tomorrow|"
+                    r"this (week|weekend|month|year|season)|last (night|week|weekend)|news|headlines?|weather|forecast|"
+                    r"scores?|standings|stock price|price of|exchange rate|who won|still alive|20(2[5-9]|[3-9]\d))\b", re.I)
+
+def wants_search(question):
+    return bool(RECENT.search(question))
+
 def parse(text):
     """Returns ("none", None) when the reply has no tool call, ("ok", query) for a valid call, ("bad", None) for a broken one."""
     i = text.find("<tool_call>")
@@ -55,4 +65,8 @@ if __name__ == "__main__":
         got = list(parse(c["text"]))
         if got != [c["status"], c.get("query")]: bad += 1; print("FAIL", c, got)
     print(f"{len(cases) - bad}/{len(cases)} tool-call cases pass")
+    wc = json.load(open(os.path.join(os.path.dirname(__file__), "wants_search_cases.json")))
+    for c in wc:
+        if wants_search(c["q"]) != c["search"]: bad += 1; print("FAIL wants_search", c)
+    print(f"{len(wc)} wants-search cases checked")
     sys.exit(1 if bad else 0)

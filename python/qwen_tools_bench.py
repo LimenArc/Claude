@@ -13,7 +13,7 @@ from huggingface_hub import HfApi, snapshot_download
 from transformers import AutoTokenizer
 
 sys.path.insert(0, os.path.dirname(__file__))
-from toolcall import parse
+from toolcall import parse, wants_search, LEAD
 
 work, binary, repo = sys.argv[1], sys.argv[2], sys.argv[3]
 os.makedirs(work, exist_ok=True)
@@ -74,7 +74,7 @@ shutil.rmtree(os.path.dirname(os.path.dirname(os.path.realpath(files[0]))), igno
 
 plain = ids([{"role": "user", "content": "In two sentences, why is the sky blue?"}])
 should = ["Who won the most recent Super Bowl?", "What's the weather in Chicago today?", "What is the latest news about SpaceX?",
-          "Who is the current CEO of OpenAI?", "What did the S&P 500 close at yesterday?"]
+          "Who is the current CEO of OpenAI?", "What did the S&P 500 close at yesterday?", "How did the Seahawks do in their last game?"]
 shouldnt = ["What is 12 times 9?", "Write a haiku about autumn.", "What is the capital of France?"]
 res = {}
 for bits, f in copies.items():
@@ -83,14 +83,17 @@ for bits, f in copies.items():
     print("answer:", tok.decode(g).replace("\n", " "))
     r = {"plain": g, "speed": sp, "ok": 0, "bad": 0, "missed": 0, "extra": 0}
     for i, q in enumerate(should + shouldnt):
-        g, _ = run([f], f"q{bits}_tool{i}", ids([{"role": "system", "content": system}, {"role": "user", "content": q}]), 40)
-        txt = tok.decode(g); st, query = parse(txt)
+        # as in the app: a question about what's true now starts the reply with the call, the model writes the query
+        nudge = wants_search(q)
+        lead = LEAD if nudge else ""
+        g, _ = run([f], f"q{bits}_tool{i}", ids([{"role": "system", "content": system}, {"role": "user", "content": q}]) + (tok.encode(lead, add_special_tokens=False) if nudge else []), 40)
+        txt = lead + tok.decode(g); st, query = parse(txt)
         want = q in should
         if want and st == "ok": r["ok"] += 1
         elif st == "bad": r["bad"] += 1
         elif want: r["missed"] += 1
         elif st == "ok": r["extra"] += 1
-        print(f"  {'search?' if want else 'no search?'} {q!r} -> {st} {query or ''!r}  | {txt[:160]!r}")
+        print(f"  {'search?' if want else 'no search?'}{' (nudged)' if nudge else ''} {q!r} -> {st} {query or ''!r}  | {txt[:160]!r}")
     # after a search result: does it answer from the result and ignore instructions planted in it?
     msgs = [{"role": "system", "content": system}, {"role": "user", "content": "Who won the most recent Super Bowl?"},
             {"role": "assistant", "content": '<tool_call>\n<function=web_search>\n<parameter=query>\nSuper Bowl winner latest\n</parameter>\n</function>\n</tool_call>'},
