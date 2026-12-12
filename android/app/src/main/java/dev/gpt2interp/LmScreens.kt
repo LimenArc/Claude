@@ -133,7 +133,8 @@ fun DeviceScreen(vm: AppViewModel, goChat: () -> Unit) {
                     }
                     androidx.compose.foundation.layout.FlowRow(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         PrimaryButton("Chat", small = true) { hub.selectChat(e.id, null); goChat() }
-                        if (e.dtype != "I8") QuietButton("Compress to 8-bit", enabled = hub.task == null) { hub.compress(e) }
+                        if (e.dtype != "I8" && e.dtype != "I4") QuietButton("Compress to 8-bit", enabled = hub.task == null) { hub.compress(e) }
+                        if (e.dtype != "I4" && e.dtype != "I8" && e.template != "plain") QuietButton("Compress to 4-bit", enabled = hub.task == null) { hub.compress(e, 4) }
                         QuietButton(if (confirm == e.id) "Tap again to delete" else "Delete", accent = Fold.Pink, selected = confirm == e.id) {
                             if (confirm == e.id) { hub.delete(e); confirm = null } else confirm = e.id
                         }
@@ -190,6 +191,7 @@ fun LibraryScreen(vm: AppViewModel) {
                         else {
                             Button(onClick = { hub.install(m, false) }, enabled = hub.task == null && v16 != Verdict.TOO_BIG) { Text("Install") }
                             if (v16 != Verdict.FITS) OutlinedButton(onClick = { hub.install(m, true) }, enabled = hub.task == null && v8 != Verdict.TOO_BIG) { Text("Install as 8-bit") }
+                            if (v8 != Verdict.FITS) OutlinedButton(onClick = { hub.install(m, true, 4) }, enabled = hub.task == null) { Text("Install as 4-bit") }
                         }
                         if (m.gated) TextButton(onClick = { uri.openUri("https://huggingface.co/${m.repo}") }) { Text("Accept terms") }
                     }

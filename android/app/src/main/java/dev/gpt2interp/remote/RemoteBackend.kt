@@ -70,7 +70,9 @@ data class Vitals(val appRamMb: Int, val freeRamMb: Int, val totalRamMb: Int, va
 
 data class ChatPiece(val text: String, val p: Float, val nearMisses: List<Scored>, val concept: String?,
                      /** The neural web for this word (engine trace), already as JSON for the page. */
-                     val web: org.json.JSONObject? = null)
+                     val web: org.json.JSONObject? = null,
+                     /** A web search instead of a word: {"q": query, "note": done line or absent while it runs}. */
+                     val tool: org.json.JSONObject? = null)
 
 data class Dial(val id: String, val left: String, val right: String)
 data class Concept(val id: String, val emoji: String, val label: String)

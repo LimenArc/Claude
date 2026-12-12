@@ -41,7 +41,9 @@ fun isQwen35(arch: String) = arch.startsWith("Qwen3_5")
 data class TokInfo(val text: String, val p: Float, val alts: List<Pair<String, Float>>, val trace: TokenTrace? = null)
 data class PeekTok(val text: String, val concept: Int)
 data class ChatMsg(val user: Boolean, val thinking: String, val text: String, val stats: String = "", val done: Boolean = true,
-                   val label: String = "", val tokens: List<TokInfo> = emptyList(), val peek: List<PeekTok> = emptyList())
+                   val label: String = "", val tokens: List<TokInfo> = emptyList(), val peek: List<PeekTok> = emptyList(),
+                   /** Web searches made for this reply, one line each ("Searched the web for …"). */
+                   val tools: List<String> = emptyList())
 /** One part of the model switched off: [part] 1 = attention, 2 = MLP, 3 = whole layer; [head] >= 0 = one attention head. */
 data class Knock(val layer: Int, val part: Int, val head: Int = -1) {
     val label: String get() = when {
@@ -329,28 +331,30 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         }
     }
 
-    /** Rewrites a model in 8-bit (about half the size) when it does not fit at 16-bit. */
-    fun compress(e: ModelEntry) {
-        if (taskJob?.isActive == true || e.dtype == "I8") return
+    /** Rewrites a model in 8-bit (about half the size) or 4-bit (about a third) when it does not fit at 16-bit. */
+    fun compress(e: ModelEntry, bits: Int = 8) {
+        if (taskJob?.isActive == true || e.dtype == (if (bits == 4) "I4" else "I8") || e.dtype == "I4") return
         taskJob = scope.launch {
             taskError = null
-            try { compressNow(e) } catch (x: CancellationException) { throw x } catch (x: Exception) { taskError = "Compression failed: ${x.message}" } finally { task = null; refreshInstalled() }
+            try { compressNow(e, bits) } catch (x: CancellationException) { throw x } catch (x: Exception) { taskError = "Compression failed: ${x.message}" } finally { task = null; refreshInstalled() }
         }
     }
 
     /** The 8-bit rewrite itself; the model is only listed (meta.json) once it is done, so the 16-bit copy is never loaded by mistake. */
-    private suspend fun compressNow(e: ModelEntry) {
+    private suspend fun compressNow(e: ModelEntry, bits: Int = 8) {
         val d = e.dir(modelsDir)
-        val need = (e.params * 1.05).toLong() + 200_000_000L
+        val need = (e.params * Estimator.bytesPerParam(if (bits == 4) "I4" else "I8")).toLong() + 200_000_000L
         require(modelsDir.apply { mkdirs() }.usableSpace > need) { "Not enough free storage to compress (needs ${Estimator.gb(need)})." }
-        task = TaskState("Compressing ${e.label} to 8-bit (one time, a few minutes)…")
+        task = TaskState("Compressing ${e.label} to $bits-bit (one time, a few minutes)…")
+        val out = "model-q$bits.safetensors"
         lock.withLock {
             if (loadedEntry?.id == e.id) unload()
-            val err = withContext(Dispatchers.IO) { Native.lmQuantize(e.files.map { File(d, it).absolutePath }.toTypedArray(), File(d, "model-q8.safetensors").absolutePath) }
+            val err = withContext(Dispatchers.IO) { Native.lmQuantizeBits(e.files.map { File(d, it).absolutePath }.toTypedArray(), File(d, out).absolutePath, bits) }
             require(err.isEmpty()) { err }
         }
-        e.files.forEach { File(d, it).delete() }
-        File(d, "meta.json").writeText(e.copy(files = listOf("model-q8.safetensors"), dtype = "I8", label = e.label.removeSuffix(" (8-bit)") + " (8-bit)").toJson().toString())
+        e.files.filter { it != out }.forEach { File(d, it).delete() }
+        val base = e.label.removeSuffix(" (8-bit)").removeSuffix(" (4-bit)")
+        File(d, "meta.json").writeText(e.copy(files = listOf(out), dtype = if (bits == 4) "I4" else "I8", label = "$base ($bits-bit)").toJson().toString())
         refreshInstalled()
         if (pendingDefault == e.id) { pendingDefault = null; selectChat(e.id, null) }
     }
@@ -394,8 +398,18 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         }
     }
 
+    /** One downloaded 16-bit shard to 4-bit, then the 16-bit shard is deleted. */
+    private suspend fun compressShard(m: RemoteModel, d: File, name: String, out: String) {
+        task = TaskState("Compressing ${m.repo.substringAfter('/')} to 4-bit: $name…", task?.progress)
+        val tmp = File(d, "$out.part")
+        val err = withContext(Dispatchers.IO) { Native.lmQuantizeBits(arrayOf(File(d, name).absolutePath), tmp.absolutePath, 4) }
+        require(err.isEmpty()) { err }
+        require(tmp.renameTo(File(d, out))) { "Could not save $out." }
+        File(d, name).delete()
+    }
+
     /** Downloads config, tokenizer and weights of a supported model (resumable, SHA-256 checked), optionally compressing to 8-bit. */
-    fun install(m: RemoteModel, compressAfter: Boolean) {
+    fun install(m: RemoteModel, compressAfter: Boolean, bits: Int = 8) {
         if (taskJob?.isActive == true) return
         taskJob = scope.launch {
             taskError = null
@@ -418,8 +432,13 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                 val weights = files.filter { f -> f.getString("rfilename").let { it.endsWith(".safetensors") && !it.contains("/") } }
                 require(weights.isNotEmpty()) { "No .safetensors weights in this repository." }
                 val total = weights.sumOf { it.optLong("size", 0L) }
-                val extra = if (compressAfter) total / 2 else 0L
-                require(modelsDir.apply { mkdirs() }.usableSpace > total + extra + 300_000_000L) { "Not enough free storage: needs about ${Estimator.gb(total + extra)}." }
+                // 4-bit: each shard is compressed as soon as it arrives and the 16-bit shard deleted, so a 9B model
+                // never needs its full 16-bit size on the phone at once.
+                val shardWise = compressAfter && bits == 4
+                val biggest = weights.maxOf { it.optLong("size", 0L) }
+                val needSpace = if (shardWise) biggest + (total * 0.33).toLong() else total + (if (compressAfter) total / 2 else 0L)
+                require(modelsDir.apply { mkdirs() }.usableSpace > needSpace + 300_000_000L) { "Not enough free storage: needs about ${Estimator.gb(needSpace)}." }
+                fun q4Name(n: String) = n.removeSuffix(".safetensors") + "-q4.safetensors"
                 File(d, "tokenizer.json").writeText(tokJson)
                 File(d, "config.json").writeText(config.toString())
                 var done = 0L
@@ -428,7 +447,9 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                     val size = f.optLong("size", 0L)
                     val sha = f.optJSONObject("lfs")?.optString("sha256")
                     val final = File(d, name)
-                    if (final.length() == size) { done += size; continue }
+                    if (shardWise && File(d, q4Name(name)).length() > 0 && !final.exists()) { done += size; continue }
+                    if (final.length() == size && !shardWise) { done += size; continue }
+                    if (final.length() == size) { done += size; compressShard(m, d, name, q4Name(name)); continue }
                     val part = File(d, "$name.part")
                     ModelFiles.download(part, url(name), size, hfToken) { task = TaskState("Downloading ${m.repo} (${Estimator.gb(done + it)} of ${Estimator.gb(total)})", (done + it).toFloat() / total, done + it, total) }
                     if (sha != null) {
@@ -437,6 +458,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                     }
                     part.renameTo(final)
                     done += size
+                    if (shardWise) compressShard(m, d, name, q4Name(name))
                 }
                 val template = when {
                     tok.idOf("<|im_start|>") != null -> "chatml"
@@ -451,7 +473,13 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                     .copy(sizes = weights.map { it.optLong("size", 0L) }, sha = weights.map { it.optJSONObject("lfs")?.optString("sha256") ?: "" }
                         .takeIf { l -> l.all { it.isNotEmpty() } } ?: emptyList())
                 prefs.edit().putStringSet("verified", prefs.getStringSet("verified", emptySet())!! + id).apply()
-                if (compressAfter) compressNow(entry) else {
+                if (shardWise) {
+                    val e4 = entry.copy(files = weights.map { q4Name(it.getString("rfilename")) }, dtype = "I4",
+                        label = entry.label + " (4-bit)", sizes = emptyList(), sha = emptyList())
+                    File(d, "meta.json").writeText(e4.toJson().toString())
+                    refreshInstalled()
+                    if (pendingDefault == id) { pendingDefault = null; selectChat(id, null) }
+                } else if (compressAfter) compressNow(entry, bits) else {
                     File(d, "meta.json").writeText(entry.toJson().toString())
                     refreshInstalled()
                 }
@@ -509,7 +537,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
 
     private suspend fun unload() {
         engine?.destroy(); engine = null; tok = null; loadedEntry = null; loraAgent = null
-        convTokens.clear(); kvLen = 0
+        convTokens.clear(); kvLen = 0; guestKv = null
     }
 
     private suspend fun loadTokenizer(e: ModelEntry): TextTokenizer = withContext(Dispatchers.IO) {
@@ -615,6 +643,9 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
     val history = mutableStateListOf<Pair<String, String>>()   // id to title, newest first
     private val convTokens = ArrayList<Int>()
     private var kvLen = 0
+    /** What the engine's cache holds after the last guest reply, so the next guest message only reads its new words. */
+    private var guestKv: List<Int>? = null
+    private var guestKvKey = ""
     private var chatJob: Job? = null
 
     fun chatEntry(): ModelEntry? = installed.firstOrNull { it.id == chatModelId } ?: installed.firstOrNull()
@@ -631,13 +662,31 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
     val speaker by lazy { Speaker(app) }
     val speaking: Boolean get() = speaker.speaking
     var speakOn by mutableStateOf(prefs.getBoolean("speak", true)); private set
+    // ================================================================ web search: the chat model's one tool
+    var webSearchOn by mutableStateOf(prefs.getBoolean("web_search", true)); private set
+    fun toggleWebSearch() { webSearchOn = !webSearchOn; prefs.edit().putBoolean("web_search", webSearchOn).apply() }
+    /** Qwen3 / Qwen3.5 chat models are trained to call tools; GPT-2 and the small base models aren't. */
+    fun canSearch(e: ModelEntry?) = e != null && e.template == "chatml" && e.think
+    private val toolTemplate by lazy { app.assets.open("tools/web_search_system.txt").bufferedReader().readText() }
+    private fun withTools(e: ModelEntry, system: String?): String? =
+        if (webSearchOn && canSearch(e)) listOfNotNull(system?.takeIf { it.isNotBlank() }, ToolCalls.systemPrompt(toolTemplate)).joinToString("\n\n") else system
+    /** What one search turns into for the model: the result turn plus the start of its next answer. */
+    private fun toolTurn(e: ModelEntry, result: String, think: Boolean): String {
+        val off = if (e.think && !think) "<think>\n\n</think>\n\n" else if (e.think && e.hybrid) "<think>\n" else ""
+        return "\n<|im_start|>user\n<tool_response>\n$result\n</tool_response><|im_end|>\n<|im_start|>assistant\n$off"
+    }
+    private suspend fun runSearch(q: String): ToolCalls.Result = withContext(Dispatchers.IO) { ToolCalls.search(q) }
+    private fun searchNote(r: ToolCalls.Result) =
+        if (r.hits.isEmpty()) "Searched the web for \u201C${r.query}\u201D: nothing came back"
+        else "Searched the web for \u201C${r.query}\u201D: ${r.hits.size} results from ${r.source} (" + r.hits.take(3).joinToString(", ") { ToolCalls.host(it.url) } + ")"
+
     fun toggleSpeak() { speakOn = !speakOn; prefs.edit().putBoolean("speak", speakOn).apply(); if (!speakOn) speaker.stop() }
     fun stopSpeaking() { speaker.stop() }
 
     fun newChat() {
         if (chatBusy) return
         speaker.stop()
-        chatMessages.clear(); convTokens.clear(); kvLen = 0; liveBrain = null
+        chatMessages.clear(); convTokens.clear(); kvLen = 0; guestKv = null; liveBrain = null
         liveTrace = null; replyTraces.clear(); speedHistory.clear()
         chatId = "chat-" + System.currentTimeMillis()
     }
@@ -651,6 +700,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         o.put("title", chatMessages.firstOrNull { it.user }?.text?.take(60) ?: "Chat")
         o.put("messages", JSONArray(chatMessages.filter { it.done }.map { m ->
             JSONObject().put("user", m.user).put("thinking", m.thinking).put("text", m.text).put("label", m.label).put("stats", m.stats)
+                .put("tools", JSONArray(m.tools))
         }))
         File(chatDir(), "$chatId.json").writeText(o.toString())
         refreshHistory()
@@ -668,10 +718,11 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         val o = runCatching { JSONObject(File(chatDir(), "$id.json").readText()) }.getOrNull() ?: return
         chatModelId = o.optString("model").ifEmpty { null }
         chatAgentId = o.optString("agent").ifEmpty { null }.takeIf { it != "null" }
-        chatMessages.clear(); convTokens.clear(); kvLen = 0
+        chatMessages.clear(); convTokens.clear(); kvLen = 0; guestKv = null
         val a = o.getJSONArray("messages")
         for (i in 0 until a.length()) a.getJSONObject(i).let {
-            chatMessages += ChatMsg(it.getBoolean("user"), it.optString("thinking"), it.optString("text"), it.optString("stats"), true, it.optString("label"))
+            chatMessages += ChatMsg(it.getBoolean("user"), it.optString("thinking"), it.optString("text"), it.optString("stats"), true, it.optString("label"),
+                tools = it.optJSONArray("tools")?.let { a -> List(a.length()) { k -> a.getString(k) } } ?: emptyList())
         }
         chatId = id
     }
@@ -714,7 +765,10 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
     /** Generates one reply; streams it into chatMessages[index]. Returns generated ids. */
     private suspend fun generate(e: ModelEntry, eng: LmEngine, t: TextTokenizer, prompt: IntArray, start: Int, index: Int, label: String,
                                  think: Boolean, maxNew: Int, brain: Boolean,
-                                 guest: GuestSink? = null, prefix: List<Int> = emptyList()): List<Int> {
+                                 guest: GuestSink? = null, prefix: List<Int> = emptyList(),
+                                 tools: Boolean = false, toolNotes: List<String> = emptyList()): List<Int> {
+        guest?.sent = ""
+        if (guest == null) guestKv = null
         val stops = (e.eos + listOfNotNull(endToken(e, t))).toSet()
         val gen = ArrayList<Int>()
         val conf = ArrayList<TokInfo>()
@@ -733,10 +787,18 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
             val rate = gen.size / maxOf(s, 1e-3)
             liveSpeed = rate.toFloat()
             if (guest != null) { guest.tokensPerSecond = rate.toFloat(); return }
-            val (th, ans) = splitThinking((if (think && e.hybrid) "<think>" else "") + t.decode(gen.toIntArray()))
+            val (th, full) = splitThinking((if (think && e.hybrid) "<think>" else "") + t.decode(gen.toIntArray()))
+            val ans = if (tools) ToolCalls.visible(full).trimEnd() else full
             if (voice) speaker.feed(ans, done)
+            // the words of a tool call aren't part of the answer: leave them out of the word-by-word view too
+            var shown = if (wantConf) conf.toList() else emptyList()
+            if (tools && ans.length < full.length && shown.isNotEmpty()) {
+                var cut = full.length - ans.length; var n = shown.size
+                while (n > 0 && cut > 0) { cut -= shown[n - 1].text.length; n-- }
+                shown = shown.subList(0, n)
+            }
             chatMessages[index] = ChatMsg(false, th, ans, "${gen.size} tokens · %.1f tok/s · prompt %.0f ms".format(gen.size / maxOf(s, 1e-3), prefillMs),
-                done, label, if (wantConf) conf.toList() else emptyList(), peekToks.toList())
+                done, label, shown, peekToks.toList().take(shown.size.takeIf { tools } ?: peekToks.size), toolNotes)
         }
         eng.capture(brain)
         // The neural web: trace every word (layer sizes, busiest neurons, attention) and attribute it to layers.
@@ -784,17 +846,19 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
             show(false)
             logits = eng.forward(intArrayOf(next), pos++)
             contextUsed = pos
+            val callDone = tools && ToolCalls.finished(t.decode(gen.toIntArray()))
             snap()
             grab(next)
             if (kitNow != null) peekToks += PeekTok(t.tokenText(next), kitNow.classify(eng.lastResid()))
             if (guest != null) {
                 // Decode the whole reply so far and send only the new part, so multi-byte characters split across tokens arrive whole.
-                val text = t.decode(gen.toIntArray())
-                val piece = if (text.startsWith(guest.sent)) text.substring(guest.sent.length) else t.tokenText(next)
+                val text = t.decode(gen.toIntArray()).let { if (tools) ToolCalls.visible(it) else it }
+                val piece = if (text.startsWith(guest.sent)) text.substring(guest.sent.length) else if (tools) "" else t.tokenText(next)
                 guest.sent = text
                 val c = if (kitNow != null) peekToks.last().concept else -1
-                guest.emit(piece, conf.last(), c, tr)
+                if (piece.isNotEmpty() || !tools) guest.emit(piece, conf.last(), c, tr)
             }
+            if (callDone) break
         }
         show(true)
         return gen
@@ -837,23 +901,58 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                     applyKnocks(e, eng, if (koCompare) emptyList() else ko)
                     val system = systemPrompt.takeIf { it.isNotBlank() && devMode } ?: agent?.persona
                     val think = e.think && chatThink
-                    if (compareBase && agent != null) { convTokens.clear(); kvLen = 0 }
+                    val useTools = webSearchOn && canSearch(e) && !(compareBase && agent != null)
+                    val sysMain = if (useTools) withTools(e, system) else system
+                    if (compareBase && agent != null) { convTokens.clear(); kvLen = 0; guestKv = null }
                     if (convTokens.isEmpty() && chatMessages.isNotEmpty() && !(compareBase && agent != null)) {
-                        convTokens.addAll(rebuildTranscript(e, t, system, think)); kvLen = 0
+                        convTokens.addAll(rebuildTranscript(e, t, sysMain, think)); kvLen = 0
                     }
                     chatMessages += ChatMsg(true, "", msg)
-                    val ids = t.encode(turnText(e, convTokens.isEmpty(), system, msg, think))
-                    if (convTokens.size + ids.size + 256 > eng.ctx) { convTokens.clear(); kvLen = 0 }
-                    val prompt = if (convTokens.isEmpty()) t.encode(turnText(e, true, system, msg, think)) else ids
+                    val ids = t.encode(turnText(e, convTokens.isEmpty(), sysMain, msg, think))
+                    if (convTokens.size + ids.size + 256 > eng.ctx) { convTokens.clear(); kvLen = 0; guestKv = null }
+                    val prompt = if (convTokens.isEmpty()) t.encode(turnText(e, true, sysMain, msg, think)) else ids
                     convTokens.addAll(prompt.toList())
                     lastPromptIds = convTokens.toList(); lastPrompt = t.decode(convTokens.toIntArray())
                     chatMessages += ChatMsg(false, "", "", done = false, label = agent?.name ?: "")
                     val maxNew = minOf(if (maxTokens > 0) maxTokens else if (think) 3000 else 800, eng.ctx - convTokens.size - 2)
                     stripOldTraces()
-                    val gen = generate(e, eng, t, convTokens.subList(kvLen, convTokens.size).toIntArray(), kvLen, chatMessages.lastIndex,
-                        agent?.name ?: "", think, maxNew, showBrain, prefix = convTokens.subList(0, kvLen).toList())
-                    convTokens.addAll(gen); endToken(e, t)?.let { convTokens += it }
-                    kvLen = convTokens.size - 1
+                    // The reply, with up to 3 web searches: a valid call runs the search and the model answers from the results;
+                    // a broken call is written again quietly (twice at most).
+                    val notes = ArrayList<String>()
+                    var rounds = 0; var retries = 0
+                    while (true) {
+                        val room = minOf(maxNew, eng.ctx - convTokens.size - 2)
+                        if (room < 16) break
+                        val gen = generate(e, eng, t, convTokens.subList(kvLen, convTokens.size).toIntArray(), kvLen, chatMessages.lastIndex,
+                            agent?.name ?: "", think, room, showBrain, prefix = convTokens.subList(0, kvLen).toList(),
+                            tools = useTools, toolNotes = notes.toList())
+                        val call = if (useTools && rounds < 3)
+                            ToolCalls.parse(splitThinking((if (think && e.hybrid) "<think>" else "") + t.decode(gen.toIntArray())).second)
+                        else ToolCalls.Parsed.None
+                        if (call is ToolCalls.Parsed.Bad && retries < 2) { retries++; continue }
+                        convTokens.addAll(gen); endToken(e, t)?.let { convTokens += it }
+                        kvLen = convTokens.size - 1
+                        if (call !is ToolCalls.Parsed.Search) {
+                            val last = chatMessages.last()
+                            if (call is ToolCalls.Parsed.Bad && last.text.isBlank())
+                                chatMessages[chatMessages.lastIndex] = last.copy(text = "I tried to search the web but couldn't put the search together. Ask me again?")
+                            break
+                        }
+                        rounds++
+                        chatStatus = "Searching the web for \u201C${call.query}\u201D…"
+                        chatMessages[chatMessages.lastIndex] = chatMessages.last().copy(done = false)
+                        val r = runSearch(call.query)
+                        notes += searchNote(r)
+                        chatStatus = null
+                        chatMessages[chatMessages.lastIndex] = chatMessages.last().copy(tools = notes.toList(), done = false)
+                        val turn = t.encode(toolTurn(e, ToolCalls.responseText(r), think))
+                        if (convTokens.size + turn.size + 64 > eng.ctx) {
+                            chatMessages[chatMessages.lastIndex] = chatMessages.last().copy(text = "The search results don't fit in this chat. Start a new chat and ask again.")
+                            break
+                        }
+                        convTokens.addAll(turn.toList())
+                        lastPromptIds = convTokens.toList(); lastPrompt = t.decode(convTokens.toIntArray())
+                    }
                     if (koCompare) {
                         // Same question, fresh, with the knocked-out parts switched off.
                         applyKnocks(e, eng, ko)
@@ -870,14 +969,14 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                         chatMessages += ChatMsg(false, "", "", done = false, label = lbl)
                         generate(e, eng, t, p, 0, chatMessages.lastIndex, lbl, think, maxNew, false)
                         eng.loraEnable(true)
-                        convTokens.clear(); kvLen = 0
+                        convTokens.clear(); kvLen = 0; guestKv = null
                     }
                 } catch (x: CancellationException) {
-                    convTokens.clear(); kvLen = 0
+                    convTokens.clear(); kvLen = 0; guestKv = null
                     throw x
                 } catch (x: Throwable) {
                     chatMessages += ChatMsg(false, "", "Error: ${x.message ?: x.javaClass.simpleName}")
-                    convTokens.clear(); kvLen = 0
+                    convTokens.clear(); kvLen = 0; guestKv = null
                     if (x is OutOfMemoryError) withContext(NonCancellable) { unload() }
                 } finally {
                     chatBusy = false; chatStatus = null
@@ -906,7 +1005,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         if (lastUser < 0) return
         val q = chatMessages[lastUser].text
         while (chatMessages.size > lastUser) chatMessages.removeAt(chatMessages.lastIndex)
-        convTokens.clear(); kvLen = 0
+        convTokens.clear(); kvLen = 0; guestKv = null
         sendChat(q)
     }
 
@@ -916,6 +1015,8 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                     val emit: (piece: String, info: TokInfo, concept: Int, trace: TokenTrace?) -> Unit) {
         internal var sent = ""
         var tokensPerSecond = 0f
+        /** A web search for this reply: (query, null) when it starts, (query, note) when it is done. */
+        var onTool: ((String, String?) -> Unit)? = null
     }
 
     /** Speed of the reply being written right now (phone or guest), for the glass box panel. */
@@ -941,6 +1042,8 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
             prepareBrain(e, eng, dials, obsessionText, obsAmount, sink.peek)
             applyKnocks(e, eng, guestKnocks)
             convTokens.clear(); kvLen = 0   // the phone's own conversation is re-read next time it chats
+            val useTools = webSearchOn && canSearch(e)
+            val guestSystem = if (useTools) withTools(e, null) else null
             // Build the prompt from the newest turns that fit, keeping room for the reply.
             val maxNew = 400
             var turns = history.takeLast(24)
@@ -950,7 +1053,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                 while (i < h.size) {
                     val (user, text) = h[i]
                     if (user) {
-                        out.addAll(t.encode(turnText(e, first, null, text, false)).toList()); first = false
+                        out.addAll(t.encode(turnText(e, first, guestSystem, text, false)).toList()); first = false
                         if (i + 1 < h.size && !h[i + 1].first) { out.addAll(t.encode(h[i + 1].second).toList()); end?.let { out += it }; i++ }
                     }
                     i++
@@ -961,7 +1064,42 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
             while (prompt.size + maxNew + 2 > eng.ctx && turns.size > 1) { turns = turns.drop(2); prompt = build(turns) }
             if (prompt.isEmpty()) throw IllegalStateException("Nothing to answer.")
             if (prompt.size + 16 > eng.ctx) throw IllegalStateException("That message is too long for this model.")
-            generate(e, eng, t, prompt, 0, -1, "", false, minOf(maxNew, eng.ctx - prompt.size - 2), false, sink)
+            // Same search loop as the Fold's own chat; the page only ever sees the visible answer and the search lines.
+            // Reuse the cache when it holds exactly the start of this conversation (same model, dials and knock-outs).
+            val key = "${e.id}|${System.identityHashCode(eng)}|${dials.toSortedMap()}|$obsessionText|$guestKnocks|$useTools"
+            val prev = guestKv
+            guestKv = null
+            val reuse = if (prev != null && guestKvKey == key && prev.size < prompt.size && prev.indices.all { prev[it] == prompt[it] }) prev.size else 0
+            val all = ArrayList<Int>(prompt.toList())
+            var feed = prompt.copyOfRange(reuse, prompt.size); var start = reuse
+            var lastGen: List<Int> = emptyList()
+            var rounds = 0; var retries = 0
+            while (true) {
+                val room = minOf(maxNew, eng.ctx - start - feed.size - 2)
+                if (room < 16) break
+                val gen = generate(e, eng, t, feed, start, -1, "", false, room, false, sink, prefix = all.subList(0, start).toList(), tools = useTools)
+                lastGen = gen
+                val call = if (useTools && rounds < 3) ToolCalls.parse(t.decode(gen.toIntArray())) else ToolCalls.Parsed.None
+                if (call is ToolCalls.Parsed.Bad && retries < 2) { retries++; continue }
+                if (call !is ToolCalls.Parsed.Search) {
+                    if (call is ToolCalls.Parsed.Bad && sink.sent.isBlank()) sink.onTool?.invoke("", "I tried to search the web but couldn't put the search together. Ask me again?")
+                    break
+                }
+                if (sink.cancelled()) break
+                rounds++
+                sink.onTool?.invoke(call.query, null)
+                guestNote = "Searching the web for someone on your link"
+                val r = runSearch(call.query)
+                guestNote = "Someone on your link is chatting"
+                sink.onTool?.invoke(call.query, searchNote(r))
+                all.addAll(gen)
+                val turn = ArrayList<Int>(); endToken(e, t)?.let { turn += it }
+                turn.addAll(t.encode(toolTurn(e, ToolCalls.responseText(r), false)).toList())
+                start = start + feed.size + gen.size
+                if (start + turn.size + 64 > eng.ctx) break
+                feed = turn.toIntArray(); all.addAll(turn); lastGen = emptyList()
+            }
+            if (!sink.cancelled() && lastGen.isNotEmpty()) { guestKv = all.subList(0, start + feed.size) + lastGen; guestKvKey = key }
         } finally {
             guestNote = null
         }
@@ -1080,7 +1218,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
             f.writeBytes(bb.array())
         }
         chatStatus = null
-        convTokens.clear(); kvLen = 0
+        convTokens.clear(); kvLen = 0; guestKv = null
         return BrainKit(e.id, peekL, steerL, labels, emojis, units, neu, pos, dials).also { brainKit = it }
     }
 
@@ -1104,7 +1242,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         }
         eng.setKnockouts(lb, hb)
         knockKey = key
-        convTokens.clear(); kvLen = 0   // earlier words were computed with the other settings
+        convTokens.clear(); kvLen = 0; guestKv = null   // earlier words were computed with the other settings
     }
 
     /** Before a reply: build the kit if peek or dials are in use, and push the current dial settings into the model. */
@@ -1113,7 +1251,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                                      obsessionAmount: Float = obsessionLevel, wantPeek: Boolean = peekOn) {
         val anyDial = dials.values.any { kotlin.math.abs(it) > 0.02f } || (obsessionText.isNotBlank() && obsessionAmount > 0.02f)
         if (!wantPeek && !anyDial) {
-            if (steerKey.isNotEmpty()) { eng.setSteers(IntArray(0), FloatArray(0), FloatArray(0)); steerKey = ""; convTokens.clear(); kvLen = 0 }
+            if (steerKey.isNotEmpty()) { eng.setSteers(IntArray(0), FloatArray(0), FloatArray(0)); steerKey = ""; convTokens.clear(); kvLen = 0; guestKv = null }
             return
         }
         val kit = ensureKit(e, eng)
@@ -1139,7 +1277,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         val flat = FloatArray(vecs.size * c); vecs.forEachIndexed { i, v -> System.arraycopy(v, 0, flat, i * c, c) }
         eng.setSteers(IntArray(vecs.size) { kit.steerLayer }, flat, scales.toFloatArray())
         steerKey = key
-        convTokens.clear(); kvLen = 0   // earlier words were computed with other dial settings
+        convTokens.clear(); kvLen = 0; guestKv = null   // earlier words were computed with other dial settings
     }
 
     // ================================================================ one tap for newcomers
@@ -1171,6 +1309,21 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         pendingDefault = bigId
         install(BIG, true)
     }
+    /** Qwen3.5-9B in 4-bit (about 6 GB): the 8B-class option. Smarter than the 4B, and slower. */
+    val NINE = RemoteModel("Qwen/Qwen3.5-9B", "Qwen3_5ForConditionalGeneration", 9_650_000_000L, "BF16", false, 0)
+    val nineId get() = NINE.repo.replace("/", "--")
+    /** Fits a phone with about 11 GB or more of memory and room for one 16-bit shard plus the 4-bit copy. */
+    fun nineFits(): Boolean {
+        val d = device ?: return false
+        val need = Estimator.roughNeed(NINE.params, "I4").run
+        return (d.totalRam >= 10_500_000_000L || need <= d.budget) && (d.storageFree > 10_000_000_000L || installed.any { it.id == nineId })
+    }
+    fun installNine() {
+        if (installed.any { it.id == nineId && it.dtype == "I4" }) { selectChat(nineId, null); return }
+        pendingDefault = nineId
+        install(NINE, true, 4)
+    }
+    val showNineOffer: Boolean get() = installed.none { it.id == nineId } && installed.any { it.template != "plain" } && nineFits()
     val showBigOffer: Boolean get() = installed.none { it.id == bigId } && installed.any { it.template != "plain" } && bigFits()
 
     /** Makes sure a chat model is installed (downloading the default if needed) and selected. Returns true if ready now. */
@@ -1339,7 +1492,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                     }
                     trainStatus = "Drafted ${DRAFT_QUESTIONS.size} examples. Edit them, then train."
                     onDone(sb.toString().trim())
-                } catch (x: Exception) { trainStatus = "Drafting failed: ${x.message}" } finally { drafting = false; convTokens.clear(); kvLen = 0 }
+                } catch (x: Exception) { trainStatus = "Drafting failed: ${x.message}" } finally { drafting = false; convTokens.clear(); kvLen = 0; guestKv = null }
             }
         }
     }
@@ -1377,7 +1530,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                         loadAdapter(a)?.let { eng.loraSet(it) }
                         loraAgent = a.id
                     }
-                    convTokens.clear(); kvLen = 0
+                    convTokens.clear(); kvLen = 0; guestKv = null
                     val steps = trainSteps.roundToInt()
                     val lr = Math.pow(10.0, trainLrExp.toDouble()).toFloat()
                     trainLosses.clear(); trainLosses += a.losses.takeLast(400)
@@ -1433,7 +1586,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                 val dd = maxDiff(lg, q.floats("q$i.logits_last"))
                 out += TestLine("Chat model logits, prompt ${i + 1} (${ids.size} tokens, %.0f ms)".format(ms), dd <= 0.05f, "max difference %.2e (must be ≤ 5e-2)".format(dd))
             }
-            convTokens.clear(); kvLen = 0
+            convTokens.clear(); kvLen = 0; guestKv = null
         }
         return out
     }

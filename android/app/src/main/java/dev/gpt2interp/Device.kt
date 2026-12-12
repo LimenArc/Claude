@@ -53,7 +53,7 @@ data class Need(val weights: Long, val kv: Long, val training: Long, val ctx: In
 }
 
 object Estimator {
-    fun bytesPerParam(dtype: String) = when (dtype) { "F32" -> 4.0; "I8" -> 1.0 + 0.004; else -> 2.0 }
+    fun bytesPerParam(dtype: String) = when (dtype) { "F32" -> 4.0; "I8" -> 1.0 + 0.004; "I4" -> 0.5 + 0.125 + 0.005; else -> 2.0 }
 
     /** Exact-ish need from a model's shape. trainTokens = sequence length used for LoRA training. */
     fun need(params: Long, dtype: String, layers: Int, kvHeads: Int, headDim: Int, hidden: Int, inter: Int, heads: Int,

@@ -133,6 +133,7 @@ fun ChatScreen(vm: AppViewModel, goModels: () -> Unit) {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "More") }
                 DropdownMenu(menu, { menu = false }) {
                     if (e?.think == true) DropdownMenuItem(text = { Text((if (hub.chatThink) "✓ " else "") + "Show thinking") }, onClick = { hub.chatThink = !hub.chatThink; menu = false })
+                    if (hub.canSearch(e)) DropdownMenuItem(text = { Text((if (hub.webSearchOn) "✓ " else "") + "Web search") }, onClick = { hub.toggleWebSearch(); menu = false })
                     DropdownMenuItem(text = { Text((if (hub.showBrain) "✓ " else "") + "Neural web") }, onClick = { hub.showBrain = !hub.showBrain; menu = false })
                     if (agent != null) DropdownMenuItem(text = { Text((if (hub.compareBase) "✓ " else "") + "Compare with base model") }, onClick = { hub.compareBase = !hub.compareBase; menu = false })
                     DropdownMenuItem(text = { Text("Share conversation") }, onClick = { menu = false; share(hub.transcript()) }, enabled = hub.chatMessages.isNotEmpty())
@@ -268,6 +269,7 @@ private fun MessageView(m: ChatMsg, confidence: Boolean, peek: Boolean, kit: LmH
     }
     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp).animateContentSize()) {
         if (m.label.isNotEmpty()) Text(m.label, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+        for (line in m.tools) Text("\u2315 $line", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 4.dp))
         if (m.thinking.isNotEmpty()) {
             var open by remember { mutableStateOf(!m.done) }
             Column(Modifier.fillMaxWidth().padding(vertical = 4.dp).glass(RoundedCornerShape(14.dp))

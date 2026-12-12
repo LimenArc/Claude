@@ -76,6 +76,9 @@ class V7Backend(
             val concept = if (c >= 0) concepts.getOrNull(c)?.id else null
             queue.put(ChatPiece(piece, info.p, info.alts.map { Scored(it.first, it.second) }, concept, trace?.toJson()))
         }
+        sink.onTool = { q, note ->
+            queue.put(ChatPiece("", 1f, emptyList(), null, null, org.json.JSONObject().put("q", q).apply { if (note != null) put("note", note) }))
+        }
         val history = req.messages.map { (it.role == "user") to it.text }
         val job = CoroutineScope(Dispatchers.Main).launch {
             try { lock.withLock { hub.guestReply(history, req.dials, req.obsessed, sink, req.knocks.map { dev.gpt2interp.Knock(it.first, it.second, it.third) }) }; queue.put(done) }

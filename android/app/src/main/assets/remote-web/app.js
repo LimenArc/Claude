@@ -257,6 +257,20 @@ async function sendChat(text) {
   try {
     await stream('/api/chat', { messages: chat.messages, dials: chat.dials, obsessed: chat.obsessed, peek: chat.peek, knocks: chat.knocks }, ev => {
       if (ev.error) throw new ApiError(500, ev.error);
+      if (ev.tool) {
+        // the Fold's model is searching the web (its one tool); the line turns into what came back
+        const q = ev.tool.q || '';
+        let line = bubble.querySelector(`.tool-line[data-q="${CSS.escape(q)}"]:not(.done)`);
+        if (!line) {
+          line = el('span', { class: 'tool-line searching', text: q ? `Searching the web for \u201C${q}\u201D\u2026` : '' });
+          line.dataset.q = q;
+          bubble.insertBefore(line, body);
+          if (q) speakFeed((reply ? ' ' : '') + 'Searching the web. ', false);
+        }
+        if (ev.tool.note) { line.textContent = ev.tool.note; line.classList.remove('searching'); line.classList.add('done'); }
+        if (reply && !/\s$/.test(reply)) { reply += ' '; body.append(' '); }
+        scrollChat();
+      }
       if (ev.t != null) {
         reply += ev.t;
         const c = chat.peek && ev.c ? conceptOf(ev.c) : null;
@@ -1217,7 +1231,15 @@ const Demo = (() => {
     },
     async stream(path, body, onEvent, signal) {
       if (path === '/api/imagine') return demoImagine(body, onEvent, signal);
-      const text = path === '/api/chat'
+      const asked = path === '/api/chat' ? body.messages[body.messages.length - 1].text : '';
+      if (/\b(latest|today|news|now|recent|won)\b/i.test(asked)) {
+        // demo of the Fold's web search: the search line, then an answer from the results
+        onEvent({ tool: { q: asked.replace(/[?.!]+$/, '').slice(0, 60) } }); await sleep(900);
+        onEvent({ tool: { q: asked.replace(/[?.!]+$/, '').slice(0, 60), note: 'Searched the web for \u201C' + asked.replace(/[?.!]+$/, '').slice(0, 60) + '\u201D: 5 results from DuckDuckGo (demo)' } });
+      }
+      const text = /\b(latest|today|news|now|recent|won)\b/i.test(asked)
+        ? "This is the demo page. On your Fold's link, the model answers here from what the search found and says which site it came from."
+        : path === '/api/chat'
         ? (body.dials.pirate ? "Arr, me day be fine! I sailed past a pizza shop and a scruffy dog barked at me parrot." : "Sure! Pizza is a warm, cheesy food, and dogs are loyal animals who'd happily share it with you.")
         : ' and she said thank you.';
       const tags = { pizza: 'food', cheesy: 'food', food: 'food', dog: 'animals', dogs: 'animals', parrot: 'animals', animals: 'animals' };

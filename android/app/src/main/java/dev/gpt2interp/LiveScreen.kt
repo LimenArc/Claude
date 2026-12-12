@@ -349,6 +349,7 @@ private fun Toolbar(hub: LmHub, e: ModelEntry?, open: String?, toggle: (String) 
             QuietButton(if (hub.knocks.isEmpty()) "Knock out" else "Knocked out ${hub.knocks.size}", glyph = Glyph.Close, selected = hub.knocks.isNotEmpty() || open == "knock", accent = Fold.Pink) { toggle("knock") }
             QuietButton("Peek", glyph = Glyph.Spark, selected = hub.peekOn, accent = Fold.Violet) { hub.togglePeek() }
             if (e?.think == true) QuietButton("Think", glyph = Glyph.Layers, selected = hub.chatThink) { hub.chatThink = !hub.chatThink }
+            if (hub.canSearch(e)) QuietButton("Web search", glyph = Glyph.Link, selected = hub.webSearchOn) { hub.toggleWebSearch() }
             if (hub.devMode) QuietButton("Sampling", glyph = Glyph.Gear, selected = open == "settings") { toggle("settings") }
         }
         RoundGlyph(Glyph.Clock, "History", size = 36.dp, lit = open == "history") { hub.refreshHistory(); toggle("history") }
@@ -366,6 +367,7 @@ private fun ModelPicker(hub: LmHub, goModels: () -> Unit, close: () -> Unit) {
         for (m in hub.installed) PickRow(m.label, "${m.sizeLabel} · ${m.dtype} · ${kindsSummary(TokenTrace.kindsOf(m))}", m.id == hub.chatEntry()?.id && hub.chatAgentId == null) { hub.selectChat(m.id, null); close() }
         for (a in hub.agents.filter { a -> hub.installed.any { it.id == a.base } }) PickRow(a.name, "your agent", hub.chatAgentId == a.id) { hub.selectChat(a.base, a.id); close() }
         if (hub.showBigOffer && hub.task == null) PickRow("Get Qwen3.5 4B (recommended)", "Better answers, ready for tools · downloads ${Estimator.gb(hub.installSizes(hub.BIG).first)}, keeps ${Estimator.gb(hub.installSizes(hub.BIG).second)} · switches over when ready", false) { hub.upgradeToBig(); close() }
+        if (hub.showNineOffer && hub.task == null) PickRow("Get Qwen3.5 9B (4-bit)", "Smartest that fits · slower than 4B · downloads ${Estimator.gb((hub.NINE.params * 2.0).toLong())}, keeps ${Estimator.gb(Estimator.roughNeed(hub.NINE.params, "I4").weights)} · switches over when ready", false) { hub.installNine(); close() }
         hub.task?.let { t -> PickRow(t.label, if ((t.progress ?: 0f) > 0f) "${((t.progress ?: 0f) * 100).toInt()}% · you can keep chatting while it downloads" else "one time, a few minutes", false) {} }
         PickRow("Get more models", "download, compare, see what fits", false) { close(); goModels() }
     }
@@ -420,6 +422,10 @@ private fun AnswerBlock(m: ChatMsg, index: Int, glass: Boolean, selected: Int, i
                         onWord: (Int) -> Unit, onRegenerate: () -> Unit, onShare: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(top = Sp.x3).animateContentSize()) {
         if (m.label.isNotEmpty()) Overline(m.label, color = Fold.Violet, modifier = Modifier.padding(bottom = Sp.x1))
+        for (line in m.tools) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = Sp.x1)) {
+            GlyphIcon(Glyph.Link, Fold.Cyan, size = 14.dp); Spacer(Modifier.width(6.dp))
+            Text(line, style = Type.caption.copy(color = Fold.Ink3))
+        }
         if (m.thinking.isNotBlank()) {
             var open by remember { mutableStateOf(false) }
             Text(if (open) m.thinking.trim() else "Thought for ${m.thinking.length / 4} tokens  ›", style = Type.caption.copy(color = Fold.Ink3),

@@ -57,7 +57,8 @@ int main(int argc, char** argv) {
     auto secs = [](clk::time_point a) { return std::chrono::duration<double>(clk::now() - a).count(); };
 
     lm::Model m;
-    std::string err = m.load(files, 512, cfg);
+    std::string cs = field(j, "ctx");
+    std::string err = m.load(files, cs.empty() ? 512 : std::stoi(cs), cfg);
     if (!err.empty()) { fprintf(stderr, "load: %s\n", err.c_str()); return 1; }
     const auto& c = m.config();
     printf("layers %d hidden %d heads %d/%d headDim %d rotDim %d hybrid %d gate %d linear k %dx%d v %dx%d conv %d\n", c.layers, c.hidden,

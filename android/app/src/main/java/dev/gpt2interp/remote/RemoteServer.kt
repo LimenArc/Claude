@@ -185,7 +185,8 @@ class RemoteServer(
         val req = ChatRequest(messages, dials, b.optString("obsessed", "").trim().take(60), b.optBoolean("peek", false), knocks)
         return sse(token) { emit, cancelled ->
             val done = backend.chat(req, { pc ->
-                emit(JSONObject().put("t", pc.text).put("c", pc.concept ?: JSONObject.NULL).put("p", round(pc.p, 3))
+                if (pc.tool != null) emit(JSONObject().put("tool", pc.tool))
+                else emit(JSONObject().put("t", pc.text).put("c", pc.concept ?: JSONObject.NULL).put("p", round(pc.p, 3))
                     .put("a", scored(pc.nearMisses)).apply { pc.web?.let { put("web", it) } })
             }, cancelled)
             emit(JSONObject().put("done", true).put("tps", done.tokensPerSecond).put("about", JSONArray(done.about)))
