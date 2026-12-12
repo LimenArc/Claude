@@ -766,7 +766,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
     private suspend fun generate(e: ModelEntry, eng: LmEngine, t: TextTokenizer, prompt: IntArray, start: Int, index: Int, label: String,
                                  think: Boolean, maxNew: Int, brain: Boolean,
                                  guest: GuestSink? = null, prefix: List<Int> = emptyList(),
-                                 tools: Boolean = false, toolNotes: List<String> = emptyList()): List<Int> {
+                                 tools: Boolean = false, toolNotes: List<String> = emptyList(), lead: String = ""): List<Int> {
         guest?.sent = ""
         if (guest == null) guestKv = null
         val stops = (e.eos + listOfNotNull(endToken(e, t))).toSet()
@@ -787,7 +787,8 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
             val rate = gen.size / maxOf(s, 1e-3)
             liveSpeed = rate.toFloat()
             if (guest != null) { guest.tokensPerSecond = rate.toFloat(); return }
-            val (th, full) = splitThinking((if (think && e.hybrid) "<think>" else "") + t.decode(gen.toIntArray()))
+            val (th, said) = splitThinking((if (think && e.hybrid) "<think>" else "") + t.decode(gen.toIntArray()))
+            val full = lead + said
             val ans = if (tools) ToolCalls.visible(full).trimEnd() else full
             if (voice) speaker.feed(ans, done)
             // the words of a tool call aren't part of the answer: leave them out of the word-by-word view too
@@ -846,13 +847,13 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
             show(false)
             logits = eng.forward(intArrayOf(next), pos++)
             contextUsed = pos
-            val callDone = tools && ToolCalls.finished(t.decode(gen.toIntArray()))
+            val callDone = tools && ToolCalls.finished(lead + t.decode(gen.toIntArray()))
             snap()
             grab(next)
             if (kitNow != null) peekToks += PeekTok(t.tokenText(next), kitNow.classify(eng.lastResid()))
             if (guest != null) {
                 // Decode the whole reply so far and send only the new part, so multi-byte characters split across tokens arrive whole.
-                val text = t.decode(gen.toIntArray()).let { if (tools) ToolCalls.visible(it) else it }
+                val text = (lead + t.decode(gen.toIntArray())).let { if (tools) ToolCalls.visible(it) else it }
                 val piece = if (text.startsWith(guest.sent)) text.substring(guest.sent.length) else if (tools) "" else t.tokenText(next)
                 guest.sent = text
                 val c = if (kitNow != null) peekToks.last().concept else -1
@@ -920,14 +921,17 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                     // a broken call is written again quietly (twice at most).
                     val notes = ArrayList<String>()
                     var rounds = 0; var retries = 0
+                    // A question about what's true now always gets a search: the reply starts with the call, the model writes the query.
+                    var lead = ""
+                    if (useTools && !think && ToolCalls.wantsSearch(msg)) { lead = ToolCalls.LEAD; convTokens.addAll(t.encode(lead).toList()) }
                     while (true) {
                         val room = minOf(maxNew, eng.ctx - convTokens.size - 2)
                         if (room < 16) break
                         val gen = generate(e, eng, t, convTokens.subList(kvLen, convTokens.size).toIntArray(), kvLen, chatMessages.lastIndex,
                             agent?.name ?: "", think, room, showBrain, prefix = convTokens.subList(0, kvLen).toList(),
-                            tools = useTools, toolNotes = notes.toList())
+                            tools = useTools, toolNotes = notes.toList(), lead = lead)
                         val call = if (useTools && rounds < 3)
-                            ToolCalls.parse(splitThinking((if (think && e.hybrid) "<think>" else "") + t.decode(gen.toIntArray())).second)
+                            ToolCalls.parse(lead + splitThinking((if (think && e.hybrid) "<think>" else "") + t.decode(gen.toIntArray())).second)
                         else ToolCalls.Parsed.None
                         if (call is ToolCalls.Parsed.Bad && retries < 2) { retries++; continue }
                         convTokens.addAll(gen); endToken(e, t)?.let { convTokens += it }
@@ -938,7 +942,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                                 chatMessages[chatMessages.lastIndex] = last.copy(text = "I tried to search the web but couldn't put the search together. Ask me again?")
                             break
                         }
-                        rounds++
+                        rounds++; lead = ""
                         chatStatus = "Searching the web for \u201C${call.query}\u201D…"
                         chatMessages[chatMessages.lastIndex] = chatMessages.last().copy(done = false)
                         val r = runSearch(call.query)
@@ -1074,19 +1078,23 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
             var feed = prompt.copyOfRange(reuse, prompt.size); var start = reuse
             var lastGen: List<Int> = emptyList()
             var rounds = 0; var retries = 0
+            var lead = ""
+            if (useTools && history.lastOrNull()?.let { it.first && ToolCalls.wantsSearch(it.second) } == true) {
+                lead = ToolCalls.LEAD; val l = t.encode(lead); feed += l; all.addAll(l.toList())
+            }
             while (true) {
                 val room = minOf(maxNew, eng.ctx - start - feed.size - 2)
                 if (room < 16) break
-                val gen = generate(e, eng, t, feed, start, -1, "", false, room, false, sink, prefix = all.subList(0, start).toList(), tools = useTools)
+                val gen = generate(e, eng, t, feed, start, -1, "", false, room, false, sink, prefix = all.subList(0, start).toList(), tools = useTools, lead = lead)
                 lastGen = gen
-                val call = if (useTools && rounds < 3) ToolCalls.parse(t.decode(gen.toIntArray())) else ToolCalls.Parsed.None
+                val call = if (useTools && rounds < 3) ToolCalls.parse(lead + t.decode(gen.toIntArray())) else ToolCalls.Parsed.None
                 if (call is ToolCalls.Parsed.Bad && retries < 2) { retries++; continue }
                 if (call !is ToolCalls.Parsed.Search) {
                     if (call is ToolCalls.Parsed.Bad && sink.sent.isBlank()) sink.onTool?.invoke("", "I tried to search the web but couldn't put the search together. Ask me again?")
                     break
                 }
                 if (sink.cancelled()) break
-                rounds++
+                rounds++; lead = ""
                 sink.onTool?.invoke(call.query, null)
                 guestNote = "Searching the web for someone on your link"
                 val r = runSearch(call.query)

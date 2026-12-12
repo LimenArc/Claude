@@ -16,6 +16,14 @@ object ToolCalls {
     const val OPEN = "<tool_call>"
     const val CLOSE = "</tool_call>"
 
+    /** Start of a search call. For questions about what's true now the reply begins with it, so the model only writes the query
+     *  (the 4B model otherwise answers some of these from memory). Mirrors python/toolcall.py. */
+    const val LEAD = "<tool_call>\n<function=web_search>\n<parameter=query>\n"
+    private val RECENT = Regex("""\b(latest|newest|most recent|recent(ly)?|current(ly)?|now|nowadays|today|tonight|yesterday|tomorrow|""" +
+        """this (week|weekend|month|year|season)|last (night|week|weekend)|news|headlines?|weather|forecast|""" +
+        """scores?|standings|stock price|price of|exchange rate|who won|still alive|20(2[5-9]|[3-9]\d))\b""", RegexOption.IGNORE_CASE)
+    fun wantsSearch(question: String): Boolean = RECENT.containsMatchIn(question)
+
     sealed class Parsed {
         object None : Parsed()
         object Bad : Parsed()

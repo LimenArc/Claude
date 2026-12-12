@@ -19,6 +19,14 @@ fun main(args: Array<String>) {
         if (got != want) { bad++; println("FAIL ${c.getString("text")} -> $got, want $want") }
     }
     println("${cases.length() - bad}/${cases.length()} tool-call cases pass")
+    val wc = JSONArray(File(File(args[0]).parentFile, "wants_search_cases.json").readText())
+    for (i in 0 until wc.length()) {
+        val c = wc.getJSONObject(i)
+        if (ToolCalls.wantsSearch(c.getString("q")) != c.getBoolean("search")) { bad++; println("FAIL wantsSearch(${c.getString("q")})") }
+    }
+    // a nudged reply: the call's opening is already in the prompt, the model writes the rest
+    if (ToolCalls.parse(ToolCalls.LEAD + "Chicago weather today\n</parameter>\n</function>\n</tool_call>") != ToolCalls.Parsed.Search("Chicago weather today")) { bad++; println("FAIL nudged call") }
+    if (ToolCalls.visible(ToolCalls.LEAD + "Chicago wea") != "") { bad++; println("FAIL nudged call shows text") }
     // what is shown while the reply is written
     val vis = listOf("Hello there" to "Hello there", "Let me look.\n<tool" to "Let me look.\n", "Hi <tool_call>\n{\"name\"" to "Hi ",
                      "{\"na" to "", "Sure <" to "Sure ")
