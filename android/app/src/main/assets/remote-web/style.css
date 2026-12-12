@@ -425,3 +425,10 @@ html,body{font-feature-settings:"cv11","ss01","ss03";letter-spacing:-.011em}
 #helperHelp[aria-pressed="true"]{background:rgba(94,230,168,.16);border-color:rgba(94,230,168,.6);color:var(--ink)}
 .voice-pick{max-width:150px;color:var(--ink2);appearance:none;-webkit-appearance:none}
 .pill.listening{border-color:transparent;background:var(--lit);box-shadow:0 0 22px rgba(255,111,174,.35)}
+
+/* web searches the Fold's model made for a reply */
+.tool-line { display: block; font-size: 12.5px; line-height: 1.4; color: var(--muted, #9aa4b2); margin: 0 0 6px; padding-left: 20px; position: relative; }
+.tool-line::before { content: ""; position: absolute; left: 2px; top: 3px; width: 9px; height: 9px; border: 1.6px solid currentColor; border-radius: 50%; }
+.tool-line::after { content: ""; position: absolute; left: 11px; top: 12px; width: 5px; height: 1.6px; background: currentColor; transform: rotate(45deg); }
+.tool-line.searching { color: #3ee0f0; animation: toolPulse 1.2s ease-in-out infinite; }
+@keyframes toolPulse { 50% { opacity: .45; } }

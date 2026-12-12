@@ -69,6 +69,16 @@ with sync_playwright() as p:
             page.locator("#webExpand").click()
         except Exception as e:
             print("inspect shots skipped:", e, flush=True)
+        try:
+            # a question that needs the web: the search line, then the answer
+            page.locator("#chatInput").fill("Who won the most recent Super Bowl?")
+            page.locator("#chatForm").evaluate("f => f.requestSubmit()")
+            page.wait_for_timeout(600)
+            shot(page, f"{label}-3i-searching")
+            page.wait_for_timeout(5000)
+            shot(page, f"{label}-3j-searched")
+        except Exception as e:
+            print("search shots skipped:", e, flush=True)
         page.locator('.tabbar button[data-tab="imagine"]').click()
         page.locator("#imgInput").fill("a quiet mountain lake at sunset")
         page.locator("#imgForm").evaluate("f => f.requestSubmit()")

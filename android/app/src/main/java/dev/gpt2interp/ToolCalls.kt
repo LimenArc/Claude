@@ -1,0 +1,184 @@
+package dev.gpt2interp
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLDecoder
+import java.net.URLEncoder
+
+/**
+ * The chat model's one tool: web search. Reads a call out of the model's reply (same rules and test cases as
+ * python/toolcall.py and python/toolcall_cases.json), and runs the search with services that need no account.
+ * Pure Kotlin + org.json so CI can test it off the phone.
+ */
+object ToolCalls {
+    const val OPEN = "<tool_call>"
+    const val CLOSE = "</tool_call>"
+
+    sealed class Parsed {
+        object None : Parsed()
+        object Bad : Parsed()
+        data class Search(val query: String) : Parsed()
+    }
+
+    fun parse(text: String): Parsed {
+        val i = text.indexOf(OPEN)
+        var body: String
+        if (i < 0) {
+            // a bare JSON call with the tags left off still counts
+            val m = Regex("""\{\s*"name"\s*:\s*"web_search"""").find(text) ?: return Parsed.None
+            body = text.substring(m.range.first)
+        } else {
+            body = text.substring(i + OPEN.length)
+            val j = body.indexOf(CLOSE)
+            if (j >= 0) body = body.substring(0, j)
+        }
+        body = body.trim()
+        val q: String? = if (body.startsWith("{")) {
+            val end = firstObjectEnd(body)
+            if (end < 0) return Parsed.Bad
+            val o = runCatching { JSONObject(body.substring(0, end + 1)) }.getOrNull() ?: return Parsed.Bad
+            if (o.optString("name") != "web_search") return Parsed.Bad
+            val a: JSONObject? = when (val v = o.opt("arguments")) {
+                is JSONObject -> v
+                is String -> runCatching { JSONObject(v) }.getOrNull() ?: return Parsed.Bad
+                else -> null
+            }
+            (a?.opt("query") as? String)
+        } else {
+            // the XML form some Qwen templates use: <function=web_search><parameter=query>...</parameter></function>
+            val m = Regex("""^<function=([\w.-]+)>\s*<parameter=query>\s*(.*?)\s*</parameter>""", RegexOption.DOT_MATCHES_ALL).find(body)
+                ?: return Parsed.Bad
+            if (m.groupValues[1] != "web_search") return Parsed.Bad
+            m.groupValues[2]
+        }
+        if (q == null) return Parsed.Bad
+        val clean = q.split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")
+        if (clean.isEmpty() || clean.length > 200) return Parsed.Bad
+        return Parsed.Search(clean)
+    }
+
+    private fun firstObjectEnd(s: String): Int {
+        var depth = 0; var ins = false; var esc = false
+        for (k in s.indices) {
+            val ch = s[k]
+            if (ins) { if (esc) esc = false else if (ch == '\\') esc = true else if (ch == '"') ins = false }
+            else if (ch == '"') ins = true
+            else if (ch == '{') depth++
+            else if (ch == '}') { depth--; if (depth == 0) return k }
+        }
+        return -1
+    }
+
+    /** The part of a reply to show while it is written: everything before a tool call, holding back a half-written tag. */
+    fun visible(text: String): String {
+        val i = text.indexOf(OPEN)
+        if (i >= 0) return text.substring(0, i)
+        val j = Regex("""\{\s*"name"\s*:\s*"web_search"""").find(text)
+        if (j != null) return text.substring(0, j.range.first)
+        for (n in minOf(OPEN.length - 1, text.length) downTo 1) if (OPEN.startsWith(text.takeLast(n))) return text.dropLast(n)
+        // a reply that starts like a bare JSON call: hold it until it is clear
+        if (text.trimStart().startsWith("{") && text.length < 40) return ""
+        return text
+    }
+
+    /** True once the reply holds a finished call, so writing can stop there. */
+    fun finished(text: String): Boolean = text.contains(CLOSE) ||
+        (text.contains(OPEN) && parse(text) is Parsed.Search && text.trimEnd().endsWith("}"))
+
+    /** The system prompt section (assets/tools/web_search_system.txt) with today's date filled in. */
+    fun systemPrompt(template: String, today: java.util.Date = java.util.Date()): String =
+        template.replace("{DATE}", java.text.SimpleDateFormat("EEEE, MMMM d, yyyy", java.util.Locale.US).format(today))
+
+    // ================================================================ the search itself (no account, no key)
+    data class Hit(val title: String, val url: String, val snippet: String)
+    data class Result(val query: String, val source: String, val hits: List<Hit>, val error: String? = null)
+
+    private const val UA = "Mozilla/5.0 (Linux; Android 15; SM-F966U) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36"
+
+    /** Blocking; call off the main thread. DuckDuckGo first, then its lite page, then Wikipedia. */
+    fun search(query: String, max: Int = 5): Result {
+        val errs = ArrayList<String>()
+        for ((name, fetch) in listOf<Pair<String, () -> List<Hit>>>(
+            "DuckDuckGo" to { ddgHtml(query) }, "DuckDuckGo" to { ddgLite(query) }, "Wikipedia" to { wikipedia(query) })) {
+            try {
+                val hits = fetch().filter { it.title.isNotBlank() }.distinctBy { it.url }.take(max)
+                if (hits.isNotEmpty()) return Result(query, name, hits)
+                errs += "$name: no results"
+            } catch (t: Throwable) { errs += "$name: ${t.message ?: t.javaClass.simpleName}" }
+        }
+        return Result(query, "", emptyList(), errs.joinToString("; "))
+    }
+
+    private fun http(url: String, post: String? = null): String {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.connectTimeout = 8000; c.readTimeout = 10000; c.instanceFollowRedirects = true
+        c.setRequestProperty("User-Agent", UA); c.setRequestProperty("Accept-Language", "en-US,en;q=0.8")
+        if (post != null) {
+            c.requestMethod = "POST"; c.doOutput = true
+            c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+            c.outputStream.use { it.write(post.toByteArray()) }
+        }
+        val code = c.responseCode
+        if (code !in 200..299) throw IllegalStateException("HTTP $code")
+        return c.inputStream.use { s -> s.readBytes().let { if (it.size > 1_500_000) it.copyOf(1_500_000) else it }.toString(Charsets.UTF_8) }
+    }
+
+    private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
+
+    private fun ddgHtml(q: String): List<Hit> {
+        val page = http("https://html.duckduckgo.com/html/", "q=${enc(q)}&kl=us-en")
+        if (page.contains("anomaly-modal") || page.contains("challenge-form")) throw IllegalStateException("asked for a check")
+        val links = Regex("""<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>""", RegexOption.DOT_MATCHES_ALL).findAll(page).toList()
+        val snips = Regex("""class="result__snippet"[^>]*>(.*?)</(?:a|div|td)>""", RegexOption.DOT_MATCHES_ALL).findAll(page).map { text(it.groupValues[1]) }.toList()
+        return links.mapIndexedNotNull { i, m -> realUrl(m.groupValues[1])?.let { Hit(text(m.groupValues[2]), it, snips.getOrElse(i) { "" }) } }
+    }
+
+    private fun ddgLite(q: String): List<Hit> {
+        val page = http("https://lite.duckduckgo.com/lite/", "q=${enc(q)}&kl=us-en")
+        if (page.contains("anomaly-modal") || page.contains("challenge-form")) throw IllegalStateException("asked for a check")
+        val links = Regex("""<a[^>]+href="([^"]+)"[^>]+class=['"]result-link['"][^>]*>(.*?)</a>""", RegexOption.DOT_MATCHES_ALL).findAll(page).toList()
+        val snips = Regex("""class=['"]result-snippet['"][^>]*>(.*?)</td>""", RegexOption.DOT_MATCHES_ALL).findAll(page).map { text(it.groupValues[1]) }.toList()
+        return links.mapIndexedNotNull { i, m -> realUrl(m.groupValues[1])?.let { Hit(text(m.groupValues[2]), it, snips.getOrElse(i) { "" }) } }
+    }
+
+    private fun wikipedia(q: String): List<Hit> {
+        val o = JSONObject(http("https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit=4&srsearch=${enc(q)}"))
+        val a = o.optJSONObject("query")?.optJSONArray("search") ?: JSONArray()
+        return List(a.length()) { a.getJSONObject(it) }.map { r ->
+            val t = r.optString("title")
+            Hit(t, "https://en.wikipedia.org/wiki/" + enc(t.replace(' ', '_')).replace("%2F", "/"), text(r.optString("snippet")))
+        }
+    }
+
+    /** DuckDuckGo wraps links as //duckduckgo.com/l/?uddg=<real url>; ads go through y.js and are dropped. */
+    private fun realUrl(href: String): String? {
+        val h = unescape(href)
+        if (h.contains("duckduckgo.com/y.js") || h.contains("ad_domain=")) return null
+        val u = Regex("""[?&]uddg=([^&]+)""").find(h)?.groupValues?.get(1)?.let { URLDecoder.decode(it, "UTF-8") } ?: h
+        val full = if (u.startsWith("//")) "https:$u" else u
+        return full.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+    }
+
+    private fun unescape(s: String) = s.replace("&amp;", "&").replace("&quot;", "\"").replace("&#x27;", "'").replace("&#39;", "'")
+        .replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ")
+        .replace(Regex("&#(\\d+);")) { m -> m.groupValues[1].toIntOrNull()?.let { String(Character.toChars(it)) } ?: "" }
+        .replace(Regex("&#x([0-9a-fA-F]+);")) { m -> m.groupValues[1].toIntOrNull(16)?.let { String(Character.toChars(it)) } ?: "" }
+
+    private fun text(html: String) = unescape(html.replace(Regex("<[^>]*>"), "")).split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")
+
+    /**
+     * What the model reads back. Web text is untrusted: anything that could look like a chat control tag is defused
+     * (the tokenizer would otherwise turn "<|im_end|>" or "<tool_call>" in a page into real control tokens).
+     */
+    fun responseText(r: Result): String {
+        fun safe(s: String, n: Int) = s.take(n).replace("<", "‹").replace(">", "›").replace("|", "¦")
+        if (r.hits.isEmpty()) return "No results for \"${safe(r.query, 120)}\" (search failed: ${safe(r.error ?: "unknown", 160)})."
+        return r.hits.mapIndexed { i, h ->
+            "${i + 1}. ${safe(h.title, 120)} - ${safe(host(h.url), 60)}\n${safe(h.snippet, 320)}"
+        }.joinToString("\n")
+    }
+
+    fun host(url: String): String = runCatching { URL(url).host.removePrefix("www.") }.getOrDefault(url)
+}
