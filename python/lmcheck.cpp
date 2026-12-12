@@ -48,7 +48,8 @@ int main(int argc, char** argv) {
     // quantize-only: write the app's 8-bit copy and stop (used by the 4B speed check, which can't hold both copies)
     std::string qonly = field(j, "quantize_only");
     if (!qonly.empty()) {
-        std::string e = lm::quantizeToInt8(files, qonly);
+        std::string bs = field(j, "bits");
+        std::string e = lm::quantize(files, qonly, bs.empty() ? 8 : std::stoi(bs));
         if (!e.empty()) { fprintf(stderr, "quantize: %s\n", e.c_str()); return 1; }
         printf("quantized\n"); return 0;
     }
@@ -76,6 +77,14 @@ int main(int argc, char** argv) {
         t = argmax(lg);
     }
     if (gen > 0) printf("speed: prefill %d tokens in %.2f s (%.1f tok/s), writing %.2f tok/s\n", n, tPre, n / tPre, gen / secs(t1));
+    // "fast": answer and speed only (the tool-call checks don't need the rewind and step-by-step comparisons)
+    if (field(j, "fast") == "1") {
+        FILE* f = fopen((out + ".json").c_str(), "w");
+        fprintf(f, "{\"vocab\": %d, \"gen\": [", c.vocab);
+        for (size_t i = 0; i < g.size(); i++) fprintf(f, "%s%d", i ? ", " : "", g[i]);
+        fprintf(f, "]}\n"); fclose(f);
+        printf("ok\n"); return 0;
+    }
     // rewind into the prompt: logits after prompt[0..rewind]
     std::vector<float> rw;
     if (!(err = m.forward(&prompt[rewind], 1, rewind, rw)).empty()) { fprintf(stderr, "rewind: %s\n", err.c_str()); return 1; }

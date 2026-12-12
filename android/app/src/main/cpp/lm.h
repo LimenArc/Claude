@@ -14,12 +14,12 @@
 
 namespace lm {
 
-enum DType { F32 = 0, F16 = 1, BF16 = 2, I8 = 3 };
+enum DType { F32 = 0, F16 = 1, BF16 = 2, I8 = 3, I4 = 4 };
 
 struct W {  // a weight tensor viewed as [rows, cols] (vectors: rows = 1)
     const void* p = nullptr;
     int dt = BF16;
-    const float* scale = nullptr;  // I8 only: one scale per row
+    const float* scale = nullptr;  // I8: one scale per row; I4: one per 32 columns ([rows][cols/32])
     int64_t rows = 0, cols = 0;
     bool ok() const { return p != nullptr; }
 };
@@ -130,6 +130,10 @@ private:
 // Rewrites safetensors files as one file with every 2-D weight in int8 (+ "<name>.qscale" F32 per row);
 // vectors stay F32. Returns "" on success.
 std::string quantizeToInt8(const std::vector<std::string>& src, const std::string& dst);
+// Same, 4-bit: 2-D weights whose width is a multiple of 32 become I4, packed two to a byte in groups of 32
+// (byte j of a group holds columns j and j+16, each stored +8), with "<name>.qscale" F32 [rows][cols/32].
+// Anything narrower stays int8. bits must be 8 or 4.
+std::string quantize(const std::vector<std::string>& src, const std::string& dst, int bits);
 
 // Rough device benchmark: {memory bandwidth GB/s, float GFLOPS}.
 std::vector<float> benchmark();

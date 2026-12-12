@@ -63,4 +63,41 @@ float lmQ8Dot(const int8_t* w, const int8_t* q, const float* s, int64_t n) {
 #endif
 }
 
+// 4-bit weights: n/32 groups of 16 bytes (byte j = column j in the low nibble, column j+16 in the high one, both +8)
+// with one float scale per group, against x given as lmQ8Quant output (same 32-wide blocks).
+float lmQ4Dot(const uint8_t* w, const float* ws, const int8_t* q, const float* s, int64_t n) {
+    const int64_t nb = n / 32;
+#if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
+    const uint8x16_t m4 = vdupq_n_u8(0x0F);
+    const int8x16_t s8 = vdupq_n_s8(8);
+    float32x4_t acc0 = vdupq_n_f32(0.f), acc1 = acc0;
+    int64_t b = 0;
+    for (; b + 2 <= nb; b += 2) {
+        const uint8x16_t v0 = vld1q_u8(w + b * 16), v1 = vld1q_u8(w + b * 16 + 16);
+        const int8x16_t l0 = vsubq_s8(vreinterpretq_s8_u8(vandq_u8(v0, m4)), s8), h0 = vsubq_s8(vreinterpretq_s8_u8(vshrq_n_u8(v0, 4)), s8);
+        const int8x16_t l1 = vsubq_s8(vreinterpretq_s8_u8(vandq_u8(v1, m4)), s8), h1 = vsubq_s8(vreinterpretq_s8_u8(vshrq_n_u8(v1, 4)), s8);
+        const int8_t* qp = q + b * 32;
+        int32x4_t d0 = vdotq_s32(vdotq_s32(vdupq_n_s32(0), l0, vld1q_s8(qp)), h0, vld1q_s8(qp + 16));
+        int32x4_t d1 = vdotq_s32(vdotq_s32(vdupq_n_s32(0), l1, vld1q_s8(qp + 32)), h1, vld1q_s8(qp + 48));
+        acc0 = vfmaq_n_f32(acc0, vcvtq_f32_s32(d0), ws[b] * s[b]);
+        acc1 = vfmaq_n_f32(acc1, vcvtq_f32_s32(d1), ws[b + 1] * s[b + 1]);
+    }
+    for (; b < nb; b++) {
+        const uint8x16_t v0 = vld1q_u8(w + b * 16);
+        const int8x16_t l0 = vsubq_s8(vreinterpretq_s8_u8(vandq_u8(v0, m4)), s8), h0 = vsubq_s8(vreinterpretq_s8_u8(vshrq_n_u8(v0, 4)), s8);
+        int32x4_t d0 = vdotq_s32(vdotq_s32(vdupq_n_s32(0), l0, vld1q_s8(q + b * 32)), h0, vld1q_s8(q + b * 32 + 16));
+        acc0 = vfmaq_n_f32(acc0, vcvtq_f32_s32(d0), ws[b] * s[b]);
+    }
+    return vaddvq_f32(vaddq_f32(acc0, acc1));
+#else
+    float t = 0.f;
+    for (int64_t b = 0; b < nb; b++) {
+        int32_t d = 0;
+        for (int j = 0; j < 16; j++) { const uint8_t v = w[b * 16 + j]; d += ((v & 15) - 8) * q[b * 32 + j] + ((v >> 4) - 8) * q[b * 32 + 16 + j]; }
+        t += d * ws[b] * s[b];
+    }
+    return t;
+#endif
+}
+
 }  // namespace lm

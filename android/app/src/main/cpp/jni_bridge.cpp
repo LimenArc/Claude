@@ -214,6 +214,12 @@ JNIEXPORT jstring JNICALL Java_dev_gpt2interp_Native_lmQuantize(JNIEnv* env, job
     for (jsize i = 0; i < n; i++) { auto s = (jstring)env->GetObjectArrayElement(paths, i); p.push_back(S(env, s)); env->DeleteLocalRef(s); }
     return env->NewStringUTF(lm::quantizeToInt8(p, S(env, dst)).c_str());
 }
+JNIEXPORT jstring JNICALL Java_dev_gpt2interp_Native_lmQuantizeBits(JNIEnv* env, jobject, jobjectArray paths, jstring dst, jint bits) {
+    std::vector<std::string> p;
+    jsize n = env->GetArrayLength(paths);
+    for (jsize i = 0; i < n; i++) { auto s = (jstring)env->GetObjectArrayElement(paths, i); p.push_back(S(env, s)); env->DeleteLocalRef(s); }
+    return env->NewStringUTF(lm::quantize(p, S(env, dst), (int)bits).c_str());
+}
 JNIEXPORT void JNICALL Java_dev_gpt2interp_Native_lmSetSteers(JNIEnv* env, jobject, jlong h, jintArray layers, jfloatArray vecs, jfloatArray scales) {
     auto& m = LH(h)->model;
     m.steers.clear();
