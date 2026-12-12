@@ -1,0 +1,58 @@
+[
+ {
+  "q": "Who won the most recent Super Bowl?",
+  "search": true
+ },
+ {
+  "q": "What's the weather in Chicago today?",
+  "search": true
+ },
+ {
+  "q": "What is the latest news about SpaceX?",
+  "search": true
+ },
+ {
+  "q": "Who is the current CEO of OpenAI?",
+  "search": true
+ },
+ {
+  "q": "What did the S&P 500 close at yesterday?",
+  "search": true
+ },
+ {
+  "q": "Who runs Apple now?",
+  "search": true
+ },
+ {
+  "q": "Any headlines this morning?",
+  "search": true
+ },
+ {
+  "q": "What happened in 2026?",
+  "search": true
+ },
+ {
+  "q": "What is 12 times 9?",
+  "search": false
+ },
+ {
+  "q": "Write a haiku about autumn.",
+  "search": false
+ },
+ {
+  "q": "What is the capital of France?",
+  "search": false
+ },
+ {
+  "q": "Explain how a transformer works.",
+  "search": false
+ },
+ {
+  "q": "Tell me a story about a knight.",
+  "search": false
+ },
+ {
+  "q": "Why is the sky blue?",
+  "search": false
+ }
+]
