@@ -110,13 +110,16 @@ fun DuelScreen(onBack: () -> Unit) {
                     m.reset()
                     val ids = m.encode(prompt).toMutableList()
                     var fed = 0
+                    val batch = ArrayList<DuelModel.Step>()
                     while (ids.size < prompt.length + 160) {
                         if (m.length >= m.T) { m.reset(); for (j in fed - m.T / 2 + 1 until fed) m.step(ids[j], knock) }   // full: keep the last half as context
                         val s = m.step(ids[fed], knock)
-                        withContext(Dispatchers.Main) { run.steps.add(s) }
+                        batch += s   // hand letters to the screen a dozen at a time, so drawing keeps up
+                        if (batch.size >= 12) { val b = batch.toList(); batch.clear(); withContext(Dispatchers.Main) { run.steps.addAll(b) } }
                         fed++
                         if (fed >= ids.size) ids += sample(s.probs, rnd, .7f)
                     }
+                    val b = batch.toList(); withContext(Dispatchers.Main) { run.steps.addAll(b) }
                 }
             }
             if (shotMode) picked = prompt.length - 1

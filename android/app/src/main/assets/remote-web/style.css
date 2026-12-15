@@ -458,7 +458,7 @@ html,body{font-feature-settings:"cv11","ss01","ss03";letter-spacing:-.011em}
 .duel-letters .txt span.sel{background:var(--k);color:#071018}
 .duel-inside .brow{display:grid;grid-template-columns:28px 1fr 40px;gap:8px;align-items:center;margin-top:5px;font-size:13px}
 .duel-inside code{font:13px var(--mono);color:var(--ink);min-width:24px}
-.duel-inside .bar{height:9px;border-radius:5px;background:var(--glass2);overflow:hidden} .duel-inside .bar i{display:block;height:100%}
+.duel-inside .dbar{height:9px;border-radius:5px;background:var(--glass2);overflow:hidden} .duel-inside .dbar i{display:block;height:100%}
 .duel-inside .lab{color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis} .duel-inside .lab.ok{color:var(--ink);font-weight:560}
 .duel-inside .brow.o{grid-template-columns:96px 1fr} .duel-inside .brow.n{grid-template-columns:44px 64px 1fr}
 #tab-play.duel-open .scroll>.h,#tab-play.duel-open .scroll>.lead,#tab-play.duel-open #playCards{display:none}

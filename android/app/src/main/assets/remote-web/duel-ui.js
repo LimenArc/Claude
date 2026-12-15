@@ -124,7 +124,7 @@
     });
   }
 
-  function bar(frac, color) { return el('div', { class: 'bar' }, el('i', { style: `width:${Math.max(1, Math.min(100, frac * 100))}%;background:${color}` })); }
+  function bar(frac, color) { return el('div', { class: 'dbar' }, el('i', { style: `width:${Math.max(1, Math.min(100, frac * 100))}%;background:${color}` })); }
 
   function inside(k, s) {
     const d = S.duel, m = d.models[k], lo = s.layers[S.layer], box = el('div', { class: 'duel-inside', style: `--k:${INK[k]}` }, el('div', { class: 'nm', text: NAME[k] }));
