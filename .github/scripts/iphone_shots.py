@@ -99,7 +99,7 @@ with sync_playwright() as p:
             shot(page, f"{label}-4b-duel-write")
             page.locator(".duel-inside").first.scroll_into_view_if_needed()
             shot(page, f"{label}-4c-duel-inside")
-            page.locator(".duel .duel-chips .chip", has_text="Layer 2").click()
+            page.get_by_role("button", name="Layer 2", exact=True).click()
             page.locator(".duel-inside").last.scroll_into_view_if_needed()
             shot(page, f"{label}-4d-duel-inside-grassmann")
             page.locator(".duel > button.btn.sm").click()

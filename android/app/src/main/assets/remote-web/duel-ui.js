@@ -16,7 +16,7 @@
   card.addEventListener('click', open);
 
   async function open() {
-    card.classList.add('hidden'); panel.classList.remove('hidden');
+    card.classList.add('hidden'); panel.classList.remove('hidden'); document.getElementById('tab-play').classList.add('duel-open'); const sc = document.querySelector('#tab-play .scroll'); if (sc) sc.scrollTop = 0;
     if (S.duel) return render();
     panel.textContent = 'Loading the two models…';
     try {
@@ -25,7 +25,7 @@
       render();
     } catch (e) { panel.textContent = "Couldn't load the two models: " + e.message; }
   }
-  function close() { panel.classList.add('hidden'); card.classList.remove('hidden'); }
+  function close() { panel.classList.add('hidden'); card.classList.remove('hidden'); document.getElementById('tab-play').classList.remove('duel-open'); }
 
   function sample(p, rnd, temp) {
     const w = Array.from(p, v => Math.pow(Math.max(v, 1e-12), 1 / temp)); let r = rnd() * w.reduce((a, b) => a + b, 0);
@@ -139,13 +139,13 @@
     } else {
       box.append(el('div', { class: 'muted sm', text: `Kept ${Math.round(lo.keep * 100)}% of the letter itself; the rest came from pairs with the letters this far back:` }));
       const mx = Math.max(...lo.offsetPull, 1e-6);
-      m.offsets.forEach((o, oi) => { const b = steps[S.picked - o]; box.append(el('div', { class: 'brow' }, el('code', { text: `${o} back` + (b ? ` (${show(b.char)})` : '') }), bar(lo.offsetPull[oi] / mx, INK.grassmann))); });
+      m.offsets.forEach((o, oi) => { const b = steps[S.picked - o]; box.append(el('div', { class: 'brow o' }, el('code', { text: `${o} back` + (b ? ` (${show(b.char)})` : '') }), bar(lo.offsetPull[oi] / mx, INK.grassmann))); });
     }
     const lit = Array.from(lo.mlp).map((v, n) => [v, n]).filter(([v]) => v > .25).sort((a, b) => b[0] - a[0]);
     box.append(el('div', { class: 'over', text: `Neurons lit in layer ${S.layer + 1}` }), el('div', { class: 'muted sm', text: `${lit.length} of ${lo.mlp.length} lit. Strongest, with what each one tracks across many stories:` }));
     lit.slice(0, 6).forEach(([v, n]) => {
       const lab = d.meta.labels[k][S.layer][n], ok = lab && lab[1] >= .9;
-      box.append(el('div', { class: 'brow' }, el('code', { text: '#' + n }), bar(v / lit[0][0], INK[k]),
+      box.append(el('div', { class: 'brow n' }, el('code', { text: '#' + n }), bar(v / lit[0][0], INK[k]),
         el('span', { class: ok ? 'lab ok' : 'lab', text: !lab ? 'no clear pattern' : ok ? lab[0] : `mostly ${lab[0]} (${Math.round(lab[1] * 100)}%)` })));
     });
     return box;

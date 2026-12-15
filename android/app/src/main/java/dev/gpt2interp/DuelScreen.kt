@@ -121,7 +121,7 @@ fun DuelScreen(onBack: () -> Unit) {
             }
             if (shotMode) picked = prompt.length - 1
             busy = false
-            if (DebugShots.shot == "duel-inside") { kotlinx.coroutines.delay(400); scroll.scrollTo(scroll.maxValue) }
+            if (DebugShots.shot == "duel-inside") { kotlinx.coroutines.delay(1500); scroll.scrollTo(scroll.maxValue) }
             if (shotMode) DebugShots.ready(DebugShots.shot!!)
         }
     }
@@ -336,7 +336,7 @@ private fun AttentionArcs(steps: List<DuelModel.Step>, at: Int, att: Array<Float
                 val w = row.getOrNull(j + shift) ?: continue
                 if (w < .04f) continue
                 val x0 = cw * (j - first + .5f); val x1 = cw * (span - .5f)
-                val path = Path().apply { moveTo(x0, base); quadraticBezierTo((x0 + x1) / 2, base - (x1 - x0) * .45f - 8f - h * 6f, x1, base) }
+                val path = Path().apply { moveTo(x0, base); quadraticTo((x0 + x1) / 2, base - (x1 - x0) * .45f - 8f - h * 6f, x1, base) }
                 drawPath(path, heads[h % 4].copy(alpha = (.15f + .85f * w).coerceAtMost(1f)), style = Stroke(1.5f + 4f * w))
             }
         }
@@ -352,7 +352,7 @@ fun DuelCard(onOpen: () -> Unit) {
             val w = size.width; val h = size.height; val b = h * .8f
             for (k in 0 until 10) { // attention: arcs back
                 val x1 = w * .42f; val x0 = w * (.06f + k * .033f)
-                drawPath(Path().apply { moveTo(x0, b); quadraticBezierTo((x0 + x1) / 2, b - (x1 - x0) * .6f, x1, b) }, AttnInk.copy(alpha = .2f + .06f * k), style = Stroke(2f))
+                drawPath(Path().apply { moveTo(x0, b); quadraticTo((x0 + x1) / 2, b - (x1 - x0) * .6f, x1, b) }, AttnInk.copy(alpha = .2f + .06f * k), style = Stroke(2f))
             }
             for (k in 0 until 6) { // grassmann: fixed-distance pairs spanning planes
                 val x = w * (.58f + k * .065f); val d = 18f + k * 8f

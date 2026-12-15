@@ -28,6 +28,10 @@ jobs:
         run: |
           "$RUNNER_TEMP/kotlinc/bin/kotlinc" android/app/src/main/java/dev/gpt2interp/ToolCalls.kt python/ToolCallsTest.kt -cp "$RUNNER_TEMP/json.jar" -include-runtime -d "$RUNNER_TEMP/t.jar" 2>&1 | grep -v "^warning" || true
           java -cp "$RUNNER_TEMP/t.jar:$RUNNER_TEMP/json.jar" ToolCallsTestKt python/toolcall_cases.json
+      - name: The Fold's duel models against the training script
+        run: |
+          "$RUNNER_TEMP/kotlinc/bin/kotlinc" android/app/src/main/java/dev/gpt2interp/DuelModel.kt python/duel/DuelCheck.kt -cp "$RUNNER_TEMP/json.jar" -include-runtime -d "$RUNNER_TEMP/d.jar" 2>&1 | grep -v "^warning" || true
+          java -cp "$RUNNER_TEMP/d.jar:$RUNNER_TEMP/json.jar" DuelCheckKt android/app/src/main/assets/remote-web
 
   helper-check:
     # The iPhone's own GPT-2: the Fold's package builder on the real weights, then the page's engine (in Node), against transformers.

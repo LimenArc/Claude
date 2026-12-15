@@ -64,7 +64,7 @@ for disp in "inner 1968x2184 420" "cover 1080x2520 420"; do
     adb shell pm clear $PKG >/dev/null
     adb shell appops set --uid $PKG MANAGE_EXTERNAL_STORAGE allow 2>/dev/null || true
     adb shell am start -W -n $PKG/dev.gpt2interp.MainActivity --es shot "$screen" >/dev/null
-    sleep 8
+    sleep 8; case "$screen" in duel*) sleep 20;; esac
     adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null 2>&1 || true
     sleep 1
     adb exec-out screencap -p > "shots/$1-$screen.png"
