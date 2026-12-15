@@ -399,7 +399,7 @@ private fun CiDriver(vm: AppViewModel, lab: PlayLab, go: (String?) -> Unit) {
         var w = 0; while (hub.installed.none { it.id == id } && w++ < 1800) { delay(1000); hub.taskError?.let { DebugShots.ready("error $it"); return@LaunchedEffect } }
         hub.selectChat(id, null)
         if (!vm.gpt2Ready) vm.setUpModel()
-        w = 0; while (!vm.gpt2Ready && w++ < 1800) { delay(1000); (vm.modelState as? ModelState.Failed)?.let { log("gpt2 setup failed: ${it.message}"); break } }
+        w = 0; while (!vm.gpt2Ready && w++ < 1800) { delay(1000); val f = vm.modelState as? ModelState.Failed; if (f != null) { log("gpt2 setup failed: ${f.message}"); break } }
         log("gpt2 ready=${vm.gpt2Ready}")
         // 1. Guess the next word, with the real chat model.
         go("guess"); lab.guessModel = "qwen"; lab.guessNew(); delay(1500)
