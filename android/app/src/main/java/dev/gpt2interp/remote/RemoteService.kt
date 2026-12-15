@@ -38,7 +38,7 @@ class RemoteService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) { RemoteHost.stop(this); stopSelf(); return START_NOT_STICKY }
         val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= 26) nm.createNotificationChannel(NotificationChannel(CHANNEL, "Sharing to iPhone", NotificationManager.IMPORTANCE_LOW))
+        if (Build.VERSION.SDK_INT >= 26) nm.createNotificationChannel(NotificationChannel(CHANNEL, "Phone remote", NotificationManager.IMPORTANCE_LOW))
         if (Build.VERSION.SDK_INT >= 34) startForeground(ID, build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else startForeground(ID, build())
         if (wake == null) wake = (getSystemService(POWER_SERVICE) as PowerManager)
@@ -54,13 +54,13 @@ class RemoteService : Service() {
     private fun build(): Notification {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
         val stop = PendingIntent.getService(this, 1, Intent(this, RemoteService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
-        val ip = RemoteHost.addresses.firstOrNull()?.ip
+        val ip = RemoteHost.bestAddress?.ip
         val text = (if (ip != null) "${RemoteHost.link(ip)}  ·  " else "") + "code ${RemoteHost.code}" +
             (if (RemoteHost.people > 0) "  ·  ${RemoteHost.people} connected" else "") +
             (if (RemoteHost.allowInternet) "  ·  internet ON" else "")
         val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL) else @Suppress("DEPRECATION") Notification.Builder(this)
         return b.setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle("Sharing your AI to iPhone")
+            .setContentTitle("Phone remote is on")
             .setContentText(text)
             .setOngoing(true)
             .setContentIntent(open)

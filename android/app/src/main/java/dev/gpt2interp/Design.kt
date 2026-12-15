@@ -78,8 +78,8 @@ object Type {
     val body = TextStyle(fontFamily = Sans, fontWeight = FontWeight(400), fontSize = 16.sp, lineHeight = 24.sp, letterSpacing = (-0.1).sp, color = Fold.Ink)
     val callout = TextStyle(fontFamily = Sans, fontWeight = FontWeight(400), fontSize = 14.sp, lineHeight = 20.sp, color = Fold.Ink2)
     val caption = TextStyle(fontFamily = Sans, fontWeight = FontWeight(500), fontSize = 12.sp, lineHeight = 16.sp, color = Fold.Ink3)
-    /** Small all-caps labels over sections and stats. */
-    val over = TextStyle(fontFamily = Mono, fontWeight = FontWeight(500), fontSize = 10.5.sp, letterSpacing = 1.6.sp, color = Fold.Ink3)
+    /** Small labels over sections and stats: sentence case, same family as the text, so the page reads as one voice. */
+    val over = TextStyle(fontFamily = Sans, fontWeight = FontWeight(600), fontSize = 12.sp, lineHeight = 16.sp, letterSpacing = 0.1.sp, color = Fold.Ink3)
     val num = TextStyle(fontFamily = Mono, fontWeight = FontWeight(600), fontSize = 20.sp, letterSpacing = (-0.4).sp, color = Fold.Ink)
     val code = TextStyle(fontFamily = Mono, fontWeight = FontWeight(400), fontSize = 12.sp, lineHeight = 17.sp, color = Fold.Ink2)
 }
@@ -102,27 +102,19 @@ object WebInk {
 
 // ================================================================ surfaces
 /**
- * A raised glass panel: a faint top-lit fill, a hairline that is brighter on top (light from above), and optional
- * coloured edge light. Depth comes from the fill gradient and a soft dark halo drawn behind.
+ * A raised surface: flat fill, a hairline edge, nothing glowing. [lit] gives the edge one quiet colour for "on" states.
+ * [depth] is kept for old callers and no longer draws a halo.
  */
-fun Modifier.panel(shape: Shape = RoundedCornerShape(24.dp), lit: Color? = null, depth: Boolean = true): Modifier =
-    (if (depth) drawBehind {
-        drawRoundRect(Brush.radialGradient(listOf(Color.Black.copy(alpha = .45f), Color.Transparent),
-            center = Offset(size.width / 2, size.height * .62f), radius = maxOf(size.width, size.height) * .75f),
-            topLeft = Offset(-24f, -10f), size = Size(size.width + 48f, size.height + 44f), cornerRadius = CornerRadius(60f))
-    } else Modifier)
-        .clip(shape)
-        .background(Brush.verticalGradient(listOf(Color(0xFF151B2E).copy(alpha = .86f), Color(0xFF0B0F1C).copy(alpha = .86f))), shape)
-        .border(1.dp, Brush.verticalGradient(
-            if (lit != null) listOf(lit.copy(alpha = .75f), lit.copy(alpha = .18f), Color.White.copy(alpha = .04f))
-            else listOf(Color.White.copy(alpha = .16f), Color.White.copy(alpha = .05f), Color.White.copy(alpha = .03f))), shape)
+@Suppress("UNUSED_PARAMETER")
+fun Modifier.panel(shape: Shape = RoundedCornerShape(20.dp), lit: Color? = null, depth: Boolean = true): Modifier =
+    clip(shape).background(Fold.Surface, shape).border(1.dp, lit?.copy(alpha = .4f) ?: Fold.Line, shape)
 
 /** A thin raised chip surface. */
 fun Modifier.chip(selected: Boolean = false, accent: Color = Fold.Cyan): Modifier {
     val shape = RoundedCornerShape(50)
     return clip(shape)
-        .background(if (selected) accent.copy(alpha = .16f) else Color.White.copy(alpha = .05f), shape)
-        .border(1.dp, if (selected) accent.copy(alpha = .55f) else Color.White.copy(alpha = .09f), shape)
+        .background(if (selected) accent.copy(alpha = .16f) else Fold.Surface2, shape)
+        .border(1.dp, if (selected) accent.copy(alpha = .35f) else Color.Transparent, shape)
 }
 
 // ================================================================ haptics
@@ -137,25 +129,20 @@ class Haptics(private val view: View) {
 fun rememberHaptics(): Haptics { val v = LocalView.current; return remember(v) { Haptics(v) } }
 
 // ================================================================ buttons
-/** Main action: a gradient pill that sinks slightly when pressed. */
+/** Main action: a solid accent pill that sinks slightly when pressed. */
 @Composable
 fun PrimaryButton(label: String, modifier: Modifier = Modifier, enabled: Boolean = true, small: Boolean = false, onClick: () -> Unit) {
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
-    val sc by animateFloatAsState(if (pressed) .96f else 1f, spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium), label = "press")
+    val sc by animateFloatAsState(if (pressed) .97f else 1f, spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), label = "press")
     val h = rememberHaptics()
     val shape = RoundedCornerShape(50)
     Box(modifier.graphicsLayer { scaleX = sc; scaleY = sc; alpha = if (enabled) 1f else .4f }
-        .drawBehind {
-            drawRoundRect(Brush.horizontalGradient(listOf(Fold.Cyan.copy(alpha = .35f), Fold.Violet.copy(alpha = .35f))),
-                topLeft = Offset(8f, 14f), size = Size(size.width - 16f, size.height), cornerRadius = CornerRadius(size.height))
-        }
-        .clip(shape).background(Brush.horizontalGradient(listOf(Color(0xFF52E6F2), Color(0xFF9B87FF), Color(0xFFFFA86B))), shape)
-        .border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = .55f), Color.White.copy(alpha = .0f))), shape)
+        .clip(shape).background(Fold.Accent, shape)
         .clickable(src, null, enabled) { h.confirm(); onClick() }
-        .padding(horizontal = if (small) 18.dp else 26.dp, vertical = if (small) 10.dp else 15.dp),
+        .padding(horizontal = if (small) 18.dp else 24.dp, vertical = if (small) 10.dp else 14.dp),
         contentAlignment = Alignment.Center) {
-        Text(label, style = Type.title3.copy(color = Color(0xFF071018), fontSize = if (small) 14.sp else 16.sp, fontWeight = FontWeight(650)), maxLines = 1)
+        Text(label, style = Type.title3.copy(color = Fold.Bg, fontSize = if (small) 14.sp else 16.sp, fontWeight = FontWeight(600)), maxLines = 1)
     }
 }
 
@@ -183,11 +170,10 @@ fun RoundGlyph(glyph: Glyph, label: String, modifier: Modifier = Modifier, lit: 
     val sc by animateFloatAsState(if (pressed) .9f else 1f, spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium), label = "press")
     val h = rememberHaptics()
     Box(modifier.size(size).graphicsLayer { scaleX = sc; scaleY = sc; alpha = if (enabled) 1f else .35f }.clip(RoundedCornerShape(50))
-        .background(if (lit) Brush.linearGradient(listOf(Color(0xFF52E6F2), Color(0xFF9B87FF))) else Brush.linearGradient(listOf(Color.White.copy(alpha = .08f), Color.White.copy(alpha = .04f))))
-        .border(1.dp, if (lit) Color.White.copy(alpha = .35f) else Color.White.copy(alpha = .1f), RoundedCornerShape(50))
+        .background(if (lit) Fold.Accent else Fold.Surface2)
         .clickable(src, null, enabled, onClickLabel = label) { h.tick(); onClick() },
         contentAlignment = Alignment.Center) {
-        GlyphIcon(glyph, if (lit) Color(0xFF071018) else Fold.Ink, size * .44f)
+        GlyphIcon(glyph, if (lit) Fold.Bg else Fold.Ink, size * .44f)
     }
 }
 
@@ -242,7 +228,7 @@ fun DrawScope.drawGlyph(g: Glyph, color: Color) {
 }
 
 // ================================================================ tabs
-/** Text tabs with a gradient bar that glides to the selected one. */
+/** Text tabs with a short accent bar that glides to the selected one. */
 @Composable
 fun TabBar(items: List<String>, selected: Int, modifier: Modifier = Modifier, onSelect: (Int) -> Unit) {
     val h = rememberHaptics()
@@ -253,12 +239,12 @@ fun TabBar(items: List<String>, selected: Int, modifier: Modifier = Modifier, on
             items.forEachIndexed { i, s ->
                 Box(Modifier.weight(1f).height(46.dp).clickable(remember { MutableInteractionSource() }, null) { if (i != selected) { h.tick(); onSelect(i) } },
                     contentAlignment = Alignment.Center) {
-                    val a by animateFloatAsState(if (i == selected) 1f else .55f, tween(220), label = "ta")
-                    Text(s, style = Type.title3.copy(fontSize = 15.sp, color = Fold.Ink.copy(alpha = a), fontWeight = FontWeight(if (i == selected) 650 else 500)))
+                    val a by animateFloatAsState(if (i == selected) 1f else .5f, tween(220), label = "ta")
+                    Text(s, style = Type.title3.copy(fontSize = 15.sp, color = Fold.Ink.copy(alpha = a), fontWeight = FontWeight(if (i == selected) 600 else 500)))
                 }
             }
         }
-        Box(Modifier.offset(x = x + w * .3f, y = 42.dp).width(w * .4f).height(3.dp).clip(RoundedCornerShape(50)).background(Fold.gradH))
+        Box(Modifier.offset(x = x + w / 2 - 12.dp, y = 42.dp).width(24.dp).height(2.dp).clip(RoundedCornerShape(50)).background(Fold.Accent))
     }
 }
 
@@ -274,10 +260,9 @@ fun Sparkline(values: List<Float>, color: Color, modifier: Modifier = Modifier, 
         val line = Path(); line.moveTo(pt(0).x, pt(0).y)
         for (i in 1 until n) { val a = pt(i - 1); val b = pt(i); val mx = (a.x + b.x) / 2; line.cubicTo(mx, a.y, mx, b.y, b.x, b.y) }
         val fill = Path(); fill.addPath(line); fill.lineTo(size.width, size.height); fill.lineTo(0f, size.height); fill.close()
-        drawPath(fill, Brush.verticalGradient(listOf(color.copy(alpha = .32f), color.copy(alpha = 0f))))
+        drawPath(fill, Brush.verticalGradient(listOf(color.copy(alpha = .18f), color.copy(alpha = 0f))))
         drawPath(line, color, style = Stroke(1.6.dp.toPx(), cap = StrokeCap.Round))
         drawCircle(color, 2.6.dp.toPx(), pt(n - 1))
-        drawCircle(color.copy(alpha = .25f), 6.dp.toPx(), pt(n - 1))
     }
 }
 
@@ -285,7 +270,7 @@ fun Sparkline(values: List<Float>, color: Color, modifier: Modifier = Modifier, 
 @Composable
 fun Stat(label: String, value: String, unit: String = "", modifier: Modifier = Modifier, spark: List<Float>? = null, color: Color = Fold.Cyan, sparkMax: Float? = null) {
     Column(modifier) {
-        Text(label.uppercase(), style = Type.over, maxLines = 1)
+        Text(label.replaceFirstChar { it.uppercase() }, style = Type.over, maxLines = 1)
         Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(top = 3.dp)) {
             Text(value, style = Type.num, maxLines = 1)
             if (unit.isNotEmpty()) Text(" $unit", style = Type.caption.copy(color = Fold.Ink2), modifier = Modifier.padding(bottom = 3.dp), maxLines = 1)
@@ -297,7 +282,7 @@ fun Stat(label: String, value: String, unit: String = "", modifier: Modifier = M
 /** Section label used across the app. */
 @Composable
 fun Overline(text: String, modifier: Modifier = Modifier, color: Color = Fold.Ink3) =
-    Text(text.uppercase(), style = Type.over.copy(color = color), modifier = modifier)
+    Text(text.replaceFirstChar { it.uppercase() }, style = Type.over.copy(color = color), modifier = modifier)
 
 /** A small coloured dot plus text, for legends. */
 @Composable

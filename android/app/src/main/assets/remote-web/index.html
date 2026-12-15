@@ -32,6 +32,7 @@
 
 <!-- ============ App ============ -->
 <main id="app" class="app hidden">
+  <div id="offline" class="offline hidden" role="status"><b>Can't reach the Fold.</b> <span id="offlineWhy">If you joined its hotspot, check the hotspot is still on. Trying again…</span></div>
   <header class="top">
     <div class="brand-sm"><svg viewBox="0 0 24 24" class="mark"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="4"/></svg>Fold Lab <small>v8</small></div>
     <button id="statusChip" class="chip status" type="button"><i class="dot"></i><span>Connecting</span></button>
@@ -133,15 +134,21 @@
       </form>
 
       <div class="glass helper-card" id="helperCard">
-        <div class="card-h">This iPhone <span class="muted sm" id="helperState"></span></div>
+        <div class="card-h">This phone <span class="muted sm" id="helperState"></span></div>
         <p class="muted sm" id="helperNote">GPT-2 small can run right on this phone. It downloads about 125 MB from the Fold once, then works here even when the Fold is busy.</p>
         <div class="row wrap">
-          <button id="helperGet" class="btn" type="button">Get GPT-2 on this iPhone</button>
-          <span class="seg hidden" id="whereSeg"><button type="button" data-w="fold" class="on">Write on the Fold</button><button type="button" data-w="phone">Write on this iPhone</button></span>
+          <button id="helperGet" class="btn" type="button">Get GPT-2 on this phone</button>
+          <span class="seg hidden" id="whereSeg"><button type="button" data-w="fold" class="on">Write on the Fold</button><button type="button" data-w="phone">Write on this phone</button></span>
           <button id="helperHelp" class="btn sm hidden" type="button" aria-pressed="false">Help the Fold</button>
         </div>
         <div id="helperBar" class="img-prog hidden helper-bar"><i></i></div>
         <p class="muted sm" id="helperGpu"></p>
+      </div>
+
+      <div class="glass helper-card" id="liteCard">
+        <div class="card-h">Smooth mode <span class="muted sm" id="liteState"></span></div>
+        <p class="muted sm">Lighter drawing for phones with less memory, like a Galaxy A15. The web animates at half speed and sharpness, and stops when you can't see it. The answers are the same.</p>
+        <div class="row wrap"><button id="liteBtn" class="btn sm" type="button" aria-pressed="false">Turn on</button></div>
       </div>
 
       <div id="labOut" class="lab-out hidden">

@@ -83,17 +83,17 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 // ---------------------------------------------------------------- theme
-// One look everywhere: the Fold Lab night with glass panels (same palette as the iPhone page).
+// One look everywhere: calm dark surfaces, one accent (same palette as the phone page).
 private val FoldColors = darkColorScheme(
-    primary = Fold.Cyan, onPrimary = Fold.Bg, primaryContainer = Color(0xFF123B48), onPrimaryContainer = Color(0xFFD2F8FC),
-    secondary = Fold.Orange, onSecondary = Color(0xFF2A1000), secondaryContainer = Color(0xFF47270F), onSecondaryContainer = Color(0xFFFFDCC8),
-    tertiary = Fold.Violet, onTertiary = Color(0xFF1C0E44), tertiaryContainer = Color(0xFF2B2160), onTertiaryContainer = Color(0xFFE6DEFF),
+    primary = Fold.Accent, onPrimary = Fold.Bg, primaryContainer = Color(0xFF262C4A), onPrimaryContainer = Color(0xFFDDE1FF),
+    secondary = Fold.Orange, onSecondary = Color(0xFF2A1A08), secondaryContainer = Color(0xFF3A2C1E), onSecondaryContainer = Color(0xFFF6DEC6),
+    tertiary = Fold.Violet, onTertiary = Color(0xFF1E1840), tertiaryContainer = Color(0xFF2A2548), onTertiaryContainer = Color(0xFFE6E1FF),
     background = Fold.Bg, onBackground = Fold.Ink,
-    surface = Color(0xFF0A0E1A), onSurface = Fold.Ink, surfaceVariant = Color(0xFF161C30), onSurfaceVariant = Fold.Ink2,
-    surfaceContainerLowest = Color(0xFF080B16), surfaceContainerLow = Color(0xFF0D1222), surfaceContainer = Color(0xFF111729),
-    surfaceContainerHigh = Color(0xFF161D33), surfaceContainerHighest = Color(0xFF1C243E),
+    surface = Fold.Bg, onSurface = Fold.Ink, surfaceVariant = Fold.Surface2, onSurfaceVariant = Fold.Ink2,
+    surfaceContainerLowest = Color(0xFF0A0C10), surfaceContainerLow = Color(0xFF11141B), surfaceContainer = Fold.Surface,
+    surfaceContainerHigh = Fold.Surface2, surfaceContainerHighest = Color(0xFF232835),
     inverseSurface = Fold.Ink, inverseOnSurface = Fold.Bg,
-    outline = Color(0xFF39425C), outlineVariant = Color(0xFF232B42), error = Color(0xFFFF6B7A), onError = Color(0xFF2A0008),
+    outline = Color(0xFF3A3F4C), outlineVariant = Color(0xFF262A34), error = Fold.Red, onError = Color(0xFF2A0808),
 )
 
 private val FoldType = Typography().let { t ->

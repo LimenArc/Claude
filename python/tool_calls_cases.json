@@ -1,0 +1,17 @@
+[
+ {"text": "Paris is the capital of France.", "status": "none"},
+ {"text": "<tool_call>\n<function=calculator>\n<parameter=expression>\n18% * 1250\n</parameter>\n</function>\n</tool_call>", "status": "ok", "name": "calculator", "args": {"expression": "18% * 1250"}},
+ {"text": "<tool_call>\n{\"name\": \"calculator\", \"arguments\": {\"expression\": \"sqrt(2) * 10\"}}\n</tool_call>", "status": "ok", "name": "calculator", "args": {"expression": "sqrt(2) * 10"}},
+ {"text": "<tool_call>\n<function=current_time>\n</function>\n</tool_call>", "status": "ok", "name": "current_time", "args": {}},
+ {"text": "<tool_call>\n<function=current_time>\n<parameter=timezone>\nAsia/Tokyo\n</parameter>\n</function>\n</tool_call>", "status": "ok", "name": "current_time", "args": {"timezone": "Asia/Tokyo"}},
+ {"text": "{\"name\": \"current_time\", \"arguments\": {}}", "status": "ok", "name": "current_time", "args": {}},
+ {"text": "<tool_call>\n<function=notes>\n<parameter=action>\nsave\n</parameter>\n<parameter=text>\nBuy milk and eggs on Friday\n</parameter>\n</function>\n</tool_call>", "status": "ok", "name": "notes", "args": {"action": "save", "text": "Buy milk and eggs on Friday"}},
+ {"text": "<tool_call>\n<function=notes>\n<parameter=action>\nlist\n</parameter>\n</function>\n</tool_call>", "status": "ok", "name": "notes", "args": {"action": "list"}},
+ {"text": "<tool_call>\n{\"name\": \"notes\", \"arguments\": {\"action\": \"search\", \"query\": \"  wifi   password \"}}\n</tool_call>", "status": "ok", "name": "notes", "args": {"action": "search", "query": "wifi password"}},
+ {"text": "<tool_call>\n<function=notes>\n<parameter=action>\ndelete\n</parameter>\n</function>\n</tool_call>", "status": "bad"},
+ {"text": "<tool_call>\n<function=notes>\n<parameter=action>\nsave\n</parameter>\n</function>\n</tool_call>", "status": "bad"},
+ {"text": "<tool_call>\n<function=calculator>\n<parameter=expression>\n\n</parameter>\n</function>\n</tool_call>", "status": "bad"},
+ {"text": "<tool_call>\n<function=send_email>\n<parameter=to>\nx@example.com\n</parameter>\n</function>\n</tool_call>", "status": "bad"},
+ {"text": "<tool_call>\n{\"name\": \"calculator\", \"arguments\": {\"expression\": [1, 2]}}\n</tool_call>", "status": "bad"},
+ {"text": "<tool_call>\n<function=web_search>\n<parameter=query>\nlatest iPhone\n</parameter>\n</function>\n</tool_call>", "status": "ok", "name": "web_search", "args": {"query": "latest iPhone"}}
+]

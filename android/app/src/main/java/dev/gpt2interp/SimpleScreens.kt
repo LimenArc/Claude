@@ -72,7 +72,7 @@ private val WELCOME_FACTS = listOf(
     "Every word it writes is a vote among a quarter of a million possible pieces of text.",
     "Glass box lights each word by how sure the model was. Tap a word to see what it nearly said.",
     "Play with its brain lets you turn up a concept, like the ocean, and watch it leak into every answer.",
-    "Share to iPhone lets friends chat with it from Safari while it runs here.",
+    "Phone remote lets another phone chat with it over the Fold's hotspot while it runs here.",
 )
 
 @Composable
@@ -321,7 +321,9 @@ fun AdvancedScreen(vm: AppViewModel, goChat: () -> Unit) {
                     "Models" -> ModelsScreen(vm, goChat)
                     "Agents" -> AgentsScreen(vm, goChat) { page = "Models" }
                     "Research lab" -> LabScreen(vm)
-                    "Share to iPhone" -> dev.gpt2interp.remote.ShareScreen { vm.startSharing() }
+                    "Phone remote" -> dev.gpt2interp.remote.ShareScreen { vm.startSharing() }
+                    "Agent mode" -> AgentModeScreen(vm) { page = "Models" }
+                    "Playground" -> PlaygroundScreen(vm) { page = "Models" }
                     else -> SettingsScreen(vm)
                 }
             }
@@ -331,14 +333,16 @@ fun AdvancedScreen(vm: AppViewModel, goChat: () -> Unit) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val cols = if (maxWidth >= 600.dp) 2 else 1
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-            ScreenTitle("", "Advanced", "Models, your own AI characters, the research lab, and sharing to an iPhone.")
+            ScreenTitle("", "Advanced", "Models, your own AI characters, the research lab, and using another phone as a remote.")
             val sharing = dev.gpt2interp.remote.RemoteHost.running
             ThisFoldCard(vm.hub, sharing, wide = cols > 1)
             val rows = listOf<Triple<String, String, String>>(
                 Triple("📦", "Models", "Download other AI models, see what fits this phone"),
+                Triple("🛰️", "Agent mode", "Works on a goal with search, mail and notes; you approve every send"),
+                Triple("🎲", "Playground", "Guess the next word, GPT-2 vs Qwen, name a feature, lie detector demo"),
                 Triple("🤖", "Agents", "Create and train your own AI characters"),
-                Triple("📡", "Share to iPhone", if (sharing) "On · code ${dev.gpt2interp.remote.RemoteHost.code} · ${dev.gpt2interp.remote.RemoteHost.people} connected"
-                    else "Use this Fold's AI from an iPhone or another phone, in Safari"),
+                Triple("📡", "Phone remote", if (sharing) "On · code ${dev.gpt2interp.remote.RemoteHost.code} · ${dev.gpt2interp.remote.RemoteHost.people} connected"
+                    else "Use another phone (A15, iPhone) as a remote over the Fold's hotspot"),
                 Triple("🔬", "Research lab", "GPT-2 internals, neuron web, training, self-test, device details"),
                 Triple("⚙️", "Settings", "Research tools in chat, Hugging Face token, storage"),
                 Triple("📲", "Share this app", "Send it to a friend in a couple of taps"),
@@ -349,7 +353,7 @@ fun AdvancedScreen(vm: AppViewModel, goChat: () -> Unit) {
                     row.forEachIndexed { c, (emoji, title, sub) ->
                         Box(Modifier.weight(1f)) {
                             val accent = accents[(r * cols + c) % accents.size]
-                            val lit = title == "Share to iPhone" && sharing
+                            val lit = title == "Phone remote" && sharing
                             val go: () -> Unit = { if (title == "Share this app") share = true else page = title }
                             if (cols > 1) MenuTile(emoji, title, sub, accent, lit, go) else MenuRow(emoji, title, sub, accent, lit, go)
                         }
@@ -380,7 +384,7 @@ private fun ThisFoldCard(hub: LmHub, sharing: Boolean, wide: Boolean) {
         Triple("🧠", "Chat model", model),
         Triple("⚡", "Memory free", d?.let { Estimator.gb(it.availRam) } ?: "…"),
         Triple("💾", "Storage free", d?.let { Estimator.gb(it.storageFree) } ?: "…"),
-        Triple("📡", "iPhone sharing", if (sharing) "On" else "Off"),
+        Triple("📡", "Phone remote", if (sharing) "On" else "Off"),
     )
     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp).glass(RoundedCornerShape(26.dp), lit = true).padding(18.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -393,7 +397,7 @@ private fun ThisFoldCard(hub: LmHub, sharing: Boolean, wide: Boolean) {
                 Column(Modifier.weight(1f).clip(RoundedCornerShape(18.dp)).background(Fold.Bg.copy(alpha = .45f)).padding(12.dp)) {
                     Text("$emoji  $label", color = Fold.Ink3, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     Spacer(Modifier.height(4.dp))
-                    Text(value, color = if (label == "iPhone sharing" && sharing) Fold.Green else Fold.Ink, fontSize = if (wide) 19.sp else 16.sp,
+                    Text(value, color = if (label == "Phone remote" && sharing) Fold.Green else Fold.Ink, fontSize = if (wide) 19.sp else 16.sp,
                         fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }

@@ -511,7 +511,63 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ================================================================== chat, library, device, agents
+    // ------------------------------------------------------------------ playground helpers (GPT-2, without your changes)
+    val gpt2Ready get() = engine != null && tokenizer != null
+    private suspend fun <T> gpt2(block: suspend (Engine, Gpt2Tokenizer) -> T): T = engineLock.withLock {
+        val eng = engine ?: throw IllegalStateException("GPT-2 isn't set up yet. Open Lab > Research lab to set it up.")
+        val tok = tokenizer ?: throw IllegalStateException("GPT-2 isn't set up yet.")
+        eng.clearInterventions()
+        try { block(eng, tok) } finally { withContext(NonCancellable) { eng.setCache(emptyList()); eng.applyIvs() } }
+    }
+    private fun ids(tok: Gpt2Tokenizer, text: String) = tok.encode(text).let { if (it.isEmpty()) intArrayOf(Gpt2Tokenizer.EOT_ID) else it }.takeLast(1000).toIntArray()
+
+    suspend fun gpt2Next(text: String, k: Int = 12): List<PlaygroundCore.Option> = gpt2 { eng, tok ->
+        val logits = eng.forward(ids(tok, text), 0)
+        val p = Sampling.softmax(logits)
+        Sampling.topK(logits, k).map { PlaygroundCore.Option(tok.tokenText(it), p[it]) }
+    }
+
+    /** GPT-2 continues the text (it has no chat mode). Returns the new text, tokens/s and mean confidence. */
+    suspend fun gpt2Continue(text: String, n: Int, onText: (String) -> Unit): LmHub.OneAnswer = gpt2 { eng, tok ->
+        val all = ids(tok, text).toMutableList(); val out = ArrayList<Int>(); val ps = ArrayList<Float>()
+        val t0 = System.currentTimeMillis()
+        var logits = eng.forward(all.toIntArray(), 0)
+        val tg = System.nanoTime()
+        while (out.size < n && all.size < 1023) {
+            val next = Sampling.sample(logits, 0.7f)
+            if (next == Gpt2Tokenizer.EOT_ID) break
+            ps += Sampling.softmax(logits)[next]
+            all += next; out += next; onText(tok.decode(out.toIntArray()))
+            logits = eng.forward(intArrayOf(next), all.size - 1)
+        }
+        val secs = (System.nanoTime() - tg) / 1e9
+        LmHub.OneAnswer(tok.decode(out.toIntArray()).trim(), out.size, (out.size / maxOf(secs, 1e-3)).toFloat(), if (ps.isEmpty()) 0f else ps.average().toFloat(), System.currentTimeMillis() - t0)
+    }
+
+    /** Every MLP neuron's activation at every token: tokens, and per layer a [tokens x 3072] array. */
+    suspend fun gpt2Acts(text: String): Pair<List<String>, List<FloatArray>> = gpt2 { eng, tok ->
+        val names = (0 until 12).map { "blocks.$it.mlp.hook_post" }
+        eng.setCache(names)
+        val x = ids(tok, text)
+        eng.forward(x, 0)
+        x.map { tok.tokenText(it) } to names.map { eng.getCache(it) ?: error("missing $it") }
+    }
+
+    suspend fun gpt2Resid(texts: List<String>, layer: Int, onEach: (Int) -> Unit = {}): List<FloatArray> = gpt2 { eng, tok ->
+        val nm = "blocks.$layer.hook_resid_post"
+        eng.setCache(listOf(nm))
+        texts.mapIndexed { i, s -> eng.forward(ids(tok, s), 0); onEach(i); eng.getCache(nm)!!.let { a -> a.copyOfRange(a.size - 768, a.size) } }
+    }
+
+    suspend fun gpt2NeuronWords(layer: Int, neuron: Int): List<String> = gpt2 { eng, tok ->
+        val dir = eng.neuronOut(layer, neuron)
+        if (dir.size != 768) emptyList() else eng.topTokens(dir, 1, false, 8).firstOrNull()?.map { tok.tokenText(it.first) } ?: emptyList()
+    }
+
+    val features by lazy { FeatureStore(java.io.File(app.filesDir, "features.json")) }
+
     val hub = LmHub(app, viewModelScope, engineLock)
+    init { runCatching { AgentHost.attach(app, hub) } }
     /** Talking to it: the phone's speech recognizer, no time limit. */
     val voice = Voice(app)
     /** Pictures made on the Fold (SD-Turbo); the model sits next to the chat models. */

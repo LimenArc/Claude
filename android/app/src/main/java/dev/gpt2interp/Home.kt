@@ -120,17 +120,12 @@ fun App(vm: AppViewModel) {
     }
 }
 
-/** Night sky behind everything: two slow light pools, no noise. */
+/** The background: flat, with one faint still light from the top. */
 @Composable
 fun Backdrop(modifier: Modifier) {
-    val t = rememberInfiniteTransition(label = "bd")
-    val a by t.animateFloat(0f, 1f, infiniteRepeatable(tween(24000, easing = LinearEasing), RepeatMode.Reverse), label = "a")
-    Canvas(modifier.background(Color(0xFF05070F))) {
-        val w = size.width; val h = size.height
-        drawCircle(Brush.radialGradient(listOf(Color(0xFF1B2E6B).copy(alpha = .55f), Color.Transparent),
-            Offset(w * (.15f + .2f * a), h * .1f), w * .8f), w * .8f, Offset(w * (.15f + .2f * a), h * .1f))
-        drawCircle(Brush.radialGradient(listOf(Color(0xFF3A1859).copy(alpha = .45f), Color.Transparent),
-            Offset(w * (.9f - .15f * a), h * .95f), w * .7f), w * .7f, Offset(w * (.9f - .15f * a), h * .95f))
+    Canvas(modifier.background(Fold.Bg)) {
+        val w = size.width; val o = Offset(w * .5f, -size.height * .15f); val r = maxOf(w, size.height) * .75f
+        drawCircle(Brush.radialGradient(listOf(Color(0xFF262C46).copy(alpha = .45f), Color.Transparent), o, r), r, o)
     }
 }
 
@@ -140,12 +135,12 @@ private fun Wordmark() {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Canvas(Modifier.size(22.dp)) {
             val r = size.minDimension / 2
-            for (i in 0 until 3) drawCircle(listOf(WebInk.Linear, WebInk.Attn, WebInk.Gold)[i], r * (1f - i * .28f), center, style = Stroke(1.6.dp.toPx()))
-            drawCircle(Color.White, r * .14f, center)
+            for (i in 0 until 3) drawCircle(Fold.Accent.copy(alpha = 1f - i * .3f), r * (1f - i * .28f), center, style = Stroke(1.6.dp.toPx()))
+            drawCircle(Fold.Ink, r * .14f, center)
         }
         Spacer(Modifier.width(Sp.x2))
         Text("Fold Lab", style = Type.title3.copy(fontSize = 17.sp))
-        if (next) Text("NEXT", style = Type.over.copy(color = WebInk.Linear), modifier = Modifier.padding(start = 6.dp, top = 2.dp))
+        if (next) Text("Next", style = Type.over.copy(color = Fold.Accent), modifier = Modifier.padding(start = 6.dp, top = 2.dp))
     }
 }
 
@@ -188,7 +183,7 @@ fun FirstRun(hub: LmHub, done: () -> Unit) {
                 AnimatedContent(downloading, transitionSpec = { fadeIn(tween(500)) togetherWith fadeOut(tween(250)) }, label = "fr") { busy ->
                     if (busy) DownloadStage(hub, m.repo.substringAfter('/')) { hub.cancelTask(); started = false }
                     else Column {
-                        Overline("Fold Lab", color = WebInk.Linear)
+                        Overline("Fold Lab", color = Fold.Accent)
                         Text("Watch an AI think.", style = Type.hero, modifier = Modifier.padding(top = Sp.x2))
                         Text("A real language model runs on this phone. Every word it writes travels through its layers, and you see each one fire.",
                             style = Type.body.copy(color = Fold.Ink2), modifier = Modifier.padding(top = Sp.x3, bottom = Sp.x6))
@@ -267,7 +262,7 @@ fun DownloadStage(hub: LmHub, name: String, cancel: () -> Unit) {
     val moving = t?.label?.startsWith("Moving") == true
     Column(Modifier.fillMaxWidth()) {
         Overline(when { err != null -> "paused"; verifying -> "checking every byte"; moving -> "moving"; else -> "downloading" },
-            color = if (err != null) Fold.Orange else WebInk.Linear)
+            color = if (err != null) Fold.Orange else Fold.Accent)
         Text(name, style = Type.title1, modifier = Modifier.padding(top = Sp.x1))
         Spacer(Modifier.height(Sp.x5))
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -308,12 +303,12 @@ private fun Ring(p: Float?, modifier: Modifier) {
         val sw = 10.dp.toPx()
         val tl = Offset(sw / 2, sw / 2); val sz = Size(size.width - sw, size.height - sw)
         drawArc(Color.White.copy(alpha = .07f), 0f, 360f, false, tl, sz, style = Stroke(sw))
-        if (p == null) drawArc(Brush.sweepGradient(listOf(Color.Transparent, WebInk.Linear)), a, 100f, false, tl, sz, style = Stroke(sw, cap = StrokeCap.Round))
+        if (p == null) drawArc(Brush.sweepGradient(listOf(Color.Transparent, Fold.Accent)), a, 100f, false, tl, sz, style = Stroke(sw, cap = StrokeCap.Round))
         else {
-            drawArc(Brush.sweepGradient(listOf(WebInk.Linear, WebInk.Attn, WebInk.Gold, WebInk.Linear)), -90f, 360f * shown, false, tl, sz, style = Stroke(sw, cap = StrokeCap.Round))
+            drawArc(Fold.Accent, -90f, 360f * shown, false, tl, sz, style = Stroke(sw, cap = StrokeCap.Round))
             val ang = (-90f + 360f * shown) * PI.toFloat() / 180f
             val c = Offset(center.x + cos(ang) * sz.width / 2, center.y + sin(ang) * sz.height / 2)
-            drawCircle(WebInk.Gold.copy(alpha = .35f), sw * 1.4f, c); drawCircle(Color.White, sw * .42f, c)
+            drawCircle(Fold.Ink, sw * .42f, c)
         }
     }
 }
@@ -337,7 +332,7 @@ fun ExperimentsScreen(hub: LmHub, goLive: () -> Unit) {
                 Row(horizontalArrangement = Arrangement.spacedBy(Sp.x3), modifier = Modifier.padding(bottom = Sp.x3)) {
                     row.forEachIndexed { c, ch ->
                         val i = r * cols + c
-                        Column(Modifier.weight(1f).panel(RoundedCornerShape(26.dp)).clickable(enabled = ready && !hub.chatBusy) { hub.startChallenge(ch); goLive() }) {
+                        Column(Modifier.weight(1f).panel(RoundedCornerShape(20.dp)).clickable(enabled = ready && !hub.chatBusy) { hub.startChallenge(ch); goLive() }) {
                             Art(i, Modifier.fillMaxWidth().height(132.dp))
                             Column(Modifier.padding(Sp.x5)) {
                                 Text(ch.title, style = Type.title2)
@@ -349,7 +344,7 @@ fun ExperimentsScreen(hub: LmHub, goLive: () -> Unit) {
                     repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
-            Column(Modifier.fillMaxWidth().panel(RoundedCornerShape(26.dp), depth = false).padding(Sp.x5)) {
+            Column(Modifier.fillMaxWidth().panel(RoundedCornerShape(20.dp), depth = false).padding(Sp.x5)) {
                 Text("Make your own", style = Type.title2)
                 Text("On Live, open Dials: slide cheerful, formal, pirate or poetic, or type anything into “Obsessed with”. Peek shows what it is thinking about.",
                     style = Type.callout, modifier = Modifier.padding(top = Sp.x1, bottom = Sp.x3))
@@ -360,7 +355,7 @@ fun ExperimentsScreen(hub: LmHub, goLive: () -> Unit) {
     }
 }
 
-private fun artInk(i: Int) = listOf(WebInk.Linear, WebInk.Attn, WebInk.Gold, WebInk.Neg, Fold.Green)[i % 5]
+private fun artInk(i: Int) = if (i % 2 == 0) Fold.Accent else Fold.Violet
 
 /** Generated cover art for an experiment card: each one a different figure from the same family as the web. */
 @Composable
@@ -368,7 +363,7 @@ private fun Art(i: Int, modifier: Modifier) {
     val t = rememberInfiniteTransition(label = "art")
     val ph by t.animateFloat(0f, (2 * PI).toFloat(), infiniteRepeatable(tween(9000 + i * 1300, easing = LinearEasing)), label = "ph")
     val ink = artInk(i); val ink2 = artInk(i + 1)
-    Canvas(modifier.clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)).background(Brush.verticalGradient(listOf(ink.copy(alpha = .16f), Color.Transparent)))) {
+    Canvas(modifier.clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)).background(Brush.verticalGradient(listOf(ink.copy(alpha = .16f), Color.Transparent)))) {
         val w = size.width; val h = size.height; val cy = h * .55f
         when (i % 5) {
             0 -> for (k in 0 until 7) { // rings in perspective
@@ -417,7 +412,9 @@ fun LabHome(vm: AppViewModel, page: String?, open: (String?) -> Unit, goLive: ()
                     "Models" -> ModelsScreen(vm, goLive)
                     "Agents" -> AgentsScreen(vm, goLive) { open("Models") }
                     "Research lab" -> LabScreen(vm)
-                    "Share to iPhone" -> dev.gpt2interp.remote.ShareScreen { vm.startSharing() }
+                    "Phone remote" -> dev.gpt2interp.remote.ShareScreen { vm.startSharing() }
+                    "Agent mode" -> AgentModeScreen(vm) { open("Models") }
+                    "Playground" -> PlaygroundScreen(vm) { open("Models") }
                     else -> SettingsScreen(vm)
                 }
             }
@@ -427,9 +424,13 @@ fun LabHome(vm: AppViewModel, page: String?, open: (String?) -> Unit, goLive: ()
     val sharing = dev.gpt2interp.remote.RemoteHost.running
     val rows = listOf(
         Triple(Glyph.Cube, "Models", "${hub.installed.size} on this phone · download, compare, see what fits"),
+        Triple(Glyph.Spark, "Agent mode", if (AgentHost.running) "Working now · tap to watch or stop"
+            else if (AgentHost.waitingCount > 0) "${AgentHost.waitingCount} draft${if (AgentHost.waitingCount == 1) "" else "s"} wait for your tap"
+            else "Works on a goal with search, mail and notes; you approve every send"),
+        Triple(Glyph.Layers, "Playground", "Guess the next word, GPT-2 vs Qwen, name a feature, lie detector demo, share"),
         Triple(Glyph.Agent, "Agents", "Your own characters on top of a model"),
-        Triple(Glyph.Phone, "Share to iPhone", if (sharing) "On · code ${dev.gpt2interp.remote.RemoteHost.code} · ${dev.gpt2interp.remote.RemoteHost.people} connected"
-            else "Friends open the web from Safari while it runs here"),
+        Triple(Glyph.Phone, "Phone remote", if (sharing) "On · code ${dev.gpt2interp.remote.RemoteHost.code} · ${dev.gpt2interp.remote.RemoteHost.people} connected"
+            else "Another phone, like an A15, chats with it over the hotspot"),
         Triple(Glyph.Flask, "Research lab", "GPT-2 internals, training, self-test"),
         Triple(Glyph.Gear, "Settings", "Storage, Hugging Face token, research tools"),
         Triple(Glyph.Share, "Share this app", "Send it to a friend"),
@@ -442,12 +443,12 @@ fun LabHome(vm: AppViewModel, page: String?, open: (String?) -> Unit, goLive: ()
                 Column(mm, verticalArrangement = Arrangement.spacedBy(Sp.x3)) { ThisFold(hub, sharing); StorageCard(hub, ctx) }
             }
             val list: @Composable (Modifier) -> Unit = { mm ->
-                Column(mm.panel(RoundedCornerShape(26.dp))) {
+                Column(mm.panel(RoundedCornerShape(20.dp))) {
                     rows.forEachIndexed { i, (g, title, sub) ->
                         Row(Modifier.fillMaxWidth().clickable { if (title == "Share this app") shareApk(ctx) else open(title) }.padding(horizontal = Sp.x5, vertical = Sp.x4),
                             verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha = .05f)), contentAlignment = Alignment.Center) {
-                                GlyphIcon(g, if (title == "Share to iPhone" && sharing) Fold.Green else Fold.Ink, 20.dp)
+                                GlyphIcon(g, if (title == "Phone remote" && sharing) Fold.Green else Fold.Ink, 20.dp)
                             }
                             Spacer(Modifier.width(Sp.x4))
                             Column(Modifier.weight(1f)) { Text(title, style = Type.title3); Text(sub, style = Type.caption, maxLines = 1) }
@@ -467,20 +468,20 @@ fun LabHome(vm: AppViewModel, page: String?, open: (String?) -> Unit, goLive: ()
 @Composable
 private fun ThisFold(hub: LmHub, sharing: Boolean) {
     val d = hub.device
-    Column(Modifier.fillMaxWidth().panel(RoundedCornerShape(26.dp), lit = WebInk.Linear).padding(Sp.x5)) {
+    Column(Modifier.fillMaxWidth().panel(RoundedCornerShape(20.dp)).padding(Sp.x5)) {
         Overline("this phone")
         Text(d?.model ?: "Galaxy Z Fold", style = Type.title2, modifier = Modifier.padding(top = 2.dp, bottom = Sp.x4))
         Row(horizontalArrangement = Arrangement.spacedBy(Sp.x4)) {
             Stat("memory free", d?.let { "%.1f".format(it.availRam / 1e9) } ?: "–", "GB", Modifier.weight(1f))
             Stat("storage free", d?.let { "%.0f".format(it.storageFree / 1e9) } ?: "–", "GB", Modifier.weight(1f))
-            Stat("iPhone", if (sharing) "On" else "Off", "", Modifier.weight(1f), color = if (sharing) Fold.Green else Fold.Cyan)
+            Stat("Remote", if (sharing) "On" else "Off", "", Modifier.weight(1f), color = if (sharing) Fold.Green else Fold.Cyan)
         }
     }
 }
 
 @Composable
 private fun StorageCard(hub: LmHub, ctx: android.content.Context) {
-    Column(Modifier.fillMaxWidth().panel(RoundedCornerShape(26.dp), depth = false).padding(Sp.x5)) {
+    Column(Modifier.fillMaxWidth().panel(RoundedCornerShape(20.dp), depth = false).padding(Sp.x5)) {
         Overline("models folder")
         Text(if (hub.shared) "FoldLab/models (kept on reinstall)" else "Inside the app (lost on uninstall)", style = Type.title3, modifier = Modifier.padding(top = 2.dp, bottom = Sp.x3))
         if (!hub.shared) KeepRow(hub) { try { ctx.startActivity(hub.sharedSettingsIntent()) } catch (_: ActivityNotFoundException) {}; hub.markSharedAsked() }

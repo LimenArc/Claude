@@ -59,8 +59,32 @@ for disp in "inner 1968x2184 420" "cover 1080x2520 420"; do
   adb logcat -d | grep -E "FoldShots" | tail -12 || true
   adb logcat -d -b crash | head -60 || true
   adb logcat -d | grep -A12 "ANR in" | head -40 || true
-  # 2. The other screens.
-  for screen in welcome download play duel duel-inside models imagine knock voice; do
+  # 1b. Inner screen only: Replay on a real answer, then the Playground run end to end on real models
+  # (the guessing game, GPT-2 vs Qwen, a named feature, the true/false demo, a share card).
+  if [ "$1" = inner ]; then
+    adb shell pm clear $PKG >/dev/null
+    adb shell appops set --uid $PKG MANAGE_EXTERNAL_STORAGE allow 2>/dev/null || true
+    adb logcat -c
+    adb shell am start -W -n $PKG/dev.gpt2interp.MainActivity --es shot replay --es real "$REAL" >/dev/null
+    if wait_ready replay 900; then adb exec-out screencap -p > "shots/$1-real-replay.png"; echo "took $1-real-replay"; fi
+    adb shell pm clear $PKG >/dev/null
+    adb shell appops set --uid $PKG MANAGE_EXTERNAL_STORAGE allow 2>/dev/null || true
+    adb logcat -c
+    adb shell am start -W -n $PKG/dev.gpt2interp.MainActivity --es shot ideas --es real "$REAL" >/dev/null
+    for stage in guess guess-result side features lie share; do
+      # The first stage waits for GPT-2 (about 550 MB) to download and load next to Qwen.
+      if wait_ready "$stage" 1800; then
+        adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null 2>&1 || true
+        adb exec-out screencap -p > "shots/$1-real-$stage.png"; echo "took $1-real-$stage"
+      else break; fi
+    done
+    wait_ready done 600 || true
+    echo "--- Playground results (from the models themselves)"
+    adb logcat -d -s FoldShots:I | grep "RESULT" || true
+    adb logcat -d -b crash | head -60 || true
+  fi
+  # 2. The other screens (agent mode's screens show labeled sample data; nothing is sent).
+  for screen in welcome download play duel duel-inside models imagine knock voice remote agent agent-reports agent-setup ideas guess lie; do
     adb shell pm clear $PKG >/dev/null
     adb shell appops set --uid $PKG MANAGE_EXTERNAL_STORAGE allow 2>/dev/null || true
     adb shell am start -W -n $PKG/dev.gpt2interp.MainActivity --es shot "$screen" >/dev/null

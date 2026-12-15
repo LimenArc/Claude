@@ -28,6 +28,9 @@ object RemoteHost {
     var addresses by mutableStateOf<List<Address>>(emptyList()); private set
     var people by mutableIntStateOf(0); private set
     var allowInternet by mutableStateOf(false); private set
+    var devices by mutableStateOf<List<RemoteAuth.Device>>(emptyList()); private set
+    /** The address the QR code points at. Null means the first one (the hotspot when it's on). */
+    var chosenIp by mutableStateOf<String?>(null)
 
     private var server: RemoteServer? = null
     private var auth: RemoteAuth? = null
@@ -55,7 +58,7 @@ object RemoteHost {
 
     fun stop(ctx: Context) {
         server?.stop(); server = null; auth = null
-        running = false; code = ""; people = 0; allowInternet = false
+        running = false; code = ""; people = 0; allowInternet = false; devices = emptyList()
         ctx.applicationContext.stopService(Intent(ctx.applicationContext, RemoteService::class.java))
     }
 
@@ -69,10 +72,15 @@ object RemoteHost {
         val a = auth ?: return
         code = a.code
         people = a.activeCount()
+        devices = a.devices()
         addresses = localAddresses()
+        if (chosenIp != null && addresses.none { it.ip == chosenIp }) chosenIp = null
     }
 
     fun link(ip: String) = "http://$ip:$port/"
+
+    /** The address another phone should use: the one picked on screen, else the first (hotspot first). */
+    val bestAddress: Address? get() = addresses.firstOrNull { it.ip == chosenIp } ?: addresses.firstOrNull()
 
     fun localAddresses(): List<Address> = runCatching {
         NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp && !it.isLoopback }.flatMap { ni ->
@@ -88,6 +96,8 @@ object RemoteHost {
                 Address(kind, s)
             }
         }.filter { it.kind != "Mobile data" }   // carrier addresses can't be reached from another phone
-            .sortedBy { listOf("Wi-Fi", "Hotspot", "Tailscale", "Network").indexOf(it.kind) }
+            // Hotspot first: when the Fold's hotspot is on, the other phone is almost always on it,
+            // and it can't reach the Fold's Wi-Fi address from there.
+            .sortedBy { listOf("Hotspot", "Wi-Fi", "Tailscale", "Network").indexOf(it.kind) }
     }.getOrDefault(emptyList())
 }

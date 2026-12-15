@@ -8,7 +8,7 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 
 /**
- * The chat model's one tool: web search. Reads a call out of the model's reply (same rules and test cases as
+ * The chat model's tools: web search, calculator, current time and notes. Reads a call out of the model's reply (same rules and test cases as
  * python/toolcall.py and python/toolcall_cases.json), and runs the search with services that need no account.
  * Pure Kotlin + org.json so CI can test it off the phone.
  */
@@ -24,10 +24,17 @@ object ToolCalls {
         """scores?|standings|stock price|price of|exchange rate|who won|still alive|20(2[5-9]|[3-9]\d))\b""", RegexOption.IGNORE_CASE)
     fun wantsSearch(question: String): Boolean = RECENT.containsMatchIn(question)
 
+    /** The tools Qwen can call. GPT-2 and the small base models can't call tools at all: they were never trained to. */
+    val NAMES = setOf("web_search", "calculator", "current_time", "notes")
+    private val NAME_RX = NAMES.joinToString("|")
+    private val BARE = Regex("""\{\s*"name"\s*:\s*"($NAME_RX)"""")
+
     sealed class Parsed {
         object None : Parsed()
         object Bad : Parsed()
         data class Search(val query: String) : Parsed()
+        /** calculator, current_time or notes, with its arguments checked. */
+        data class Tool(val name: String, val args: Map<String, String>) : Parsed()
     }
 
     fun parse(text: String): Parsed {
@@ -35,7 +42,7 @@ object ToolCalls {
         var body: String
         if (i < 0) {
             // a bare JSON call with the tags left off still counts
-            val m = Regex("""\{\s*"name"\s*:\s*"web_search"""").find(text) ?: return Parsed.None
+            val m = BARE.find(text) ?: return Parsed.None
             body = text.substring(m.range.first)
         } else {
             body = text.substring(i + OPEN.length)
@@ -43,28 +50,47 @@ object ToolCalls {
             if (j >= 0) body = body.substring(0, j)
         }
         body = body.trim()
-        val q: String? = if (body.startsWith("{")) {
+        val name: String
+        val args = LinkedHashMap<String, String>()
+        if (body.startsWith("{")) {
             val end = firstObjectEnd(body)
             if (end < 0) return Parsed.Bad
             val o = runCatching { JSONObject(body.substring(0, end + 1)) }.getOrNull() ?: return Parsed.Bad
-            if (o.optString("name") != "web_search") return Parsed.Bad
+            name = o.optString("name")
             val a: JSONObject? = when (val v = o.opt("arguments")) {
                 is JSONObject -> v
                 is String -> runCatching { JSONObject(v) }.getOrNull() ?: return Parsed.Bad
                 else -> null
             }
-            (a?.opt("query") as? String)
+            if (a != null) for (k in a.keys()) { val v = a.opt(k); if (v is String || v is Number || v is Boolean) args[k] = v.toString() else return Parsed.Bad }
         } else {
-            // the XML form some Qwen templates use: <function=web_search><parameter=query>...</parameter></function>
-            val m = Regex("""^<function=([\w.-]+)>\s*<parameter=query>\s*(.*?)\s*</parameter>""", RegexOption.DOT_MATCHES_ALL).find(body)
-                ?: return Parsed.Bad
-            if (m.groupValues[1] != "web_search") return Parsed.Bad
-            m.groupValues[2]
+            // the XML form Qwen3.5 uses: <function=NAME><parameter=KEY>VALUE</parameter>...</function>
+            val m = Regex("""^<function=([\w.-]+)>""").find(body) ?: return Parsed.Bad
+            name = m.groupValues[1]
+            val rest = body.substring(m.range.last + 1).substringBefore("</function>")
+            for (p in Regex("""<parameter=([\w.-]+)>\s*(.*?)\s*</parameter>""", RegexOption.DOT_MATCHES_ALL).findAll(rest)) args[p.groupValues[1]] = p.groupValues[2]
+            if (rest.contains("<parameter=") && args.isEmpty()) return Parsed.Bad
         }
-        if (q == null) return Parsed.Bad
-        val clean = q.split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")
-        if (clean.isEmpty() || clean.length > 200) return Parsed.Bad
-        return Parsed.Search(clean)
+        return check(name, args)
+    }
+
+    private fun squash(s: String) = s.split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")
+
+    /** Same rules as python/toolcall.py check(). Anything else is a broken call, written again quietly. */
+    private fun check(name: String, a: Map<String, String>): Parsed = when (name) {
+        "web_search" -> a["query"]?.let(::squash)?.takeIf { it.isNotEmpty() && it.length <= 200 }?.let { Parsed.Search(it) } ?: Parsed.Bad
+        "calculator" -> a["expression"]?.trim()?.takeIf { it.isNotEmpty() && it.length <= 200 }?.let { Parsed.Tool(name, mapOf("expression" to it)) } ?: Parsed.Bad
+        "current_time" -> {
+            val tz = a["timezone"]?.trim().orEmpty()
+            if (tz.length > 64) Parsed.Bad else Parsed.Tool(name, if (tz.isEmpty()) emptyMap() else mapOf("timezone" to tz))
+        }
+        "notes" -> when (a["action"]?.trim()?.lowercase()) {
+            "save" -> a["text"]?.trim()?.takeIf { it.isNotEmpty() && it.length <= 2000 }?.let { Parsed.Tool(name, mapOf("action" to "save", "text" to it)) } ?: Parsed.Bad
+            "list" -> Parsed.Tool(name, mapOf("action" to "list"))
+            "search" -> a["query"]?.let(::squash)?.takeIf { it.isNotEmpty() && it.length <= 200 }?.let { Parsed.Tool(name, mapOf("action" to "search", "query" to it)) } ?: Parsed.Bad
+            else -> Parsed.Bad
+        }
+        else -> Parsed.Bad
     }
 
     private fun firstObjectEnd(s: String): Int {
@@ -83,7 +109,7 @@ object ToolCalls {
     fun visible(text: String): String {
         val i = text.indexOf(OPEN)
         if (i >= 0) return text.substring(0, i)
-        val j = Regex("""\{\s*"name"\s*:\s*"web_search"""").find(text)
+        val j = BARE.find(text)
         if (j != null) return text.substring(0, j.range.first)
         for (n in minOf(OPEN.length - 1, text.length) downTo 1) if (OPEN.startsWith(text.takeLast(n))) return text.dropLast(n)
         // a reply that starts like a bare JSON call: hold it until it is clear
@@ -93,11 +119,13 @@ object ToolCalls {
 
     /** True once the reply holds a finished call, so writing can stop there. */
     fun finished(text: String): Boolean = text.contains(CLOSE) ||
-        (text.contains(OPEN) && parse(text) is Parsed.Search && text.trimEnd().endsWith("}"))
+        (text.contains(OPEN) && parse(text).let { it is Parsed.Search || it is Parsed.Tool } && text.trimEnd().endsWith("}"))
 
-    /** The system prompt section (assets/tools/web_search_system.txt) with today's date filled in. */
-    fun systemPrompt(template: String, today: java.util.Date = java.util.Date()): String =
+    /** The system prompt section (assets/tools/tools_system.txt) with today's date filled in. */
+    fun systemPrompt(template: String, today: java.util.Date = java.util.Date(), search: Boolean = true): String =
         template.replace("{DATE}", java.text.SimpleDateFormat("EEEE, MMMM d, yyyy", java.util.Locale.US).format(today))
+            .let { t -> if (search) t.replace("[[search]]", "").replace("[[/search]]", "")
+                        else t.replace(Regex("""\[\[search]].*?\[\[/search]]""", RegexOption.DOT_MATCHES_ALL), "") }
 
     // ================================================================ the search itself (no account, no key)
     data class Hit(val title: String, val url: String, val snippet: String)

@@ -46,17 +46,17 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
-private val HUD = Color(0xFF46CDDC)
+private val HUD = Fold.Accent
 
 @Composable
 fun VerdictChip(v: Verdict, prefix: String = "") {
-    val c = when (v) { Verdict.FITS -> Color(0xFF3FBF6A); Verdict.TIGHT -> Color(0xFFE0A030); Verdict.TOO_BIG -> Color(0xFFE05050) }
+    val c = when (v) { Verdict.FITS -> Fold.Green; Verdict.TIGHT -> Fold.Orange; Verdict.TOO_BIG -> Fold.Red }
     Text(prefix + v.label, color = Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Bold,
         modifier = Modifier.background(c, RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 1.dp))
 }
 
 @Composable
-fun SectionTitle(t: String) = Text(t.uppercase(), color = HUD, fontFamily = FontFamily.Monospace, fontSize = 13.sp, letterSpacing = 1.5.sp,
+fun SectionTitle(t: String) = Text(t.lowercase().replaceFirstChar { it.uppercase() }, style = Type.over.copy(color = Fold.Ink2, fontSize = 13.sp),
     modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
 
 @Composable

@@ -87,10 +87,16 @@ const Web3D = (() => {
     }
   }
 
+  let lite = false, lastPaint = 0;
   function draw(now) {
     if (!cv) return;
+    // Smooth mode: about 30 frames a second, and nothing at all while the web is off screen or the tab is hidden.
+    if (lite && (document.hidden || cv.clientWidth === 0 || now - lastPaint < 32)) { raf = requestAnimationFrame(draw); return; }
+    if (!lite && (document.hidden || cv.clientWidth === 0)) { raf = requestAnimationFrame(draw); return; }
+    lastPaint = now;
     const rw = cv.clientWidth, rh = cv.clientHeight;
-    if (rw !== W || rh !== H) { W = rw; H = rh; dpr = Math.min(2, window.devicePixelRatio || 1); cv.width = W * dpr; cv.height = H * dpr; }
+    const cap = lite ? 1.25 : 2;
+    if (rw !== W || rh !== H || dpr !== Math.min(cap, window.devicePixelRatio || 1)) { W = rw; H = rh; dpr = Math.min(cap, window.devicePixelRatio || 1); cv.width = W * dpr; cv.height = H * dpr; }
     const dt = last ? Math.min(.05, (now - last) / 1000) : 0; last = now;
     step(dt, now);
     const t = now / 1000;
@@ -353,6 +359,7 @@ const Web3D = (() => {
   }
 
   return {
+    setLite(on) { lite = !!on; W = 0; },
     init(canvas, pickCb, holdCb) { cv = canvas; ctx = cv.getContext('2d'); onPick = pickCb || onPick; onHold = holdCb || onHold; build(); gestures(); if (!raf) raf = requestAnimationFrame(draw); },
     setKinds(k, h) { if (h != null && h !== heads) { heads = h; if (!trace) build(); } if (k && k.length && (!trace || trace.L !== k.length)) { kinds = k.slice(); build(); } },
     show(t, fire) { trace = t || null; if (t) kinds = t.kind.slice(); build(); if (fire) pulseAt = performance.now(); },

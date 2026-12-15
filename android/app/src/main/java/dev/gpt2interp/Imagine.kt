@@ -119,7 +119,7 @@ fun ListeningBar(voice: Voice, on: Boolean, working: String?, modifier: Modifier
     val t = rememberInfiniteTransition(label = "lb")
     val spin by t.animateFloat(0f, 1f, infiniteRepeatable(tween(2600, easing = LinearEasing)), label = "spin")
     Row(modifier.fillMaxWidth().padding(horizontal = Sp.x3, vertical = Sp.x2).clip(RoundedCornerShape(24.dp))
-        .background(Color(0xE60E1322)).border(1.dp, Fold.Cyan.copy(alpha = .35f), RoundedCornerShape(24.dp))
+        .background(Fold.Surface.copy(alpha = .96f)).border(1.dp, Fold.Accent.copy(alpha = .35f), RoundedCornerShape(24.dp))
         .padding(horizontal = Sp.x4, vertical = Sp.x3), verticalAlignment = Alignment.CenterVertically) {
         Canvas(Modifier.size(34.dp)) {
             val r = size.minDimension / 2
@@ -327,7 +327,7 @@ private fun PictureStage(img: ImageHub, shown: Picture?, modifier: Modifier) {
     val bmp: Bitmap? = shown?.let { loadBitmap(it.file, 1).value } ?: img.preview
     val t = rememberInfiniteTransition(label = "st")
     val phase by t.animateFloat(0f, 1f, infiniteRepeatable(tween(5000, easing = LinearEasing)), label = "ph")
-    Box(modifier.clip(RoundedCornerShape(28.dp)).background(Color(0xFF0A0E1C)).border(1.dp, Color.White.copy(alpha = .08f), RoundedCornerShape(28.dp)),
+    Box(modifier.clip(RoundedCornerShape(28.dp)).background(Fold.Surface).border(1.dp, Fold.Line, RoundedCornerShape(28.dp)),
         contentAlignment = Alignment.Center) {
         if (bmp != null) Image(bmp.asImageBitmap(), shown?.prompt ?: img.prompt, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
         else Canvas(Modifier.fillMaxSize()) {
@@ -384,8 +384,8 @@ private fun Gallery(list: List<Picture>, open: (Picture) -> Unit) {
 @Composable
 private fun PromptBar(img: ImageHub, enabled: Boolean, talk: () -> Unit) {
     var text by remember { mutableStateOf("") }
-    Row(Modifier.fillMaxWidth().padding(Sp.x3).clip(RoundedCornerShape(28.dp)).background(Color(0xE60E1322))
-        .border(1.dp, if (img.busy) Fold.Violet.copy(alpha = .5f) else Color.White.copy(alpha = .1f), RoundedCornerShape(28.dp))
+    Row(Modifier.fillMaxWidth().padding(Sp.x3).clip(RoundedCornerShape(28.dp)).background(Fold.Surface.copy(alpha = .96f))
+        .border(1.dp, if (img.busy) Fold.Accent.copy(alpha = .45f) else Fold.Line, RoundedCornerShape(28.dp))
         .padding(start = Sp.x4, end = 6.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f).padding(vertical = Sp.x2)) {
             if (text.isEmpty()) Text(if (img.ready) "Describe a picture" else "Describe a picture (downloads the model first)", style = Type.body.copy(color = Fold.Ink3))

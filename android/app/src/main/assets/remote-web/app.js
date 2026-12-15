@@ -1,10 +1,28 @@
-/* Fold Lab remote: the page an iPhone opens to use the model running on the Fold.
+/* Fold Lab remote: the page a phone (iPhone, Galaxy, anything with a browser) opens to use the model running on the Fold.
    Everything the model sends back is inserted with textContent, never as HTML. */
 'use strict';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
 const DEMO = /[?&]demo\b/.test(location.search);
+/* Smooth mode: lighter drawing for low-memory phones. On by default in Chrome on Android
+   (a Galaxy A15 has 4 GB and a 90 Hz screen), off on iPhone and iPad. ?lite=1 or ?lite=0 forces it. */
+const IS_ANDROID = /Android/i.test(navigator.userAgent);
+const Lite = {
+  get on() {
+    const q = /[?&]lite=([01])/.exec(location.search); if (q) return q[1] === '1';
+    const v = localStorage.getItem('foldlab.lite'); if (v != null) return v === '1';
+    return IS_ANDROID || (navigator.deviceMemory || 8) <= 4 || (navigator.hardwareConcurrency || 8) <= 4;
+  },
+  apply() {
+    const on = this.on;
+    document.documentElement.classList.toggle('lite', on);
+    if (window.Web3D && Web3D.setLite) Web3D.setLite(on);
+    const b = document.getElementById('liteBtn'); if (b) { b.textContent = on ? 'Turn off' : 'Turn on'; b.setAttribute('aria-pressed', String(on)); }
+    const st = document.getElementById('liteState'); if (st) st.textContent = on ? 'on' : 'off';
+  },
+  set(on) { localStorage.setItem('foldlab.lite', on ? '1' : '0'); this.apply(); },
+};
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 function el(tag, attrs, ...kids) {
@@ -141,13 +159,30 @@ async function refreshInfo() {
     const phone = INFO.phone || 'Fold';
     chip.lastChild.textContent = q > 0 ? `${phone} · busy, ${q} waiting` : `${phone} · ready`;
     if (INFO.vitals) paintVitals(INFO.vitals, null);
+    Net.ok();
     if (INFO.chat) { $('#modelName').textContent = INFO.chat.model || 'No chat model'; if (INFO.chat.kinds && INFO.chat.kinds.length) { $('#lgLin').classList.toggle('hidden', !INFO.chat.kinds.includes(1)); Web3D.setKinds(INFO.chat.kinds, INFO.chat.heads || 0); paintSteer(); if (!Web3D.trace) setCaption(); } }
   } catch (e) {
     if (e.status === 401) return;
+    if (e.status === 0) Net.fail();
     chip.className = 'chip status bad';
     chip.lastChild.textContent = e.status === 0 ? 'Not reachable' : 'Problem';
   }
 }
+/* Heartbeat: a remote on the Fold's hotspot loses it when the hotspot times out or the Fold sleeps.
+   Two missed checks in a row show a banner; checks keep going and the banner goes when it's back. */
+const Net = {
+  misses: 0, retry: null,
+  ok() { this.misses = 0; $('#offline')?.classList.add('hidden'); if (this.retry) { clearTimeout(this.retry); this.retry = null; } },
+  fail() {
+    this.misses++;
+    if (this.misses < 2) return;
+    $('#offline')?.classList.remove('hidden');
+    if (!pollTimer && !this.retry) this.retry = setTimeout(() => { this.retry = null; refreshInfo(); }, 3000);
+  },
+};
+document.addEventListener('visibilitychange', () => { if (!document.hidden && store.token) refreshInfo(); });
+window.addEventListener('online', () => { if (store.token) refreshInfo(); });
+
 function switchTab(name) {
   $$('.tabbar button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
   $$('.tab').forEach(t => t.classList.toggle('active', t.id === 'tab-' + name));
@@ -258,11 +293,12 @@ async function sendChat(text) {
     await stream('/api/chat', { messages: chat.messages, dials: chat.dials, obsessed: chat.obsessed, peek: chat.peek, knocks: chat.knocks }, ev => {
       if (ev.error) throw new ApiError(500, ev.error);
       if (ev.tool) {
-        // the Fold's model is searching the web (its one tool); the line turns into what came back
+        // the Fold's model is using a tool (web search, calculator, time); the line turns into what came back
         const q = ev.tool.q || '';
         let line = bubble.querySelector(`.tool-line[data-q="${CSS.escape(q)}"]:not(.done)`);
         if (!line) {
-          line = el('span', { class: 'tool-line searching', text: q ? `Searching the web for \u201C${q}\u201D\u2026` : '' });
+          const label = { calculator: 'Working it out\u2026', current_time: 'Checking the time\u2026', notes: 'Checking notes\u2026' }[q];
+          line = el('span', { class: 'tool-line searching', text: label || (q ? `Searching the web for \u201C${q}\u201D\u2026` : '') });
           line.dataset.q = q;
           bubble.insertBefore(line, body);
           if (q) speakFeed((reply ? ' ' : '') + 'Searching the web. ', false);
@@ -940,7 +976,7 @@ const Brain = (() => {
 })();
 
 
-/* ================= This iPhone runs GPT-2 itself, and can take jobs from the Fold ================= */
+/* ================= This phone runs GPT-2 itself, and can take jobs from the Fold ================= */
 const Helper = {
   worker: null, ready: false, where: 'fold', helping: false, id: Math.random().toString(36).slice(2, 10), jobs: 0,
   name: /iPad/.test(navigator.userAgent) ? 'iPad' : /iPhone/.test(navigator.userAgent) ? 'iPhone' : 'phone',
@@ -951,7 +987,7 @@ const Helper = {
     $('#helperHelp').addEventListener('click', () => this.helping ? this.stopHelping() : this.startHelping());
     $('#helperGpu').textContent = navigator.gpu ? 'This browser has WebGPU. GPT-2 runs on the phone’s processor here, which is plenty fast for it.'
       : window.isSecureContext ? 'No WebGPU in this browser. GPT-2 runs on the phone’s processor, which is plenty fast for it.'
-      : 'Safari only offers WebGPU on https links, so GPT-2 runs on the phone’s processor here. That’s plenty fast for it.';
+      : 'Browsers only offer WebGPU on https links, so GPT-2 runs on the phone’s processor here. That’s plenty fast for it.';
     if (DEMO) $('#helperNote').textContent += ' (Not in the demo.)';
   },
   load() {
@@ -1050,7 +1086,7 @@ function listenOnce(btn) {
     let said = '';
     btn?.classList.add('listening');
     r.onresult = e => { said = e.results?.[0]?.[0]?.transcript || ''; };
-    r.onerror = e => { if (e.error === 'not-allowed') { toast('Microphone not allowed. Allow it for this page in Safari settings.'); Talk.stop(); } };
+    r.onerror = e => { if (e.error === 'not-allowed') { toast('Microphone not allowed. Allow it for this page in your browser settings.'); Talk.stop(); } };
     r.onend = () => { btn?.classList.remove('listening'); res(said.trim()); };
     Talk.rec = r;
     try { r.start(); } catch { btn?.classList.remove('listening'); res(''); }
@@ -1065,7 +1101,7 @@ const Talk = {
     const b = $('#talkBtn');
     b.classList.remove('hidden');
     b.addEventListener('click', () => {
-      if (!this.can()) { toast('Hands-free talk needs the https link (Safari only allows the microphone there). On this link, tap the mic key on your keyboard instead.', 5200); return; }
+      if (!this.can()) { toast('Hands-free talk needs the https link (browsers only allow the microphone there). On this link, tap the mic key on your keyboard instead.', 5200); return; }
       this.on ? this.stop() : this.start();
     });
   },
@@ -1263,6 +1299,7 @@ function boot() {
   $('#statusChip').addEventListener('click', refreshInfo);
   initGate(); initChat(); initDials(); initLab(); Brain.init(); Imagine.init(); Helper.init();
   Web3D.init($('#webCanvas'), p => { if (p) openLayer(p); else Web3D.select(-1); }, holdOnWeb);
+  Lite.apply(); $('#liteBtn').addEventListener('click', () => Lite.set(!Lite.on));
   $('#knockBtn').addEventListener('click', () => {
     const card = $('#wordBody'); card.textContent = '';
     $('#wordTitle').textContent = 'Knock-outs'; $('#wordTitle').style.color = '#ff5470';

@@ -13,8 +13,8 @@ android {
         applicationId = "dev.gpt2interp"
         minSdk = 28
         targetSdk = 35
-        versionCode = 12
-        versionName = "8.1"
+        versionCode = 13
+        versionName = "8.2"
         // Phones are arm64; CI adds x86_64 (-PfoldAbis=x86_64) only for the emulator that takes design screenshots.
         ndk { abiFilters += ((project.findProperty("foldAbis") as String?) ?: "arm64-v8a").split(",") }
         externalNativeBuild { cmake { arguments += listOf("-DANDROID_STL=c++_static", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON") } }
@@ -49,6 +49,8 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
+    // JavaMail's jars both carry these files; keep one copy.
+    packaging { resources { excludes += listOf("META-INF/NOTICE.md", "META-INF/LICENSE.md", "META-INF/DEPENDENCIES", "META-INF/NOTICE", "META-INF/LICENSE") } }
 }
 
 dependencies {
@@ -63,6 +65,9 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.nanohttpd:nanohttpd:2.3.1")   // Share to iPhone: tiny web server
     implementation("com.google.zxing:core:3.5.3")     // Share to iPhone: QR code
+    implementation("androidx.work:work-runtime-ktx:2.10.0")   // Agent mode: the daily run and report
+    implementation("com.sun.mail:android-mail:1.6.7")         // Agent mode: its own inbox (IMAP to read, SMTP to send after your tap)
+    implementation("com.sun.mail:android-activation:1.6.7")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }

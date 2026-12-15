@@ -78,7 +78,7 @@ class RemoteServer(
                 path == "/api/hello" -> json(Response.Status.OK, JSONObject().put("app", "Fold Lab Next").put("needCode", true))
                 path == "/api/login" && s.method == Method.POST -> login(s, remote, internet)
                 else -> {
-                    val session = auth.check(s.headers["x-lab-token"])
+                    val session = auth.check(s.headers["x-lab-token"], s.headers["user-agent"])
                         ?: return json(Response.Status.UNAUTHORIZED, err("Enter the code shown on the Fold."))
                     requestsServed.incrementAndGet()
                     route(s, path, session)

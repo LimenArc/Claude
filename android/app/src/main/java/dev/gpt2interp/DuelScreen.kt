@@ -262,7 +262,7 @@ private fun Letters(k: String, run: Run, promptLen: Int, picked: Int, modifier: 
             run.steps.forEachIndexed { i, s ->
                 val sel = i == picked
                 Text(if (s.char == "\n") "↵" else s.char,
-                    style = Type.code.copy(fontSize = Type.body.fontSize, color = when { sel -> Color(0xFF071018); i < promptLen -> Fold.Ink3; else -> Fold.Ink }),
+                    style = Type.code.copy(fontSize = Type.body.fontSize, color = when { sel -> Fold.Bg; i < promptLen -> Fold.Ink3; else -> Fold.Ink }),
                     modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(if (sel) ink(k) else Color.Transparent).clickable { pick(i) }.padding(horizontal = 1.dp))
             }
         }

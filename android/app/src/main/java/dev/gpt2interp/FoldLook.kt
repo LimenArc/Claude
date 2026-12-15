@@ -41,45 +41,43 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
 
-/** The Fold Lab look (same palette as the iPhone page): deep night background, glass panels, cyan-violet-orange light. */
+/**
+ * The Fold Lab look (same palette as the phone page). Calm: a deep neutral background, flat raised surfaces with a
+ * hairline edge, one accent colour (periwinkle) for everything you can press or that is selected, and muted support
+ * colours that only carry meaning (good, warning, attention vs linear in the web). The old names stay so every screen
+ * picks the new look up: Cyan is the accent, Violet its lighter twin, Orange the warning sand.
+ */
 object Fold {
-    val Bg = Color(0xFF070A14)
-    val Ink = Color(0xFFE8EBF4)
-    val Ink2 = Color(0xFFA3ABC0)
-    val Ink3 = Color(0xFF6C748A)
-    val Glass = Color(0x0BFFFFFF)
-    val Glass2 = Color(0x14FFFFFF)
-    val Line = Color(0x17FFFFFF)
-    val Cyan = Color(0xFF3EE0F0)
-    val Violet = Color(0xFF9B7BFF)
-    val Orange = Color(0xFFFF9F5A)
-    val Pink = Color(0xFFFF6FAE)
-    val Green = Color(0xFF5EE6A8)
-    val grad: Brush get() = Brush.linearGradient(listOf(Cyan, Violet, Orange))
-    val gradH: Brush get() = Brush.horizontalGradient(listOf(Cyan, Violet, Orange))
+    val Bg = Color(0xFF0C0E13)
+    val Surface = Color(0xFF151821)
+    val Surface2 = Color(0xFF1C202B)
+    val Ink = Color(0xFFECEEF2)
+    val Ink2 = Color(0xFFA2A8B6)
+    val Ink3 = Color(0xFF6B7180)
+    val Glass = Color(0x0AFFFFFF)
+    val Glass2 = Color(0x12FFFFFF)
+    val Line = Color(0x14FFFFFF)
+    val Accent = Color(0xFF8E9BFF)
+    val Cyan = Accent
+    val Violet = Color(0xFFB4AAFF)
+    val Orange = Color(0xFFE6B07C)
+    val Pink = Color(0xFFE493AE)
+    val Green = Color(0xFF7FCFA6)
+    val Red = Color(0xFFE5807F)
+    val grad: Brush get() = SolidColor(Accent)
+    val gradH: Brush get() = SolidColor(Accent)
 }
 
-/** A frosted panel with a hairline edge (or a lit gradient edge). */
-fun Modifier.glass(shape: Shape = RoundedCornerShape(22.dp), lit: Boolean = false): Modifier =
-    clip(shape).background(Fold.Bg.copy(alpha = .5f), shape).background(Fold.Glass, shape).border(1.dp, if (lit) Brush.linearGradient(listOf(Fold.Cyan.copy(alpha = .55f),
-        Fold.Violet.copy(alpha = .35f), Fold.Orange.copy(alpha = .45f))) else SolidColor(Fold.Line), shape)
+/** A flat raised surface with a hairline edge (or a single-colour edge when [lit]). */
+fun Modifier.glass(shape: Shape = RoundedCornerShape(20.dp), lit: Boolean = false): Modifier =
+    clip(shape).background(Fold.Surface, shape).border(1.dp, if (lit) Fold.Accent.copy(alpha = .4f) else Fold.Line, shape)
 
-/** Slow coloured light drifting behind everything. */
+/** One faint, still light from the top: depth without movement or colour noise. */
 @Composable
 fun Aurora(modifier: Modifier = Modifier) {
-    val tr = rememberInfiniteTransition(label = "aurora")
-    val t by tr.animateFloat(0f, 1f, infiniteRepeatable(tween(26_000, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "t")
     Canvas(modifier.fillMaxSize()) {
-        val m = maxOf(size.width, size.height)
-        fun blob(c: Color, x: Float, y: Float, a: Float, phase: Float) {
-            val k = ((t + phase) % 1f) * 2f * PI.toFloat()
-            val o = Offset(x + m * .06f * sin(k), y + m * .04f * cos(k))
-            val r = m * .5f
-            drawCircle(Brush.radialGradient(listOf(c.copy(alpha = a), c.copy(alpha = a * .35f), Color.Transparent), o, r), r, o)
-        }
-        blob(Color(0xFF1D8FD8), size.width * .05f, size.height * .02f, .34f, 0f)
-        blob(Color(0xFF6C3FE0), size.width * 1.0f, size.height * .40f, .32f, .33f)
-        blob(Color(0xFFE0703A), size.width * .15f, size.height * 1.05f, .20f, .66f)
+        val o = Offset(size.width * .5f, -size.height * .1f); val r = maxOf(size.width, size.height) * .7f
+        drawCircle(Brush.radialGradient(listOf(Color(0xFF2A3150).copy(alpha = .35f), Color.Transparent), o, r), r, o)
     }
 }
 
@@ -159,19 +157,17 @@ fun Orb(progress: Float?, modifier: Modifier = Modifier) {
     }
 }
 
-/** A gradient progress bar with a moving sheen. [progress] null = working, amount unknown. */
+/** A quiet progress bar in the accent colour. [progress] null = working, amount unknown (a short segment slides). */
 @Composable
 fun GradientBar(progress: Float?, modifier: Modifier = Modifier, track: Color = Fold.Glass2) {
     val tr = rememberInfiniteTransition(label = "bar")
-    val sheen by tr.animateFloat(-.3f, 1.3f, infiniteRepeatable(tween(1_800, easing = LinearEasing)), label = "sheen")
-    val shown by animateFloatAsState(progress ?: 1f, tween(600), label = "fill")
+    val slide by tr.animateFloat(-.3f, 1f, infiniteRepeatable(tween(1_400, easing = LinearEasing)), label = "slide")
+    val shown by animateFloatAsState(progress ?: 0f, tween(600), label = "fill")
     val shape = RoundedCornerShape(50)
-    Box(modifier.fillMaxWidth().height(8.dp).clip(shape).background(track, shape)) {
-        Box(Modifier.fillMaxHeight().fillMaxWidth(shown.coerceIn(0.01f, 1f)).clip(shape).background(Fold.gradH, shape)
-            .then(if (progress == null) Modifier.background(Color.Black.copy(alpha = .35f)) else Modifier))
-        Canvas(Modifier.fillMaxSize()) {
-            val x = size.width * sheen
-            drawRect(Brush.horizontalGradient(listOf(Color.Transparent, Color.White.copy(alpha = .35f), Color.Transparent), x - 40.dp.toPx(), x + 40.dp.toPx()))
+    Box(modifier.fillMaxWidth().height(6.dp).clip(shape).background(track, shape)) {
+        if (progress != null) Box(Modifier.fillMaxHeight().fillMaxWidth(shown.coerceIn(0.01f, 1f)).clip(shape).background(Fold.Accent, shape))
+        else Canvas(Modifier.fillMaxSize()) {
+            drawRoundRect(Fold.Accent, Offset(size.width * slide, 0f), Size(size.width * .3f, size.height), androidx.compose.ui.geometry.CornerRadius(size.height))
         }
     }
 }
@@ -206,7 +202,7 @@ fun speedLine(speed: Float, done: Long, total: Long): String {
 /** A Material card dressed as glass, for lists that already use Card. */
 @Composable
 fun GlassCard(modifier: Modifier = Modifier, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
-    androidx.compose.material3.Card(modifier, shape = RoundedCornerShape(22.dp),
-        colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = Fold.Glass, contentColor = Fold.Ink),
+    androidx.compose.material3.Card(modifier, shape = RoundedCornerShape(20.dp),
+        colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = Fold.Surface, contentColor = Fold.Ink),
         border = androidx.compose.foundation.BorderStroke(1.dp, Fold.Line), content = content)
 }

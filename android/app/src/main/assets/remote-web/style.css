@@ -462,3 +462,63 @@ html,body{font-feature-settings:"cv11","ss01","ss03";letter-spacing:-.011em}
 .duel-inside .lab{color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis} .duel-inside .lab.ok{color:var(--ink);font-weight:560}
 .duel-inside .brow.o{grid-template-columns:96px 1fr} .duel-inside .brow.n{grid-template-columns:44px 64px 1fr}
 #tab-play.duel-open .scroll>.h,#tab-play.duel-open .scroll>.lead,#tab-play.duel-open #playCards{display:none}
+
+/* =====================================================================================================
+   Calm look (Dec 15): one accent (periwinkle) for what you can press or what is on, flat surfaces with a hairline,
+   one type family with a short scale, no glows, no moving colour behind the page. Same tokens as the Fold app.
+   Comes last so it wins over the older layers above; the neural web keeps its own data colours.
+   ===================================================================================================== */
+:root{
+  --bg:#0c0e13; --surface:#151821; --surface2:#1c202b; --ink:#eceef2; --ink2:#a2a8b6; --ink3:#6b7180;
+  --accent:#8e9bff; --accent-soft:rgba(142,155,255,.14); --accent-line:rgba(142,155,255,.38);
+  --cyan:#8e9bff; --violet:#b4aaff; --orange:#e6b07c; --pink:#e493ae; --green:#7fcfa6; --red:#e5807f;
+  --grad:#8e9bff; --lit:var(--accent-soft);
+  --glass:#151821; --glass2:#1c202b; --panel:#151821; --panel2:#151821; --line:rgba(255,255,255,.08); --edge:rgba(255,255,255,.08);
+  --shadow:none; --r:20px;
+  /* type scale: 12 / 14 / 16 / 20 / 26 / 34 */
+  --t-xs:12px; --t-sm:14px; --t-md:16px; --t-lg:20px; --t-xl:26px; --t-2xl:34px;
+}
+html,body{background:var(--bg)}
+.sky{background:radial-gradient(90vmax 60vmax at 50% -15%,rgba(38,44,70,.55),transparent 70%),var(--bg)!important}
+.aurora{display:none}
+.app,.gate{background:none}
+/* surfaces */
+.glass,.card,.vitals,.composer,.chip,.stage,.duel-card,.duel .panel{background:var(--surface)!important;border:1px solid var(--line)!important;box-shadow:none!important;
+  -webkit-backdrop-filter:none!important;backdrop-filter:none!important}
+.glass{border-radius:var(--r)}
+.card{border-radius:var(--r)}
+.card::before{display:none}
+.tabbar{background:rgba(17,20,27,.96)!important;border:1px solid var(--line)!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important;box-shadow:none!important}
+.tabbar button.active{background:var(--accent-soft)!important;color:var(--ink)!important}
+.tabbar button.active svg{filter:none!important;color:var(--accent)!important}
+/* controls: one accent, no glow */
+.btn.primary,.send,.card .go{background:var(--accent)!important;color:var(--bg)!important;box-shadow:none!important}
+.send svg{stroke:var(--bg)}
+.pill[aria-pressed="true"],.seg button.on,.tok.on,.composer:focus-within,.boxes i.cur,.pill.listening{background:var(--accent-soft)!important;border:1px solid var(--accent-line)!important;box-shadow:none!important;color:var(--ink)}
+.boxes i{background:var(--surface);border-color:var(--line)}
+.boxes i.on{background:var(--surface2);border-color:var(--accent-line)}
+.mic.on,.head-grid canvas.on{box-shadow:none!important;border-color:var(--accent-line)!important}
+.bar .fill,.vbar i{background:var(--accent)!important}
+.status.ok .dot,.status.busy .dot,.now .dot.on{box-shadow:none!important}
+.status.ok .dot,.now .dot.on{background:var(--green)!important}
+.status.busy .dot{background:var(--orange)!important}
+.tag{background:var(--accent-soft);color:var(--ink)}
+input[type=range]::-webkit-slider-thumb{box-shadow:0 1px 4px rgba(0,0,0,.5)!important;background:var(--ink)}
+.icon-btn{background:var(--surface2)!important;border-color:transparent!important}
+/* text: gradients become plain ink, labels become sentence case in the same family */
+.brand b,.brand-sm b,.glow,.sure .big{background:none!important;-webkit-background-clip:border-box!important;background-clip:border-box!important;color:var(--ink)!important}
+.brand-sm .mark circle{stroke:var(--accent)!important} .brand-sm .mark circle:nth-child(2){opacity:.7} .brand-sm .mark circle:nth-child(3){opacity:.4}
+.brand-sm small,.brand small{color:var(--ink3)!important;letter-spacing:.02em!important;text-transform:none!important;font-size:12px!important}
+.over,.vk,.stat .k,.triple .k,.duel-score .over,.duel-inside .over{font:600 var(--t-xs)/1.35 var(--font)!important;letter-spacing:.01em!important;text-transform:none!important;color:var(--ink3)!important}
+.h{font-size:var(--t-xl)} .lead{font-size:var(--t-md);color:var(--ink2)}
+.muted{color:var(--ink2)} .sm{font-size:13px}
+.demo-banner{font-family:var(--font)!important;font-weight:600}
+.orb span{border-color:var(--accent-line)!important}
+.orb span:nth-child(3){background:radial-gradient(circle at 35% 30%,#fff 0,var(--accent) 45%,transparent 72%)!important}
+/* lighter page for low-memory phones (set by app.js): no blur, no fixed light, fewer repaints */
+.lite .sky{background:var(--bg)!important}
+.lite *{-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
+.lite .tab.active{animation:none}
+.offline{position:fixed;left:12px;right:12px;top:calc(env(safe-area-inset-top,0px) + 8px);z-index:60;padding:10px 14px;border-radius:14px;background:#2a1d1f;border:1px solid rgba(229,128,127,.45);color:var(--ink,#eceef2);font-size:var(--t-sm,14px);line-height:1.35}
+.offline b{color:#e5807f;font-weight:600}
+@media (max-width:420px){.top .brand-sm small{display:none}}

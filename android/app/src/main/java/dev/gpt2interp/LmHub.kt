@@ -667,9 +667,34 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
     fun toggleWebSearch() { webSearchOn = !webSearchOn; prefs.edit().putBoolean("web_search", webSearchOn).apply() }
     /** Qwen3 / Qwen3.5 chat models are trained to call tools; GPT-2 and the small base models aren't. */
     fun canSearch(e: ModelEntry?) = e != null && e.template == "chatml" && e.think
-    private val toolTemplate by lazy { app.assets.open("tools/web_search_system.txt").bufferedReader().readText() }
+    /** Qwen's tools: calculator, current time and notes always (nothing leaves the Fold); web search when it's switched on. */
+    fun canUseTools(e: ModelEntry?) = canSearch(e)
+    private val toolTemplate by lazy { app.assets.open("tools/tools_system.txt").bufferedReader().readText() }
     private fun withTools(e: ModelEntry, system: String?): String? =
-        if (webSearchOn && canSearch(e)) listOfNotNull(system?.takeIf { it.isNotBlank() }, ToolCalls.systemPrompt(toolTemplate)).joinToString("\n\n") else system
+        if (canUseTools(e)) listOfNotNull(system?.takeIf { it.isNotBlank() }, ToolCalls.systemPrompt(toolTemplate, search = webSearchOn)).joinToString("\n\n") else system
+    /** The notes the model keeps for you, in the app's own files. Guests on the remote link can't read or add to them. */
+    val notesStore by lazy { LocalTools.Notes(java.io.File(app.filesDir, "notes.json")) }
+    /** Runs one call; returns what the model reads back and the line shown under the answer. */
+    private suspend fun runTool(call: ToolCalls.Parsed, guest: Boolean): Pair<String, String> = when (call) {
+        is ToolCalls.Parsed.Search ->
+            if (!webSearchOn) "Web search is switched off on this phone." to "Web search is off"
+            else runSearch(call.query).let { ToolCalls.responseText(it) to searchNote(it) }
+        is ToolCalls.Parsed.Tool -> withContext(Dispatchers.IO) {
+            val r = when (call.name) {
+                "calculator" -> LocalTools.calculatorText(call.args["expression"].orEmpty())
+                "current_time" -> LocalTools.timeText(call.args["timezone"])
+                "notes" -> LocalTools.notesText(if (guest) null else notesStore, call.args)
+                else -> "Unknown tool."
+            }
+            r to LocalTools.note(call.name, call.args, r)
+        }
+        else -> "" to ""
+    }
+    private fun toolStatus(call: ToolCalls.Parsed): String = when (call) {
+        is ToolCalls.Parsed.Search -> "Searching the web for \u201C${call.query}\u201D…"
+        is ToolCalls.Parsed.Tool -> when (call.name) { "calculator" -> "Working it out…"; "current_time" -> "Checking the time…"; else -> "Checking your notes…" }
+        else -> ""
+    }
     /** What one search turns into for the model: the result turn plus the start of its next answer. */
     private fun toolTurn(e: ModelEntry, result: String, think: Boolean): String {
         val off = if (e.think && !think) "<think>\n\n</think>\n\n" else if (e.think && e.hybrid) "<think>\n" else ""
@@ -902,7 +927,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                     applyKnocks(e, eng, if (koCompare) emptyList() else ko)
                     val system = systemPrompt.takeIf { it.isNotBlank() && devMode } ?: agent?.persona
                     val think = e.think && chatThink
-                    val useTools = webSearchOn && canSearch(e) && !(compareBase && agent != null)
+                    val useTools = canUseTools(e) && !(compareBase && agent != null)
                     val sysMain = if (useTools) withTools(e, system) else system
                     if (compareBase && agent != null) { convTokens.clear(); kvLen = 0; guestKv = null }
                     if (convTokens.isEmpty() && chatMessages.isNotEmpty() && !(compareBase && agent != null)) {
@@ -923,7 +948,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                     var rounds = 0; var retries = 0
                     // A question about what's true now always gets a search: the reply starts with the call, the model writes the query.
                     var lead = ""
-                    if (useTools && !think && ToolCalls.wantsSearch(msg)) { lead = ToolCalls.LEAD; convTokens.addAll(t.encode(lead).toList()) }
+                    if (useTools && webSearchOn && !think && ToolCalls.wantsSearch(msg)) { lead = ToolCalls.LEAD; convTokens.addAll(t.encode(lead).toList()) }
                     while (true) {
                         val room = minOf(maxNew, eng.ctx - convTokens.size - 2)
                         if (room < 16) break
@@ -936,20 +961,21 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                         if (call is ToolCalls.Parsed.Bad && retries < 2) { retries++; continue }
                         convTokens.addAll(gen); endToken(e, t)?.let { convTokens += it }
                         kvLen = convTokens.size - 1
-                        if (call !is ToolCalls.Parsed.Search) {
+                        if (call !is ToolCalls.Parsed.Search && call !is ToolCalls.Parsed.Tool) {
                             val last = chatMessages.last()
                             if (call is ToolCalls.Parsed.Bad && last.text.isBlank())
-                                chatMessages[chatMessages.lastIndex] = last.copy(text = "I tried to search the web but couldn't put the search together. Ask me again?")
+                                chatMessages[chatMessages.lastIndex] = last.copy(text = "I tried to use a tool but couldn't put the call together. Ask me again?")
                             break
                         }
                         rounds++; lead = ""
-                        chatStatus = "Searching the web for \u201C${call.query}\u201D…"
+                        chatStatus = toolStatus(call)
                         chatMessages[chatMessages.lastIndex] = chatMessages.last().copy(done = false)
-                        val r = runSearch(call.query)
-                        notes += searchNote(r)
+                        val (resText, noteLine) = runTool(call, guest = false)
+                        notes += noteLine
+                        ToolLog.add(app, noteLine)
                         chatStatus = null
                         chatMessages[chatMessages.lastIndex] = chatMessages.last().copy(tools = notes.toList(), done = false)
-                        val turn = t.encode(toolTurn(e, ToolCalls.responseText(r), think))
+                        val turn = t.encode(toolTurn(e, resText, think))
                         if (convTokens.size + turn.size + 64 > eng.ctx) {
                             chatMessages[chatMessages.lastIndex] = chatMessages.last().copy(text = "The search results don't fit in this chat. Start a new chat and ask again.")
                             break
@@ -1034,6 +1060,98 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
      * Answers a guest's chat with the phone's chat model, its Peek concepts and its dials, but with the guest's own
      * settings and history. Nothing is added to the phone's chat list or history. Caller must hold the engine lock.
      */
+    /**
+     * Agent mode's conversation with the chat model, headless: no chat bubbles, no brain view. [onReply] gets each reply
+     * and returns what the model reads back (a tool's result), or null to end. Thinking is off: the agent's turns are short.
+     */
+    suspend fun agentConversation(system: String, user: String, cancelled: () -> Boolean, maxSteps: Int,
+                                  onReply: suspend (String) -> String?): Unit = lock.withLock {
+        val e = chatEntry()?.takeIf { canUseTools(it) }
+            ?: throw IllegalStateException("Agent mode needs a Qwen chat model (Qwen3.5 4B or 9B). GPT-2 can't use tools.")
+        guestNote = "The agent is working"
+        try {
+            val eng = ensureLoaded(e)
+            val t = tok!!
+            applyAgent(eng, null)
+            prepareBrain(e, eng, emptyMap(), "", 0f, false)
+            applyKnocks(e, eng, emptyList())
+            convTokens.clear(); kvLen = 0; guestKv = null
+            val sink = GuestSink(false, cancelled, web = false) { _, _, _, _ -> }
+            val prompt = t.encode(turnText(e, true, system, user, false))
+            if (prompt.size + 512 > eng.ctx) throw IllegalStateException("The goal is too long for this model's memory.")
+            val all = ArrayList<Int>(prompt.toList())
+            var feed = prompt; var start = 0
+            var steps = 0
+            while (steps < maxSteps && !cancelled()) {
+                val room = minOf(1200, eng.ctx - start - feed.size - 2)
+                if (room < 32) break
+                val gen = generate(e, eng, t, feed, start, -1, "", false, room, false, sink, prefix = all.subList(0, start).toList(), tools = true)
+                steps++
+                val reply = t.decode(gen.toIntArray())
+                val back = onReply(reply) ?: break
+                all.addAll(gen)
+                val turn = ArrayList<Int>(); endToken(e, t)?.let { turn += it }
+                turn.addAll(t.encode(toolTurn(e, back, false)).toList())
+                start += feed.size + gen.size
+                if (start + turn.size + 64 > eng.ctx) { onReply("<<context full>>"); break }
+                feed = turn.toIntArray(); all.addAll(turn)
+            }
+        } finally {
+            guestNote = null
+            convTokens.clear(); kvLen = 0; guestKv = null
+        }
+    }
+
+    // ================================================================ playground helpers (the chat model, clean: no dials, knock-outs or persona)
+    private suspend fun clean(e: ModelEntry): LmEngine {
+        val eng = ensureLoaded(e)
+        applyAgent(eng, null)
+        prepareBrain(e, eng, emptyMap(), "", 0f, false)
+        applyKnocks(e, eng, emptyList())
+        eng.traceOn(false, 32, 48)
+        convTokens.clear(); kvLen = 0; guestKv = null   // the phone's own chat is re-read next time
+        return eng
+    }
+
+    /** The chat model's top next words for raw text (no chat template). */
+    suspend fun rawNext(text: String, k: Int = 12): List<PlaygroundCore.Option> = lock.withLock {
+        val e = chatEntry() ?: throw IllegalStateException("No chat model yet.")
+        val eng = clean(e); val t = tok!!
+        val ids = t.encode(text).takeLast(eng.ctx - 8).toIntArray()
+        if (ids.isEmpty()) return@withLock emptyList()
+        val logits = eng.forward(ids, 0)
+        convTokens.clear(); kvLen = 0
+        val p = Sampling.softmax(logits)
+        Sampling.topK(logits, k).map { PlaygroundCore.Option(t.tokenText(it), p[it]) }
+    }
+
+    /** The residual stream at the last word of each text, at a layer [frac] of the way up (for the probe demo). */
+    suspend fun residOf(texts: List<String>, frac: Float, onEach: (Int) -> Unit = {}): List<FloatArray> = lock.withLock {
+        val e = chatEntry() ?: throw IllegalStateException("No chat model yet.")
+        val eng = clean(e); val t = tok!!
+        val layer = ((eng.layers - 1) * frac).toInt().coerceIn(0, eng.layers - 1)
+        eng.captureLayer(layer)
+        try {
+            texts.mapIndexed { i, s -> eng.forward(t.encode(s).takeLast(eng.ctx - 8).toIntArray(), 0); onEach(i); eng.lastResid().copyOf() }
+        } finally { eng.captureLayer(-1); convTokens.clear(); kvLen = 0 }
+    }
+
+    data class OneAnswer(val text: String, val tokens: Int, val tokPerSec: Float, val avgP: Float, val ms: Long)
+
+    /** One question, one answer, off the record (nothing added to the chat list). */
+    suspend fun answerOnce(prompt: String, maxNew: Int, onText: (String) -> Unit): OneAnswer = lock.withLock {
+        val e = chatEntry() ?: throw IllegalStateException("No chat model yet.")
+        val eng = clean(e); val t = tok!!
+        val ps = ArrayList<Float>(); val sb = StringBuilder()
+        val sink = GuestSink(false, { false }, web = false) { piece, info, _, _ -> ps += info.p; sb.append(piece); onText(sb.toString()) }
+        val t0 = System.currentTimeMillis()
+        val ids = t.encode(turnText(e, true, null, prompt, false))
+        val gen = generate(e, eng, t, ids, 0, -1, "", false, maxNew, false, sink)
+        convTokens.clear(); kvLen = 0; guestKv = null
+        val text = splitThinking(t.decode(gen.toIntArray())).second.trim()
+        OneAnswer(text, gen.size, sink.tokensPerSecond, if (ps.isEmpty()) 0f else ps.average().toFloat(), System.currentTimeMillis() - t0)
+    }
+
     suspend fun guestReply(history: List<Pair<Boolean, String>>, dials: Map<String, Float>, obsessionText: String,
                            sink: GuestSink, guestKnocks: List<Knock> = emptyList()) {
         val e = chatEntry() ?: throw IllegalStateException("No chat model on the Fold yet. Download one in the app first.")
@@ -1046,7 +1164,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
             prepareBrain(e, eng, dials, obsessionText, obsAmount, sink.peek)
             applyKnocks(e, eng, guestKnocks)
             convTokens.clear(); kvLen = 0   // the phone's own conversation is re-read next time it chats
-            val useTools = webSearchOn && canSearch(e)
+            val useTools = canUseTools(e)
             val guestSystem = if (useTools) withTools(e, null) else null
             // Build the prompt from the newest turns that fit, keeping room for the reply.
             val maxNew = 400
@@ -1079,7 +1197,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
             var lastGen: List<Int> = emptyList()
             var rounds = 0; var retries = 0
             var lead = ""
-            if (useTools && history.lastOrNull()?.let { it.first && ToolCalls.wantsSearch(it.second) } == true) {
+            if (useTools && webSearchOn && history.lastOrNull()?.let { it.first && ToolCalls.wantsSearch(it.second) } == true) {
                 lead = ToolCalls.LEAD; val l = t.encode(lead); feed += l; all.addAll(l.toList())
             }
             while (true) {
@@ -1089,20 +1207,21 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                 lastGen = gen
                 val call = if (useTools && rounds < 3) ToolCalls.parse(lead + t.decode(gen.toIntArray())) else ToolCalls.Parsed.None
                 if (call is ToolCalls.Parsed.Bad && retries < 2) { retries++; continue }
-                if (call !is ToolCalls.Parsed.Search) {
-                    if (call is ToolCalls.Parsed.Bad && sink.sent.isBlank()) sink.onTool?.invoke("", "I tried to search the web but couldn't put the search together. Ask me again?")
+                if (call !is ToolCalls.Parsed.Search && call !is ToolCalls.Parsed.Tool) {
+                    if (call is ToolCalls.Parsed.Bad && sink.sent.isBlank()) sink.onTool?.invoke("", "I tried to use a tool but couldn't put the call together. Ask me again?")
                     break
                 }
                 if (sink.cancelled()) break
                 rounds++; lead = ""
-                sink.onTool?.invoke(call.query, null)
-                guestNote = "Searching the web for someone on your link"
-                val r = runSearch(call.query)
+                val label = (call as? ToolCalls.Parsed.Search)?.query ?: (call as ToolCalls.Parsed.Tool).name
+                sink.onTool?.invoke(label, null)
+                guestNote = if (call is ToolCalls.Parsed.Search) "Searching the web for someone on your link" else "Using a tool for someone on your link"
+                val (resText, noteLine) = runTool(call, guest = true)
                 guestNote = "Someone on your link is chatting"
-                sink.onTool?.invoke(call.query, searchNote(r))
+                sink.onTool?.invoke(label, noteLine)
                 all.addAll(gen)
                 val turn = ArrayList<Int>(); endToken(e, t)?.let { turn += it }
-                turn.addAll(t.encode(toolTurn(e, ToolCalls.responseText(r), false)).toList())
+                turn.addAll(t.encode(toolTurn(e, resText, false)).toList())
                 start = start + feed.size + gen.size
                 if (start + turn.size + 64 > eng.ctx) break
                 feed = turn.toIntArray(); all.addAll(turn); lastGen = emptyList()

@@ -26,12 +26,18 @@ jobs:
           curl -sSfL -o json.jar https://repo1.maven.org/maven2/org/json/json/20240303/json-20240303.jar
       - name: Build and run
         run: |
-          "$RUNNER_TEMP/kotlinc/bin/kotlinc" android/app/src/main/java/dev/gpt2interp/ToolCalls.kt python/ToolCallsTest.kt -cp "$RUNNER_TEMP/json.jar" -include-runtime -d "$RUNNER_TEMP/t.jar" 2>&1 | grep -v "^warning" || true
+          python3 python/toolcall.py && python3 python/localtools.py
+          "$RUNNER_TEMP/kotlinc/bin/kotlinc" android/app/src/main/java/dev/gpt2interp/ToolCalls.kt android/app/src/main/java/dev/gpt2interp/LocalTools.kt python/ToolCallsTest.kt -cp "$RUNNER_TEMP/json.jar" -include-runtime -d "$RUNNER_TEMP/t.jar" 2>&1 | grep -v "^warning" || true
           java -cp "$RUNNER_TEMP/t.jar:$RUNNER_TEMP/json.jar" ToolCallsTestKt python/toolcall_cases.json
       - name: The Fold's duel models against the training script
         run: |
           "$RUNNER_TEMP/kotlinc/bin/kotlinc" android/app/src/main/java/dev/gpt2interp/DuelModel.kt python/duel/DuelCheck.kt -cp "$RUNNER_TEMP/json.jar" -include-runtime -d "$RUNNER_TEMP/d.jar" 2>&1 | grep -v "^warning" || true
           java -cp "$RUNNER_TEMP/d.jar:$RUNNER_TEMP/json.jar" DuelCheckKt android/app/src/main/assets/remote-web
+      - name: Agent mode rules and the Playground logic
+        run: |
+          S=android/app/src/main/java/dev/gpt2interp
+          "$RUNNER_TEMP/kotlinc/bin/kotlinc" $S/ToolCalls.kt $S/LocalTools.kt $S/AgentCore.kt $S/PlaygroundCore.kt python/AgentCheck.kt -cp "$RUNNER_TEMP/json.jar" -include-runtime -d "$RUNNER_TEMP/a.jar" 2>&1 | grep -v "^warning" || true
+          java -cp "$RUNNER_TEMP/a.jar:$RUNNER_TEMP/json.jar" AgentCheckKt
 
   helper-check:
     # The iPhone's own GPT-2: the Fold's package builder on the real weights, then the page's engine (in Node), against transformers.
@@ -122,7 +128,7 @@ jobs:
   screens:
     # Design check: every main screen on an emulator sized like the Fold 7's inner and cover screens.
     runs-on: ubuntu-latest
-    timeout-minutes: 80
+    timeout-minutes: 170
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -139,7 +145,7 @@ jobs:
         working-directory: android
         run: chmod +x gradlew && ./gradlew --no-daemon assembleDebug -PfoldAbis=x86_64
       - name: Take screenshots
-        timeout-minutes: 70
+        timeout-minutes: 155
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -217,6 +223,41 @@ jobs:
           import base64, glob, io, os
           from PIL import Image
           for p in sorted(glob.glob("shots-iphone/*.png")):
+              im = Image.open(p).convert("RGB")
+              im.thumbnail((620, 1000))
+              b = io.BytesIO(); im.save(b, "JPEG", quality=82)
+              t = base64.b64encode(b.getvalue()).decode(); n = os.path.basename(p)[:-4]
+              for i in range(0, len(t), 3000): print(f"SHOT|{n}|{i // 3000}|{t[i:i + 3000]}")
+          PY
+
+  a15:
+    # The remote page as a Galaxy A15 sees it: Chrome on Android at its screen size, CPU slowed 4x, in demo mode.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Chromium
+        run: pip install --quiet playwright==1.49.0 pillow && python -m playwright install --with-deps chromium
+      - name: Screenshot and measure the page at Galaxy A15 size
+        run: |
+          (cd android/app/src/main/assets/remote-web && python -m http.server 8765 >/dev/null 2>&1 &)
+          sleep 2
+          python .github/scripts/a15_shots.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: FoldLab-a15-screens
+          path: shots-a15/
+      - name: Print small copies (for review)
+        if: always()
+        run: |
+          python - <<'PY'
+          import base64, glob, io, os
+          from PIL import Image
+          for p in sorted(glob.glob("shots-a15/*.png")):
               im = Image.open(p).convert("RGB")
               im.thumbnail((620, 1000))
               b = io.BytesIO(); im.save(b, "JPEG", quality=82)

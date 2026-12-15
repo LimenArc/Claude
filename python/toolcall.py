@@ -11,22 +11,50 @@ RECENT = re.compile(r"\b(latest|newest|most recent|recent(ly)?|current(ly)?|now|
 def wants_search(question):
     return bool(RECENT.search(question))
 
-def parse(text):
-    """Returns ("none", None) when the reply has no tool call, ("ok", query) for a valid call, ("bad", None) for a broken one."""
+NAMES = ("web_search", "calculator", "current_time", "notes")
+BARE = re.compile(r'\{\s*"name"\s*:\s*"(' + "|".join(NAMES) + r')"')
+
+def _squash(q): return " ".join(q.split())
+
+def check(name, a):
+    """Same rules as ToolCalls.check in the app. Returns ("ok", name, args) or ("bad", None, None)."""
+    bad = ("bad", None, None)
+    if name == "web_search":
+        q = _squash(a.get("query", "")) if isinstance(a.get("query"), str) else ""
+        return ("ok", name, {"query": q}) if q and len(q) <= 200 else bad
+    if name == "calculator":
+        e = a.get("expression", "").strip() if isinstance(a.get("expression"), str) else ""
+        return ("ok", name, {"expression": e}) if e and len(e) <= 200 else bad
+    if name == "current_time":
+        tz = str(a.get("timezone", "") or "").strip()
+        if len(tz) > 64: return bad
+        return ("ok", name, {"timezone": tz} if tz else {})
+    if name == "notes":
+        act = str(a.get("action", "")).strip().lower()
+        if act == "save":
+            t = str(a.get("text", "")).strip()
+            return ("ok", name, {"action": "save", "text": t}) if t and len(t) <= 2000 else bad
+        if act == "list": return ("ok", name, {"action": "list"})
+        if act == "search":
+            q = _squash(str(a.get("query", "")))
+            return ("ok", name, {"action": "search", "query": q}) if q and len(q) <= 200 else bad
+        return bad
+    return bad
+
+def parse_call(text):
+    """Returns ("none", None, None), ("bad", None, None) or ("ok", name, args) for any of the app's tools."""
     i = text.find("<tool_call>")
     if i < 0:
-        # a bare JSON call with the tags left off still counts
-        m = re.search(r'\{\s*"name"\s*:\s*"web_search"', text)
-        if not m: return ("none", None)
+        m = BARE.search(text)
+        if not m: return ("none", None, None)
         body = text[m.start():]
     else:
         body = text[i + len("<tool_call>"):]
         j = body.find("</tool_call>")
         if j >= 0: body = body[:j]
     body = body.strip()
-    q = None
+    args = {}
     if body.startswith("{"):
-        # the first complete JSON object
         depth, end, ins, esc = 0, -1, False, False
         for k, ch in enumerate(body):
             if ins:
@@ -38,24 +66,35 @@ def parse(text):
             elif ch == "}":
                 depth -= 1
                 if depth == 0: end = k; break
-        if end < 0: return ("bad", None)
+        if end < 0: return ("bad", None, None)
         try: o = json.loads(body[:end + 1])
-        except ValueError: return ("bad", None)
-        if not isinstance(o, dict) or o.get("name") != "web_search": return ("bad", None)
+        except ValueError: return ("bad", None, None)
+        if not isinstance(o, dict): return ("bad", None, None)
+        name = o.get("name") if isinstance(o.get("name"), str) else ""
         a = o.get("arguments")
         if isinstance(a, str):
             try: a = json.loads(a)
-            except ValueError: return ("bad", None)
-        if isinstance(a, dict) and isinstance(a.get("query"), str): q = a["query"]
+            except ValueError: return ("bad", None, None)
+        if isinstance(a, dict):
+            for k, v in a.items():
+                if isinstance(v, bool): args[k] = "true" if v else "false"
+                elif isinstance(v, (str, int, float)): args[k] = str(v)
+                else: return ("bad", None, None)
     else:
-        # the XML form some Qwen templates use: <function=web_search><parameter=query>...</parameter></function>
-        m = re.match(r"<function=([\w.-]+)>\s*<parameter=query>\s*(.*?)\s*</parameter>", body, re.S)
-        if not m or m.group(1) != "web_search": return ("bad", None)
-        q = m.group(2)
-    if q is None: return ("bad", None)
-    q = " ".join(q.split())
-    if not q or len(q) > 200: return ("bad", None)
-    return ("ok", q)
+        m = re.match(r"<function=([\w.-]+)>", body)
+        if not m: return ("bad", None, None)
+        name = m.group(1)
+        rest = body[m.end():].split("</function>")[0]
+        for p in re.finditer(r"<parameter=([\w.-]+)>\s*(.*?)\s*</parameter>", rest, re.S): args[p.group(1)] = p.group(2)
+        if "<parameter=" in rest and not args: return ("bad", None, None)
+    return check(name, args)
+
+def parse(text):
+    """The web-search view of parse_call: ("none", None), ("ok", query) or ("bad", None). Other tools count as "tool"."""
+    st, name, args = parse_call(text)
+    if st != "ok": return (st, None)
+    if name == "web_search": return ("ok", args["query"])
+    return ("tool", None)
 
 if __name__ == "__main__":
     import os, sys
@@ -69,4 +108,10 @@ if __name__ == "__main__":
     for c in wc:
         if wants_search(c["q"]) != c["search"]: bad += 1; print("FAIL wants_search", c)
     print(f"{len(wc)} wants-search cases checked")
+    tc = json.load(open(os.path.join(os.path.dirname(__file__), "tool_calls_cases.json")))
+    for c in tc:
+        got = list(parse_call(c["text"]))
+        want = [c["status"], c.get("name"), c.get("args")]
+        if got != want: bad += 1; print("FAIL", c, got)
+    print(f"{len(tc)} multi-tool cases checked")
     sys.exit(1 if bad else 0)

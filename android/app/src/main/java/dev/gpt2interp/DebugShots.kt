@@ -16,11 +16,14 @@ object DebugShots {
     /** Bytes of the model the download screenshot pretends to fetch (set from the model the screen offers). */
     var fakeTotal = 1_747_000_000L
     val fakeTask: TaskState? get() = if (shot == "download") TaskState("Downloading", .42f, (fakeTotal * .42).toLong(), fakeTotal) else null
-    val tab: Int? get() = when (shot) { "chat", "live", "word", "layer", "knock", "voice" -> 0; "imagine", "imagine-real" -> 1; "play", "duel", "duel-inside" -> 2; "advanced", "models" -> 3; else -> null }
+    val tab: Int? get() = when (shot) { "chat", "live", "word", "layer", "knock", "voice" -> 0; "imagine", "imagine-real" -> 1; "play", "duel", "duel-inside" -> 2; "replay" -> 0; "advanced", "models", "remote", "agent", "agent-reports", "agent-setup", "ideas", "guess", "side", "features", "lie", "share" -> 3; else -> null }
     /** CI: download SD-Turbo inside the emulator and make one real picture. */
     val realImage get() = shot == "imagine-real"
     const val imagePrompt = "a red fox sitting in fresh snow, golden hour, detailed photo"
-    val labPage: String? get() = if (shot == "models") "Models" else null
+    val labPage: String? get() = when (shot) { "models" -> "Models"; "remote" -> "Phone remote"; "agent", "agent-reports", "agent-setup" -> "Agent mode"
+        "ideas", "guess", "side", "features", "lie", "share" -> "Playground"; else -> null }
+    /** Which Playground idea opens first (null = the list). */
+    val ideaPage: String? get() = shot?.takeIf { it in setOf("guess", "side", "features", "lie", "share") }
 
     /** Real-model screenshots: CI downloads this small model inside the emulator and asks it [prompt]. */
     var realRepo: String? = null; private set

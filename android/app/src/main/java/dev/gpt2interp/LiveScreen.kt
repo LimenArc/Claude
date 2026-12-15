@@ -84,11 +84,11 @@ private val STARTERS = listOf(
 )
 
 /**
- * Smooth confidence colour for a word: unsure words burn magenta-orange and glow, sure words settle to clean white.
+ * Smooth confidence colour for a word: unsure words are warm sand, middling ones lavender, sure ones plain text.
  * The scale is continuous (no buckets), so a sentence reads as a gradient of certainty.
  */
 fun certainty(p: Float): Color {
-    val stops = listOf(0f to Color(0xFFFF4D8D), .25f to Color(0xFFFF9A52), .55f to Color(0xFFB9A6FF), .8f to Color(0xFF9EEFFF), 1f to Color(0xFFF3F6FF))
+    val stops = listOf(0f to Fold.Orange, .45f to Fold.Violet, .85f to Fold.Ink, 1f to Fold.Ink)
     val x = p.coerceIn(0f, 1f)
     for (i in 1 until stops.size) {
         val (a, ca) = stops[i - 1]; val (b, cb) = stops[i]
@@ -156,6 +156,7 @@ fun LiveScreen(vm: AppViewModel, goModels: () -> Unit) {
         DebugShots.ready("thinking")
         while (hub.chatBusy) delay(200)
         delay(1500); DebugShots.ready("live")
+        if (DebugShots.shot == "replay") return@LaunchedEffect // the replay control takes it from here
         delay(7000)
         val mi = hub.chatMessages.indexOfLast { !it.user }
         val toks = hub.chatMessages.getOrNull(mi)?.tokens.orEmpty()
@@ -236,7 +237,11 @@ fun LiveScreen(vm: AppViewModel, goModels: () -> Unit) {
                     else AnswerBlock(msg, i, hub.showConfidence, (inspect as? Inspect.Word)?.takeIf { it.msg == i }?.tok ?: -1,
                         isLast = i == lastAnswer && !hub.chatBusy, kit = if (hub.peekOn) hub.brainKit else null,
                         onWord = { t -> h.tick(); inspect = Inspect.Word(i, t) }, onRegenerate = hub::regenerate,
-                        onShare = { ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, msg.text), "Share")) })
+                        onShare = {
+                            val q = hub.chatMessages.getOrNull(i - 1)?.takeIf { it.user }?.text ?: ""
+                            runCatching { Moments.share(ctx, Moments.ofAnswer(q, msg, agent?.name ?: e?.label ?: "the model")) }
+                                .onFailure { ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, msg.text), "Share")) }
+                        })
                 }
                 Spacer(Modifier.height(Sp.x3))
             }
@@ -409,8 +414,7 @@ private fun UserLine(text: String) {
     Box(Modifier.fillMaxWidth().padding(top = Sp.x4, bottom = Sp.x1), contentAlignment = Alignment.CenterEnd) {
         Text(text, style = Type.body.copy(color = Fold.Ink), modifier = Modifier.widthIn(max = 520.dp)
             .clip(RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp))
-            .background(Brush.linearGradient(listOf(Color(0xFF243055), Color(0xFF1A2140))))
-            .border(1.dp, Color.White.copy(alpha = .08f), RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp))
+            .background(Fold.Surface2)
             .padding(horizontal = Sp.x4, vertical = Sp.x2 + 2.dp))
     }
 }
@@ -479,7 +483,7 @@ private fun AnswerBlock(m: ChatMsg, index: Int, glass: Boolean, selected: Int, i
 @Composable
 private fun Composer(hub: LmHub, ready: Boolean, talk: () -> Unit, solid: Boolean = false) {
     Row(Modifier.fillMaxWidth().padding(Sp.x3).clip(RoundedCornerShape(28.dp))
-        .background(if (solid) Color(0xE60E1322) else Color.White.copy(alpha = .05f)).border(1.dp, if (hub.chatBusy) Fold.Cyan.copy(alpha = .5f) else Color.White.copy(alpha = .1f), RoundedCornerShape(28.dp))
+        .background(if (solid) Fold.Surface.copy(alpha = .96f) else Fold.Surface).border(1.dp, if (hub.chatBusy) Fold.Accent.copy(alpha = .45f) else Fold.Line, RoundedCornerShape(28.dp))
         .padding(start = Sp.x4, end = 6.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f).padding(vertical = Sp.x2)) {
             if (hub.chatInput.isEmpty()) Text(if (ready) "Message" else "Download a model first", style = Type.body.copy(color = Fold.Ink3))
@@ -636,8 +640,18 @@ private fun TokenScrubber(hub: LmHub, inspect: Inspect?, set: (Inspect?) -> Unit
     val idx = toks.indices.filter { toks[it].trace != null }
     if (idx.size < 2) return
     val cur = (inspect as? Inspect.Word)?.tok?.let { idx.indexOf(it) }?.takeIf { it >= 0 } ?: (idx.size - 1)
+    var playing by remember { mutableStateOf(DebugShots.shot == "replay") }
+    LaunchedEffect(playing, mi) {
+        if (!playing) return@LaunchedEffect
+        var k = if (cur >= idx.size - 1) 0 else cur
+        while (playing && k < idx.size) { set(Inspect.Word(mi, idx[k])); delay(420); k++ }
+        playing = false
+        if (DebugShots.shot == "replay") { set(Inspect.Word(mi, idx[idx.size / 2])); delay(1500); DebugShots.ready("replay") }
+    }
     Row(Modifier.fillMaxWidth().padding(horizontal = Sp.x4), verticalAlignment = Alignment.CenterVertically) {
-        Text("word", style = Type.over)
+        RoundGlyph(if (playing) Glyph.Stop else Glyph.Send, if (playing) "Pause replay" else "Replay the answer word by word", size = 30.dp, lit = playing) { playing = !playing }
+        Spacer(Modifier.width(Sp.x2))
+        Text("replay", style = Type.over)
         androidx.compose.material3.Slider(cur.toFloat(), { v -> set(Inspect.Word(mi, idx[v.toInt().coerceIn(0, idx.size - 1)])) },
             valueRange = 0f..(idx.size - 1).toFloat(), modifier = Modifier.weight(1f).padding(horizontal = Sp.x2))
         Text("“" + wordOf(toks[idx[cur]].text).take(14) + "”", style = Type.caption.copy(color = WebInk.Gold), maxLines = 1)

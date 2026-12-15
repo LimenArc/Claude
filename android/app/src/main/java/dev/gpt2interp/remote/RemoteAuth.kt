@@ -21,7 +21,9 @@ class RemoteAuth(private val clock: () -> Long = System::currentTimeMillis) {
     private val failures = ConcurrentHashMap<String, Failure>()
     private var globalFailures = 0
 
-    data class Session(val token: String, val address: String, val created: Long, @Volatile var lastSeen: Long)
+    data class Session(val token: String, val address: String, val created: Long, @Volatile var lastSeen: Long, @Volatile var device: String = "Phone")
+    /** One phone signed in right now, for the remote screen's list. */
+    data class Device(val name: String, val address: String, val lastSeen: Long, val active: Boolean)
     private class Failure(var count: Int = 0, var lockedUntil: Long = 0, var lockMs: Long = 60_000)
 
     sealed class LoginResult {
@@ -67,20 +69,42 @@ class RemoteAuth(private val clock: () -> Long = System::currentTimeMillis) {
         return LoginResult.Wrong
     }
 
-    fun check(token: String?): Session? {
+    fun check(token: String?, userAgent: String? = null): Session? {
         if (token.isNullOrEmpty()) return null
         val s = sessions[token] ?: return null
         s.lastSeen = clock()
+        if (userAgent != null) s.device = deviceName(userAgent)
         return s
     }
 
     fun signOut(token: String) { sessions.remove(token) }
 
     /** People seen in the last two minutes. */
+    /** Phones seen in the last 10 minutes, newest first. "Active" means seen in the last 2 minutes. */
+    fun devices(): List<Device> {
+        val now = clock()
+        return sessions.values.filter { it.lastSeen >= now - 600_000 }.sortedByDescending { it.lastSeen }
+            .map { Device(it.device, it.address, it.lastSeen, it.lastSeen >= now - 120_000) }
+    }
+
     fun activeCount(): Int {
         val cut = clock() - 120_000
         return sessions.values.count { it.lastSeen >= cut }
     }
 
     fun sessionCount(): Int = sessions.size
+
+    companion object {
+        /** A plain name for the phone from its browser's User-Agent. Chrome on Android hides the model, so it says "Android phone". */
+        fun deviceName(ua: String): String = when {
+            ua.contains("iPad") -> "iPad"
+            ua.contains("iPhone") -> "iPhone"
+            ua.contains("SM-A15", ignoreCase = true) -> "Galaxy A15"
+            ua.contains("Android") && ua.contains("Mobile") -> "Android phone"
+            ua.contains("Android") -> "Android tablet"
+            ua.contains("Macintosh") -> "Mac"
+            ua.contains("Windows") -> "Windows PC"
+            else -> "Phone"
+        }
+    }
 }
