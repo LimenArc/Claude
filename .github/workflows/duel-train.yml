@@ -1,0 +1,43 @@
+name: Train the Grassmann vs attention pair
+on:
+  push:
+    branches: [ "claude/foldlink" ]
+    paths: [ "python/duel/**", ".github/workflows/duel-train.yml" ]
+  workflow_dispatch:
+    inputs:
+      steps:
+        description: Training steps per model
+        default: "3000"
+concurrency:
+  group: duel-train
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: PyTorch (CPU) and the data loader
+        run: |
+          pip install --quiet torch --index-url https://download.pytorch.org/whl/cpu
+          pip install --quiet numpy huggingface_hub
+      - name: Train both models and measure them
+        run: python python/duel/train.py "$RUNNER_TEMP/duel" --steps "$(cat python/duel/STEPS 2>/dev/null || echo ${{ github.event.inputs.steps || '3000' }})"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: duel-models
+          path: ${{ runner.temp }}/duel/
+      - name: Print the files (for copying into the app)
+        run: |
+          cd "$RUNNER_TEMP/duel" && sha256sum duel.bin duel.json
+          python - <<'PY'
+          import base64, gzip
+          for n in ("duel.bin", "duel.json"):
+              t = base64.b64encode(gzip.compress(open(n, "rb").read(), 9)).decode()
+              for i in range(0, len(t), 4000): print(f"FILE|{n}|{i // 4000}|{t[i:i + 4000]}")
+          PY
