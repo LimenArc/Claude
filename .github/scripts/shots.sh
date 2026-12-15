@@ -60,7 +60,7 @@ for disp in "inner 1968x2184 420" "cover 1080x2520 420"; do
   adb logcat -d -b crash | head -60 || true
   adb logcat -d | grep -A12 "ANR in" | head -40 || true
   # 2. The other screens.
-  for screen in welcome download play models imagine knock voice; do
+  for screen in welcome download play duel duel-inside models imagine knock voice; do
     adb shell pm clear $PKG >/dev/null
     adb shell appops set --uid $PKG MANAGE_EXTERNAL_STORAGE allow 2>/dev/null || true
     adb shell am start -W -n $PKG/dev.gpt2interp.MainActivity --es shot "$screen" >/dev/null

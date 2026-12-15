@@ -323,13 +323,16 @@ private fun Ring(p: Float?, modifier: Modifier) {
 @Composable
 fun ExperimentsScreen(hub: LmHub, goLive: () -> Unit) {
     val ready = hub.installed.any { it.template != "plain" }
+    var duel by rememberSaveable { mutableStateOf(DebugShots.shot?.startsWith("duel") == true) }
+    if (duel) { DuelScreen { duel = false }; return }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val cols = when { maxWidth >= 900.dp -> 3; maxWidth >= 560.dp -> 2; else -> 1 }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = Sp.x5)) {
             Text("Change its mind.", style = Type.title1, modifier = Modifier.padding(top = Sp.x6))
             Text("Each experiment turns a dial inside the model, then asks it something. Watch the web as it answers.",
                 style = Type.body.copy(color = Fold.Ink2), modifier = Modifier.padding(top = Sp.x2, bottom = Sp.x5).widthIn(max = 640.dp))
-            if (!ready) Text("Download a model first (Lab › Models).", style = Type.callout.copy(color = Fold.Orange), modifier = Modifier.padding(bottom = Sp.x4))
+            Box(Modifier.padding(bottom = Sp.x3)) { DuelCard { duel = true } }
+            if (!ready) Text("Download a model first (Lab › Models) for the experiments below.", style = Type.callout.copy(color = Fold.Orange), modifier = Modifier.padding(bottom = Sp.x4))
             hub.challenges.chunked(cols).forEachIndexed { r, row ->
                 Row(horizontalArrangement = Arrangement.spacedBy(Sp.x3), modifier = Modifier.padding(bottom = Sp.x3)) {
                     row.forEachIndexed { c, ch ->

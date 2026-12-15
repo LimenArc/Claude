@@ -432,3 +432,31 @@ html,body{font-feature-settings:"cv11","ss01","ss03";letter-spacing:-.011em}
 .tool-line::after { content: ""; position: absolute; left: 11px; top: 12px; width: 5px; height: 1.6px; background: currentColor; transform: rotate(45deg); }
 .tool-line.searching { color: #3ee0f0; animation: toolPulse 1.2s ease-in-out infinite; }
 @keyframes toolPulse { 50% { opacity: .45; } }
+/* Attention vs Grassmann */
+#duel{margin-bottom:14px}
+.duel-card{--art:linear-gradient(120deg,#a78bff,#ffc46b)}
+
+.duel-scores{display:grid;grid-template-columns:1fr;gap:12px}
+@media(min-width:640px){.duel-scores,.duel-two{grid-template-columns:1fr 1fr}}
+.duel-score{border-color:color-mix(in srgb,var(--k) 45%,transparent);margin-bottom:0}
+.duel-score .dot,.duel-legend i{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--k)}
+.duel-score .stats{display:grid;grid-template-columns:1fr 1fr;gap:12px 10px;margin:4px 0 10px}
+.duel-score .over,.duel-inside .over{font:500 10.5px var(--mono);letter-spacing:.16em;text-transform:uppercase;color:var(--ink3);margin-top:10px}
+.duel-score .num{font:600 20px var(--mono);letter-spacing:-.02em} .duel-score .u{font:500 12px var(--font);color:var(--ink2)}
+.duel-scores{margin-bottom:14px}
+.duel-curve,.duel-arcs{width:100%;display:block;margin-top:8px}
+.duel-legend{display:flex;gap:16px;font-size:13px;color:var(--ink2);margin-top:6px} .duel-legend span{display:flex;align-items:center;gap:6px}
+.duel-input{width:100%;padding:12px 14px;border-radius:14px;border:1px solid var(--line);background:var(--glass2);margin-bottom:10px}
+.duel-chips{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.duel-chips .chip{border:1px solid var(--line);background:var(--glass);border-radius:999px;padding:7px 12px;font-size:13px;color:var(--ink2)}
+.duel-chips .chip.on{border-color:var(--cyan);color:var(--ink);background:rgba(62,224,240,.12)}
+.duel-two{display:grid;grid-template-columns:1fr;gap:12px;margin-top:10px}
+.duel-letters{border:1px solid color-mix(in srgb,var(--k) 40%,transparent);border-radius:18px;padding:12px}
+.duel-letters .nm,.duel-inside .nm{font-weight:650;color:var(--k)}
+.duel-letters .txt{font:15px/1.6 var(--mono);margin-top:6px;word-break:break-all}
+.duel-letters .txt span{border-radius:3px;cursor:pointer} .duel-letters .txt span.p{color:var(--ink3)}
+.duel-letters .txt span.sel{background:var(--k);color:#071018}
+.duel-inside .brow{display:grid;grid-template-columns:auto 1fr auto;gap:8px;align-items:center;margin-top:5px;font-size:13px}
+.duel-inside code{font:13px var(--mono);color:var(--ink);min-width:24px}
+.duel-inside .bar{height:9px;border-radius:5px;background:var(--glass2);overflow:hidden} .duel-inside .bar i{display:block;height:100%}
+.duel-inside .lab{color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:180px} .duel-inside .lab.ok{color:var(--ink);font-weight:560}

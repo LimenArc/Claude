@@ -194,6 +194,8 @@ jobs:
           python-version: "3.12"
       - name: Install WebKit
         run: pip install --quiet playwright==1.49.0 pillow && python -m playwright install --with-deps webkit
+      - name: Check the iPhone page's duel models against the training script
+        run: node python/duel/check_js.mjs android/app/src/main/assets/remote-web
       - name: Screenshot the iPhone page
         run: |
           (cd android/app/src/main/assets/remote-web && python -m http.server 8765 >/dev/null 2>&1 &)

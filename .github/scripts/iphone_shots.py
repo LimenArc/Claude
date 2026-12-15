@@ -88,6 +88,23 @@ with sync_playwright() as p:
         shot(page, f"{label}-3h-imagine-done")
         page.locator('.tabbar button[data-tab="play"]').click()
         shot(page, f"{label}-4-play")
+        try:
+            # Attention vs Grassmann: scorecard, both writing, then inside one letter
+            page.locator(".duel-card").click()
+            page.wait_for_selector(".duel-score", timeout=20000)
+            shot(page, f"{label}-4a-duel")
+            page.locator(".duel button.btn.primary").click()
+            page.wait_for_function("document.querySelectorAll('.duel-inside').length === 2", timeout=120000)
+            page.locator("#duelLetters").scroll_into_view_if_needed()
+            shot(page, f"{label}-4b-duel-write")
+            page.locator(".duel-inside").first.scroll_into_view_if_needed()
+            shot(page, f"{label}-4c-duel-inside")
+            page.locator(".duel .duel-chips .chip", has_text="Layer 2").click()
+            page.locator(".duel-inside").last.scroll_into_view_if_needed()
+            shot(page, f"{label}-4d-duel-inside-grassmann")
+            page.locator(".duel > button.btn.sm").click()
+        except Exception as e:
+            print("duel shots skipped:", e, flush=True)
         page.locator("#playCards .card", has_text="Switch off a head").click()
         page.wait_for_timeout(4000)
         shot(page, f"{label}-5-lab")
