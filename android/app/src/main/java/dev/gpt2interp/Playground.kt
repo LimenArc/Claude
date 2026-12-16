@@ -345,7 +345,7 @@ private fun LieDetector(lab: PlayLab) {
     Column(Modifier.fillMaxWidth().panel(lit = Fold.Orange).padding(Sp.x4)) {
         Overline("demo", color = Fold.Orange)
         Text("This is a demo, not a lie detector. It reads one direction inside the model that separates simple true facts from false ones, " +
-            "learned from ${PlaygroundCore.facts.size} short statements. It says what the model's insides lean toward, not whether anyone is lying, and it is often wrong.",
+            "built from ${PlaygroundCore.facts.size} short true and false statements. It says what the model's insides lean toward, not whether anyone is lying, and it is often wrong.",
             style = Type.callout, modifier = Modifier.padding(top = Sp.x1))
     }
     val p = lab.probe
