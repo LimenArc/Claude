@@ -42,6 +42,7 @@ float lmQ8Dot(const int8_t* w, const int8_t* q, const float* s, int64_t n);
 float lmQ4Dot(const uint8_t* w, const float* ws, const int8_t* q, const float* s, int64_t n);
 void lmQ8Dot4R(const int8_t* const* w, const int8_t* q, const float* s, int64_t n, float* out);
 void lmQ4Dot4R(const uint8_t* const* w, const float* const* ws, const int8_t* q, const float* s, int64_t n, float* out);
+void lmQ4UDot4R(const int8_t* const* w, const float* const* ws, const int8_t* q, const float* s, int64_t n, float* out);
 // LM_PROFILE=1: time spent per part of a forward pass (read with profileReport()).
 static bool profOn() { static const bool on = getenv("LM_PROFILE") != nullptr; return on; }
 static double gProf[6] = {0, 0, 0, 0, 0, 0};  // linear, attention, delta-net, head, rest, total
@@ -322,7 +323,7 @@ std::string Model::load(const std::vector<std::string>& files, int ctx, const st
     c_.attnGate = c_.hybrid && qp[0] == (int64_t)c_.heads * c_.headDim * 2;
     if ((int64_t)c_.heads * c_.headDim * (c_.attnGate ? 2 : 1) != qp[0]) return "attention heads do not match q_proj";
     c_.kvHeads = (int)(kp[0] / c_.headDim);
-    if (c_.kvHeads == 0 || c_.heads % c_.kvHeads) return "bad model configuration";
+    if (c_.kvHeads == 0 || c_.heads % c_.kvHeads || c_.heads / c_.kvHeads > 64) return "bad model configuration";
     float partial = cfg.size() > 9 && cfg[9] > 0 ? cfg[9] : 1.f;
     c_.rotDim = std::max(2, (int)(c_.headDim * partial) / 2 * 2);
     c_.zeroNorm = c_.hybrid;  // Qwen3.5: RMSNorm weight is stored as (w - 1)
@@ -465,6 +466,20 @@ void Model::linear(const float* x, int T, const W& w, const W* bias, float* y, i
                         const int8_t* wr[4] = {(const int8_t*)w.p + o0 * in, (const int8_t*)w.p + (o0 + 1) * in, (const int8_t*)w.p + (o0 + 2) * in, (const int8_t*)w.p + (o0 + 3) * in};
                         lmQ8Dot4R(wr, qt, st, in, r4);
                         for (int k = 0; k < 4; k++) r4[k] *= w.scale[o0 + k];
+                    } else if (T >= 4) {
+                        // reading a message: unpack these four 4-bit rows once (first word), then use them for every word
+                        thread_local std::vector<int8_t> un;
+                        if (t == 0) {
+                            un.resize((size_t)4 * in);
+                            for (int k = 0; k < 4; k++) {
+                                const uint8_t* src = (const uint8_t*)w.p + (o0 + k) * (in / 2); int8_t* dst = &un[(size_t)k * in];
+                                for (int64_t bb = 0; bb < in / 32; bb++)
+                                    for (int j = 0; j < 16; j++) { const uint8_t v = src[bb * 16 + j]; dst[bb * 32 + j] = (int8_t)((v & 15) - 8); dst[bb * 32 + 16 + j] = (int8_t)((v >> 4) - 8); }
+                            }
+                        }
+                        const int8_t* wr[4] = {&un[0], &un[(size_t)in], &un[(size_t)2 * in], &un[(size_t)3 * in]};
+                        const float* wsr[4]; for (int k = 0; k < 4; k++) wsr[k] = w.scale + (o0 + k) * (in / 32);
+                        lmQ4UDot4R(wr, wsr, qt, st, in, r4);
                     } else {
                         const uint8_t* wr[4]; const float* wsr[4];
                         for (int k = 0; k < 4; k++) { wr[k] = (const uint8_t*)w.p + (o0 + k) * (in / 2); wsr[k] = w.scale + (o0 + k) * (in / 32); }
@@ -580,27 +595,42 @@ std::string Model::run(const int* tokens, int n, int start, std::vector<float>* 
             memcpy(kc + (size_t)start * KV * D, k.data(), (size_t)n * KV * D * 4);
             memcpy(vc + (size_t)start * KV * D, v.data(), (size_t)n * KV * D * 4);
             const double at0 = profOn() ? nowS() : 0;
-#pragma omp parallel for schedule(static)
-            for (int hh = 0; hh < H; hh++) {
-                int kvh = hh / grp;
-                std::vector<float> s(start + n);
-                for (int i = 0; i < n; i++) {
-                    int pos = start + i;
-                    const float* qi = qv(i, hh);
-                    float mx = -std::numeric_limits<float>::infinity();
-                    for (int j = 0; j <= pos; j++) {
-                        const float* kj = kc + ((size_t)j * KV + kvh) * D;
-                        s[j] = dotf(qi, kj, D) * sc; mx = std::max(mx, s[j]);
-                    }
+            // One task per key/value head and position: the query heads that share a key/value head (grouped-query
+            // attention) are done together, so each stored key and value is read once, not once per query head.
+#pragma omp parallel for schedule(dynamic, 1)
+            for (int task = 0; task < KV * n; task++) {
+                const int kvh = task % KV, i = task / KV, pos = start + i;
+                std::vector<float> S((size_t)grp * (pos + 1));
+                float mx[64], inv[64];
+                const float* qg[64];
+                for (int g = 0; g < grp; g++) { qg[g] = qv(i, kvh * grp + g); mx[g] = -std::numeric_limits<float>::infinity(); }
+                for (int j = 0; j <= pos; j++) {
+                    const float* kj = kc + ((size_t)j * KV + kvh) * D;
+                    for (int g = 0; g < grp; g++) { const float v = dotf(qg[g], kj, D) * sc; S[(size_t)g * (pos + 1) + j] = v; mx[g] = std::max(mx[g], v); }
+                }
+                for (int g = 0; g < grp; g++) {
+                    float* sg = &S[(size_t)g * (pos + 1)];
                     double sum = 0;
-                    for (int j = 0; j <= pos; j++) { s[j] = std::exp(s[j] - mx); sum += s[j]; }
-                    float inv = (float)(1.0 / sum);
-                    float* out = &att[((size_t)i * H + hh) * D];
+                    for (int j = 0; j <= pos; j++) { sg[j] = std::exp(sg[j] - mx[g]); sum += sg[j]; }
+                    inv[g] = (float)(1.0 / sum);
+                    float* out = &att[((size_t)i * H + kvh * grp + g) * D];
                     for (int e = 0; e < D; e++) out[e] = 0.f;
-                    for (int j = 0; j <= pos; j++) { float p = s[j] * inv; const float* vj = vc + ((size_t)j * KV + kvh) * D; for (int e = 0; e < D; e++) out[e] += p * vj[e]; }
+                }
+                for (int j = 0; j <= pos; j++) {
+                    const float* vj = vc + ((size_t)j * KV + kvh) * D;
+                    for (int g = 0; g < grp; g++) {
+                        const float p = S[(size_t)g * (pos + 1) + j] * inv[g];
+                        float* out = &att[((size_t)i * H + kvh * grp + g) * D];
+                        for (int e = 0; e < D; e++) out[e] += p * vj[e];
+                    }
+                }
+                for (int g = 0; g < grp; g++) {
+                    const int hh = kvh * grp + g;
+                    const float* sg = &S[(size_t)g * (pos + 1)];
+                    float* out = &att[((size_t)i * H + hh) * D];
                     if (traceOn && i == n - 1)
-                        for (int j = std::max(0, w0); j <= pos; j++) trHeads[(size_t)hh * trW + (j - w0)] = s[j] * inv;
-                    if (c_.attnGate) { const float* gt = qi + D; for (int e = 0; e < D; e++) out[e] *= sigm(gt[e]); }
+                        for (int j = std::max(0, w0); j <= pos; j++) trHeads[(size_t)hh * trW + (j - w0)] = sg[j] * inv[g];
+                    if (c_.attnGate) { const float* gt = qg[g] + D; for (int e = 0; e < D; e++) out[e] *= sigm(gt[e]); }
                     if (koHead.size() == (size_t)c_.layers * H && koHead[(size_t)l * H + hh]) for (int e = 0; e < D; e++) out[e] = 0.f;
                 }
             }

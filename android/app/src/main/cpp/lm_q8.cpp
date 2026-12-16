@@ -158,4 +158,36 @@ void lmQ4Dot4R(const uint8_t* const* w, const float* const* ws, const int8_t* q,
 #endif
 }
 
+// 4-bit rows already unpacked to int8 (natural column order, values -8..7), with the 4-bit group scales: for reading a
+// long message, where each row is unpacked once and used for every word. Same sums in the same order as lmQ4Dot4R.
+void lmQ4UDot4R(const int8_t* const* w, const float* const* ws, const int8_t* q, const float* s, int64_t n, float* out) {
+#if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
+    float32x4_t e0 = vdupq_n_f32(0.f), e1 = e0, e2 = e0, e3 = e0, o0 = e0, o1 = e0, o2 = e0, o3 = e0;
+    const int64_t nb = n / 32;
+    int64_t b = 0;
+#define LM_Q4UROW(r, acc, blk, qa, qb, sc) { const int8_t* wp = w[r] + (blk) * 32; \
+        acc = vfmaq_n_f32(acc, vcvtq_f32_s32(vdotq_s32(vdotq_s32(vdupq_n_s32(0), vld1q_s8(wp), qa), vld1q_s8(wp + 16), qb)), ws[r][blk] * (sc)); }
+    for (; b + 2 <= nb; b += 2) {
+        const int8x16_t qa = vld1q_s8(q + b * 32), qb = vld1q_s8(q + b * 32 + 16), qc = vld1q_s8(q + b * 32 + 32), qd = vld1q_s8(q + b * 32 + 48);
+        const float sa = s[b], sb = s[b + 1];
+        LM_Q4UROW(0, e0, b, qa, qb, sa) LM_Q4UROW(1, e1, b, qa, qb, sa) LM_Q4UROW(2, e2, b, qa, qb, sa) LM_Q4UROW(3, e3, b, qa, qb, sa)
+        LM_Q4UROW(0, o0, b + 1, qc, qd, sb) LM_Q4UROW(1, o1, b + 1, qc, qd, sb) LM_Q4UROW(2, o2, b + 1, qc, qd, sb) LM_Q4UROW(3, o3, b + 1, qc, qd, sb)
+    }
+    for (; b < nb; b++) {
+        const int8x16_t qa = vld1q_s8(q + b * 32), qb = vld1q_s8(q + b * 32 + 16);
+        const float sa = s[b];
+        LM_Q4UROW(0, e0, b, qa, qb, sa) LM_Q4UROW(1, e1, b, qa, qb, sa) LM_Q4UROW(2, e2, b, qa, qb, sa) LM_Q4UROW(3, e3, b, qa, qb, sa)
+    }
+#undef LM_Q4UROW
+    out[0] = vaddvq_f32(vaddq_f32(e0, o0)); out[1] = vaddvq_f32(vaddq_f32(e1, o1));
+    out[2] = vaddvq_f32(vaddq_f32(e2, o2)); out[3] = vaddvq_f32(vaddq_f32(e3, o3));
+#else
+    for (int r = 0; r < 4; r++) {
+        float t = 0.f;
+        for (int64_t b = 0; b < n / 32; b++) { int32_t d = 0; for (int i = 0; i < 32; i++) d += w[r][b * 32 + i] * q[b * 32 + i]; t += d * ws[r][b] * s[b]; }
+        out[r] = t;
+    }
+#endif
+}
+
 }  // namespace lm

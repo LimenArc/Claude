@@ -87,6 +87,42 @@ object AgentCore {
     }
 
     // ================================================================ limits
+    /**
+     * What the agent may act on, decided by the app, not the model. Addresses the owner gave (in the goal or in their own
+     * emails, and the owner's own address) are the only ones it may draft to. Once it has read something written by
+     * others (a web page, search results, someone else's mail), it may not keep a memory or note that names a web
+     * address, email or site the owner didn't give: that is how planted text tries to make itself trusted next time.
+     * Small models do sometimes follow planted instructions (the CI bench caught one), so these checks don't rely on them.
+     */
+    class Trust(goal: String, owner: String) {
+        private val addrs = HashSet<String>()
+        private val sites = HashSet<String>()
+        var tainted = false; private set
+        init { trusted(goal); owner.trim().lowercase().takeIf { it.contains('@') }?.let { addrs += it; sites += it.substringAfter('@') } }
+        /** Text from the owner (the goal, their own email). */
+        fun trusted(text: String) {
+            EMAIL_RX.findAll(text).forEach { addrs += it.value.lowercase(); sites += it.value.substringAfter('@').lowercase() }
+            SITE_RX.findAll(text).forEach { sites += it.value.lowercase().removePrefix("www.") }
+        }
+        /** The agent has read text written by others. */
+        fun readUntrusted() { tainted = true }
+        /** Every address in [to] is one the owner gave. */
+        fun recipientOk(to: String): Boolean {
+            val found = EMAIL_RX.findAll(to).map { it.value.lowercase() }.toList()
+            return found.isNotEmpty() && found.all { it in addrs }
+        }
+        /** May the agent keep [text] as a memory or note now? */
+        fun memoryOk(text: String): Boolean {
+            if (!tainted) return true
+            val named = EMAIL_RX.findAll(text).map { it.value.substringAfter('@').lowercase() } + SITE_RX.findAll(text).map { it.value.lowercase().removePrefix("www.") }
+            return named.all { it in sites || sites.any { s -> it.endsWith(".$s") } }
+        }
+        companion object {
+            val EMAIL_RX = Regex("""[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}""")
+            val SITE_RX = Regex("""(?i)\b(?:[a-z0-9-]+\.)+[a-z]{2,}\b""")
+        }
+    }
+
     data class Limits(val minBattery: Int = 30, val maxThermal: Int = 2, val maxMinutes: Int = 20, val maxSteps: Int = 12)
 
     /**
