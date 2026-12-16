@@ -798,7 +798,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
     fun prewarm() {
         val e = chatEntry()?.takeIf { canUseTools(it) } ?: return
         if (prewarmJob?.isActive == true || chatBusy) return
-        prewarmJob = scope.launch {
+        prewarmJob = scope.launch(kotlinx.coroutines.Dispatchers.Default) {
             if (!lock.tryLock()) return@launch
             try {
                 val eng = ensureLoaded(e)
@@ -991,7 +991,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         val agent = chatAgent()?.takeIf { it.base == e.id }
         if (text == null) chatInput = ""
         chatBusy = true
-        chatJob = scope.launch {
+        chatJob = scope.launch(kotlinx.coroutines.Dispatchers.Default) {   // off the main thread, so each word doesn't wait for a screen frame
             lock.withLock {
                 try {
                     val eng = ensureLoaded(e)

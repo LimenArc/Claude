@@ -68,7 +68,7 @@ class V7Backend(
     override fun chat(req: ChatRequest, emit: (ChatPiece) -> Unit, cancelled: () -> Boolean): StreamDone {
         if (hub.guestModelLabel() == null) throw UserFacingException("No chat model on the Fold yet. Download one in the app first.")
         val counts = HashMap<String, Int>()
-        // The reply is written on the main thread like the app's own chat (it updates on-screen state) and handed over
+        // The reply is written off the main thread (screen state is safe to update from there) and handed over
         // through a queue, so a slow network never holds up the Fold's screen.
         val queue = LinkedBlockingQueue<Any>()
         val done = Any()
@@ -81,7 +81,8 @@ class V7Backend(
             queue.put(ChatPiece("", 1f, emptyList(), null, null, org.json.JSONObject().put("q", q).apply { if (note != null) put("note", note) }))
         }
         val history = req.messages.map { (it.role == "user") to it.text }
-        val job = CoroutineScope(Dispatchers.Main).launch {
+        // Off the main thread: on the main thread every word waited for the Fold to draw its screen (the live web) first.
+        val job = CoroutineScope(Dispatchers.Default).launch {
             try { lock.withLock { hub.guestReply(history, req.dials, req.obsessed, sink, req.knocks.map { dev.gpt2interp.Knock(it.first, it.second, it.third) }) }; queue.put(done) }
             catch (t: Throwable) { queue.put(t) }
         }
