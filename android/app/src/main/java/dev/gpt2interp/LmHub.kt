@@ -1132,7 +1132,8 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         val layer = ((eng.layers - 1) * frac).toInt().coerceIn(0, eng.layers - 1)
         eng.captureLayer(layer)
         try {
-            texts.mapIndexed { i, s -> eng.forward(t.encode(s).takeLast(eng.ctx - 8).toIntArray(), 0); onEach(i); eng.lastResid().copyOf() }
+            texts.mapIndexed { i, s -> eng.forward(t.encode(s).takeLast(eng.ctx - 8).toIntArray(), 0); onEach(i)
+                eng.lastResid().let { r -> val w = eng.hidden; r.copyOfRange(r.size - w, r.size) } }   // [n][hidden]: keep the last word
         } finally { eng.captureLayer(-1); convTokens.clear(); kvLen = 0 }
     }
 

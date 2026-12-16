@@ -156,7 +156,6 @@ fun LiveScreen(vm: AppViewModel, goModels: () -> Unit) {
         DebugShots.ready("thinking")
         while (hub.chatBusy) delay(200)
         delay(1500); DebugShots.ready("live")
-        if (DebugShots.shot == "replay") return@LaunchedEffect // the replay control takes it from here
         delay(7000)
         val mi = hub.chatMessages.indexOfLast { !it.user }
         val toks = hub.chatMessages.getOrNull(mi)?.tokens.orEmpty()
@@ -185,6 +184,9 @@ fun LiveScreen(vm: AppViewModel, goModels: () -> Unit) {
                 webOnly = true; delay(800); DebugShots.ready("steerweb"); while (hub.chatBusy) delay(200); delay(3000); hub.resetDials()
             }
         }
+        // Replay: the control under the web steps through the last answer word by word.
+        webOnly = false; inspect = null; delay(1500); DebugShots.replayNow = true
+        var rw = 0; while (DebugShots.replayNow && rw++ < 600) delay(200)
         DebugShots.ready("done")
     }
 
@@ -640,13 +642,20 @@ private fun TokenScrubber(hub: LmHub, inspect: Inspect?, set: (Inspect?) -> Unit
     val idx = toks.indices.filter { toks[it].trace != null }
     if (idx.size < 2) return
     val cur = (inspect as? Inspect.Word)?.tok?.let { idx.indexOf(it) }?.takeIf { it >= 0 } ?: (idx.size - 1)
-    var playing by remember { mutableStateOf(DebugShots.shot == "replay") }
+    var playing by remember { mutableStateOf(false) }
+    val ci = DebugShots.replayNow
+    LaunchedEffect(ci) { if (ci) playing = true }
     LaunchedEffect(playing, mi) {
         if (!playing) return@LaunchedEffect
         var k = if (cur >= idx.size - 1) 0 else cur
-        while (playing && k < idx.size) { set(Inspect.Word(mi, idx[k])); delay(420); k++ }
+        var snapped = false
+        while (playing && k < idx.size) {
+            set(Inspect.Word(mi, idx[k])); delay(420)
+            if (ci && !snapped && k >= idx.size / 2) { snapped = true; DebugShots.ready("replay"); delay(2500) }
+            k++
+        }
         playing = false
-        if (DebugShots.shot == "replay") { set(Inspect.Word(mi, idx[idx.size / 2])); delay(1500); DebugShots.ready("replay") }
+        if (ci) DebugShots.replayNow = false
     }
     Row(Modifier.fillMaxWidth().padding(horizontal = Sp.x4), verticalAlignment = Alignment.CenterVertically) {
         RoundGlyph(if (playing) Glyph.Stop else Glyph.Send, if (playing) "Pause replay" else "Replay the answer word by word", size = 30.dp, lit = playing) { playing = !playing }

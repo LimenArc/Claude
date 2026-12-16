@@ -83,8 +83,10 @@ class PlayLab(private val vm: AppViewModel, private val scope: CoroutineScope) {
     suspend fun side() {
         job("Both models are answering…") {
             gptText = ""; qwenText = ""; gptStats = null; qwenStats = null
-            if (vm.gpt2Ready) gptStats = vm.gpt2Continue("Q: ${sidePrompt.trim()}\nA:", 60) { gptText = it }
-            if (qwen != null) qwenStats = hub.answerOnce(sidePrompt.trim(), 200) { qwenText = it }
+            // GPT-2 runs on past its answer into new questions; show its answer only.
+            fun cut(s: String) = s.split(Regex("""\n\s*\n|\n[A-Z]:""")).first().trimEnd()
+            if (vm.gpt2Ready) gptStats = vm.gpt2Continue("Q: ${sidePrompt.trim()}\nA:", 60) { gptText = cut(it) }
+            if (qwen != null) qwenStats = hub.answerOnce(sidePrompt.trim(), 200) { qwenText = Moments.plain(it) }
             if (gptStats == null && qwenStats == null) throw IllegalStateException("Set up GPT-2 (Research lab) and get a Qwen model first.")
         }
     }
@@ -153,6 +155,7 @@ fun PlaygroundScreen(vm: AppViewModel, goModels: () -> Unit) {
     val lab = remember { PlayLab(vm, scope) }
     var sub by rememberSaveable { mutableStateOf(DebugShots.ideaPage) }
     CiDriver(vm, lab) { sub = it }
+    LaunchedEffect(sub) { if (lab.busy == null) lab.error = null }   // an old error stays with its own page
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = Sp.x3), verticalArrangement = Arrangement.spacedBy(Sp.x3)) {
         if (sub != null) Row(verticalAlignment = Alignment.CenterVertically) {
             QuietButton("All ideas", glyph = Glyph.Back) { sub = null }

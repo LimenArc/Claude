@@ -37,7 +37,7 @@ for disp in "inner 1968x2184 420" "cover 1080x2520 420"; do
   adb shell appops set --uid $PKG MANAGE_EXTERNAL_STORAGE allow 2>/dev/null || adb shell appops set $PKG MANAGE_EXTERNAL_STORAGE allow || true
   adb logcat -c
   adb shell am start -W -n $PKG/dev.gpt2interp.MainActivity --es shot live --es real "$REAL" >/dev/null
-  for stage in home thinking live word layer web heads knockweb steerweb; do
+  for stage in home thinking live word layer web heads knockweb steerweb replay; do
     ok=0; wait_ready "$stage" 900 && ok=1
     if [ $ok = 0 ] && [ "$stage" = home ]; then
       # A cold emulator can freeze the first launch for good; try once more from scratch.
@@ -59,14 +59,9 @@ for disp in "inner 1968x2184 420" "cover 1080x2520 420"; do
   adb logcat -d | grep -E "FoldShots" | tail -12 || true
   adb logcat -d -b crash | head -60 || true
   adb logcat -d | grep -A12 "ANR in" | head -40 || true
-  # 1b. Inner screen only: Replay on a real answer, then the Playground run end to end on real models
+  # 1b. Inner screen only: the Playground run end to end on real models
   # (the guessing game, GPT-2 vs Qwen, a named feature, the true/false demo, a share card).
   if [ "$1" = inner ]; then
-    adb shell pm clear $PKG >/dev/null
-    adb shell appops set --uid $PKG MANAGE_EXTERNAL_STORAGE allow 2>/dev/null || true
-    adb logcat -c
-    adb shell am start -W -n $PKG/dev.gpt2interp.MainActivity --es shot replay --es real "$REAL" >/dev/null
-    if wait_ready replay 900; then adb exec-out screencap -p > "shots/$1-real-replay.png"; echo "took $1-real-replay"; fi
     adb shell pm clear $PKG >/dev/null
     adb shell appops set --uid $PKG MANAGE_EXTERNAL_STORAGE allow 2>/dev/null || true
     adb logcat -c

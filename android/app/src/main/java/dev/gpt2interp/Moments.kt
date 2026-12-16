@@ -84,7 +84,11 @@ object Moments {
     }
 
     /** A chat answer as a card: the question, the answer, and how sure it was word by word. */
+    /** Markdown marks (bold, headings, code ticks) read as clutter on a picture: keep the words. */
+    fun plain(s: String) = s.replace(Regex("""\*\*\s*(.*?)\s*\*\*"""), "$1").replace(Regex("""(?m)^#{1,6}\s+"""), "")
+        .replace("`", "").replace(Regex("""(?m)^\s*[-*]\s+"""), "• ")
+
     fun ofAnswer(question: String, m: ChatMsg, model: String) = Card(
-        "Asked $model", question.ifBlank { "A moment with $model" }, m.text,
+        "Asked $model", question.ifBlank { "A moment with $model" }, plain(m.text),
         m.tokens.map { it.text to it.p }, m.stats.substringBefore(" · prompt"))
 }

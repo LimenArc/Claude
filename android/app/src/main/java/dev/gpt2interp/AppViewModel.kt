@@ -548,9 +548,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun gpt2Acts(text: String): Pair<List<String>, List<FloatArray>> = gpt2 { eng, tok ->
         val names = (0 until 12).map { "blocks.$it.mlp.hook_post" }
         eng.setCache(names)
-        val x = ids(tok, text)
+        // A start token in front, as interpretability tools do: GPT-2 dumps huge values on whatever comes first.
+        val x = intArrayOf(Gpt2Tokenizer.EOT_ID) + ids(tok, text).takeLast(999)
         eng.forward(x, 0)
-        x.map { tok.tokenText(it) } to names.map { eng.getCache(it) ?: error("missing $it") }
+        x.drop(1).map { tok.tokenText(it) } to names.map { n -> (eng.getCache(n) ?: error("missing $n")).let { a -> a.copyOfRange(a.size / x.size, a.size) } }
     }
 
     suspend fun gpt2Resid(texts: List<String>, layer: Int, onEach: (Int) -> Unit = {}): List<FloatArray> = gpt2 { eng, tok ->

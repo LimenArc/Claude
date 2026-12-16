@@ -2,6 +2,8 @@ package dev.gpt2interp
 
 import android.app.Activity
 import android.content.pm.ApplicationInfo
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 
 /**
  * Screenshot mode for debug builds only (CI takes the design screenshots with it).
@@ -30,6 +32,8 @@ object DebugShots {
     val real get() = realRepo != null
     const val prompt = "In one sentence, why is the sky blue?"
     fun ready(name: String) = android.util.Log.i("FoldShots", "READY $name")
+    /** CI: the live run asks the replay control to play the last answer. */
+    var replayNow by androidx.compose.runtime.mutableStateOf(false)
 
     fun read(a: Activity) {
         if (a.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) return
