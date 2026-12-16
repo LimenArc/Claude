@@ -179,9 +179,120 @@ class RemoteServerTest {
     }
 
     @Test fun guestsQueueOneAtATime() {
-        val t = login()
-        val threads = (1..4).map { Thread { sse("/api/chat", JSONObject().put("messages", JSONArray().put(JSONObject().put("role", "user").put("text", "hi"))), t) } }
+        val tokens = (1..4).map { login() }
+        val threads = tokens.map { t -> Thread { sse("/api/chat", JSONObject().put("messages", JSONArray().put(JSONObject().put("role", "user").put("text", "hi"))), t) } }
         threads.forEach { it.start() }; threads.forEach { it.join(20_000) }
         assertEquals(4, backend.chatCalls)
+    }
+
+    // ---------------------------------------------------------------- replies that survive a dropped connection
+    private fun slowBody(rid: String) = JSONObject().put("rid", rid).put("messages", JSONArray().put(JSONObject().put("role", "user").put("text", "slow")))
+
+    /** Opens a stream and reads raw lines until [stopAfter] returns true; then drops the connection (like Safari's "Load failed"). */
+    private fun rawStream(path: String, body: JSONObject, token: String, stopAfter: (List<String>) -> Boolean): List<String> {
+        val c = URL("http://127.0.0.1:$port$path").openConnection() as HttpURLConnection
+        c.requestMethod = "POST"; c.doOutput = true; c.readTimeout = 20_000
+        c.setRequestProperty("X-Lab-Token", token); c.setRequestProperty("Content-Type", "application/json")
+        c.outputStream.use { it.write(body.toString().toByteArray()) }
+        assertEquals(200, c.responseCode)
+        val lines = ArrayList<String>()
+        val r = c.inputStream.bufferedReader()
+        while (true) {
+            val l = r.readLine() ?: break
+            if (l.isNotEmpty()) lines += l
+            if (stopAfter(lines)) { c.disconnect(); break }
+        }
+        return lines
+    }
+    private fun events(lines: List<String>) = lines.filter { it.startsWith("data: ") }.map { JSONObject(it.removePrefix("data: ")) }
+
+    @Test fun quietStretchesSendKeepAlives() {
+        server.keepAliveMs = 300
+        backend.slowQuietMs = 1600
+        val t = login()
+        val lines = rawStream("/api/chat", slowBody("keepalive1"), t) { events(it).any { e -> e.optBoolean("done") } }
+        val firstWord = lines.indexOfFirst { it.contains("\"t\"") }
+        assertTrue("keep-alive lines while it reads the message", lines.subList(0, firstWord).count { it.startsWith(": keep-alive") } >= 3)
+        val ev = events(lines)
+        assertEquals(1000, ev.first { it.has("read") }.getInt("of"))
+        assertEquals((0 until ev.size).toList(), ev.map { it.getInt("i") })
+        val done = ev.last()
+        assertEquals(400.0, done.getJSONObject("speed").getDouble("model"), 0.01)
+        assertTrue(done.getString("hint").contains("processor"))
+    }
+
+    @Test fun droppedConnectionPicksUpWhereItLeftOff() {
+        server.keepAliveMs = 300
+        backend.slowQuietMs = 200
+        val t = login()
+        // drop after the third word
+        val first = events(rawStream("/api/chat", slowBody("drop1abc"), t) { l -> events(l).count { it.has("t") } >= 3 })
+        val last = first.last().getInt("i")
+        Thread.sleep(700)   // the Fold keeps writing meanwhile
+        val rest = events(rawStream("/api/stream/resume", JSONObject().put("rid", "drop1abc").put("from", last + 1), t) { l -> events(l).any { it.optBoolean("done") } })
+        assertEquals("numbering carries on with no gap", last + 1, rest.first().getInt("i"))
+        val words = (first + rest).filter { it.has("t") }.map { it.getString("t") }
+        assertEquals((0 until 12).map { " w$it" }, words)
+        assertTrue(rest.last().getBoolean("done"))
+        assertEquals("written once, not started again", 1, backend.chatCalls)
+    }
+
+    @Test fun sameRequestAgainJoinsTheRunningReply() {
+        server.keepAliveMs = 300
+        backend.slowQuietMs = 300
+        val t = login()
+        rawStream("/api/chat", slowBody("again123"), t) { l -> events(l).count { it.has("t") } >= 1 }
+        val all = events(rawStream("/api/chat", slowBody("again123"), t) { l -> events(l).any { it.optBoolean("done") } })
+        assertEquals(12, all.count { it.has("t") })
+        assertEquals(1, backend.chatCalls)
+    }
+
+    @Test fun unknownReplyIsGone() {
+        val t = login()
+        val r = call("/api/stream/resume", JSONObject().put("rid", "nothing1").put("from", 0), t)
+        assertEquals(410, r.code)
+        assertTrue(r.json.getString("error").contains("Retry"))
+    }
+
+    @Test fun aReplyNobodyComesBackForStops() {
+        server.keepAliveMs = 100
+        server.abandonMs = 600
+        backend.slowQuietMs = 5000
+        val t = login()
+        rawStream("/api/chat", slowBody("gone1234"), t) { l -> events(l).any { it.has("read") } }
+        val until = System.currentTimeMillis() + 5000
+        while (!backend.slowStopped && System.currentTimeMillis() < until) Thread.sleep(50)
+        assertTrue("stops once the phone is gone for good", backend.slowStopped)
+        assertEquals(0, backend.slowWordsSent)
+    }
+
+    @Test fun stopEndsTheReply() {
+        server.keepAliveMs = 200
+        backend.slowQuietMs = 5000
+        val t = login()
+        val th = Thread { rawStream("/api/chat", slowBody("stop1234"), t) { false } }
+        th.start(); Thread.sleep(400)
+        assertEquals(200, call("/api/chat/stop", JSONObject(), t).code)
+        th.join(5000)
+        assertFalse(th.isAlive)
+        assertTrue(backend.slowStopped)
+    }
+
+    @Test fun streamsArriveWordByWordEvenWhenTheBrowserAcceptsGzip() {
+        // Safari always sends Accept-Encoding: gzip. A gzipped stream arrives all at once at the very end.
+        server.keepAliveMs = 300
+        backend.slowQuietMs = 200; backend.slowWordMs = 250
+        val t = login()
+        val c = URL("http://127.0.0.1:$port/api/chat").openConnection() as HttpURLConnection
+        c.requestMethod = "POST"; c.doOutput = true
+        c.setRequestProperty("X-Lab-Token", t); c.setRequestProperty("Content-Type", "application/json"); c.setRequestProperty("Accept-Encoding", "gzip")
+        c.outputStream.use { it.write(slowBody("gzip1234").toString().toByteArray()) }
+        assertEquals(200, c.responseCode)
+        assertNull("stream must not be compressed", c.getHeaderField("Content-Encoding"))
+        val times = ArrayList<Long>()
+        val r = c.inputStream.bufferedReader()
+        while (true) { val l = r.readLine() ?: break; if (l.contains("\"t\"")) times += System.currentTimeMillis() }
+        assertEquals(12, times.size)
+        assertTrue("words come one by one (spread over ${times.last() - times.first()} ms)", times.last() - times.first() > 1500)
     }
 }

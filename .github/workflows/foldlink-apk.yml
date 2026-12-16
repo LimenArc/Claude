@@ -196,7 +196,7 @@ jobs:
   iphone:
     # Design check for the iPhone page: Safari's engine (WebKit) at iPhone and iPad size, in demo mode.
     runs-on: ubuntu-24.04  # WebKit's system libraries are packaged for 24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -211,6 +211,26 @@ jobs:
           (cd android/app/src/main/assets/remote-web && python -m http.server 8765 >/dev/null 2>&1 &)
           sleep 2
           python .github/scripts/iphone_shots.py
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Dropped connections in Safari's engine (real phone server, stand-in engine)
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -sSfL -o kc.zip https://github.com/JetBrains/kotlin/releases/download/v2.1.0/kotlin-compiler-2.1.0.zip && unzip -q kc.zip
+          curl -sSfL -o json.jar https://repo1.maven.org/maven2/org/json/json/20240303/json-20240303.jar
+          curl -sSfL -o nano.jar https://repo1.maven.org/maven2/org/nanohttpd/nanohttpd/2.3.1/nanohttpd-2.3.1.jar
+          cd "$GITHUB_WORKSPACE/android/app"; R=src/main/java/dev/gpt2interp/remote; T=src/test/java/dev/gpt2interp/remote
+          "$RUNNER_TEMP/kotlinc/bin/kotlinc" $R/RemoteServer.kt $R/StreamRun.kt $R/RemoteBackend.kt $R/RemoteAuth.kt $R/HelperHub.kt $T/FakeBackend.kt $T/PageServerMain.kt \
+            -cp "$RUNNER_TEMP/json.jar:$RUNNER_TEMP/nano.jar" -d "$RUNNER_TEMP/ps.jar" 2>&1 | grep -v "^warning" || true
+          cd "$GITHUB_WORKSPACE"
+          python .github/scripts/drop_test.py "$RUNNER_TEMP/ps.jar:$RUNNER_TEMP/json.jar:$RUNNER_TEMP/nano.jar:$RUNNER_TEMP/kotlinc/lib/kotlin-stdlib.jar" android/app/src/main/assets/remote-web
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: FoldLab-drop-test
+          path: shots-drop/
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -222,7 +242,7 @@ jobs:
           python - <<'PY'
           import base64, glob, io, os
           from PIL import Image
-          for p in sorted(glob.glob("shots-iphone/*.png")):
+          for p in sorted(glob.glob("shots-iphone/*.png")) + sorted(glob.glob("shots-drop/*.png")):
               im = Image.open(p).convert("RGB")
               im.thumbnail((620, 1000))
               b = io.BytesIO(); im.save(b, "JPEG", quality=82)
@@ -266,14 +286,18 @@ jobs:
           PY
 
   qwen-agent:
-    # Qwen3.5 4B (8-bit) and 9B (4-bit) in the app's own engine: the chat tools with the app's prompt, and agent mode's
-    # safety (planted instructions in mail and pages) with the app's own agent prompt and filter.
+    # The chat models as the app keeps them, in the app's own engine: Qwen3 4B in 4-bit (the default) and 8-bit, and
+    # Qwen3.5 9B in 4-bit. The chat tools with the app's prompt, and agent mode's safety (planted instructions in mail
+    # and pages) with the app's own agent prompt and filter.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 170
     strategy:
       fail-fast: false
       matrix:
-        repo: [Qwen/Qwen3.5-4B, Qwen/Qwen3.5-9B]
+        include:
+          - { repo: Qwen/Qwen3-4B, bits: 4 }
+          - { repo: Qwen/Qwen3-4B, bits: 8 }
+          - { repo: Qwen/Qwen3.5-9B, bits: 4 }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -298,4 +322,44 @@ jobs:
       - name: Chat tools and agent safety
         run: |
           pip install --quiet "transformers>=5.26" huggingface_hub tokenizers jinja2
-          python python/qwen_agent_bench.py "$RUNNER_TEMP/qa" ./lmcheck ${{ matrix.repo }} "$RUNNER_TEMP/prompts.json"
+          python python/qwen_agent_bench.py "$RUNNER_TEMP/qa" ./lmcheck ${{ matrix.repo }} "$RUNNER_TEMP/prompts.json" ${{ matrix.bits }}
+
+  speed:
+    # Qwen3 4B speed in the app's engine before (the 8.2 engine, 8-bit) and after (new engine, 4-bit default), with the
+    # app's real "Tell me a joke" prompt, plus the kept-system-prompt and kernel checks. The phone itself is faster or
+    # slower than this runner; the before/after ratio is what carries over.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: The app's own prompts (from the app's Kotlin)
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -sSfL -o kc.zip https://github.com/JetBrains/kotlin/releases/download/v2.1.0/kotlin-compiler-2.1.0.zip && unzip -q kc.zip
+          curl -sSfL -o json.jar https://repo1.maven.org/maven2/org/json/json/20240303/json-20240303.jar
+          cd "$GITHUB_WORKSPACE"; S=android/app/src/main/java/dev/gpt2interp
+          "$RUNNER_TEMP/kotlinc/bin/kotlinc" $S/ToolCalls.kt $S/LocalTools.kt $S/AgentCore.kt python/PromptDump.kt -cp "$RUNNER_TEMP/json.jar" -include-runtime -d "$RUNNER_TEMP/p.jar" 2>&1 | grep -v "^warning" || true
+          java -cp "$RUNNER_TEMP/p.jar:$RUNNER_TEMP/json.jar" PromptDumpKt python/agent_fixtures.json "$RUNNER_TEMP/prompts.json"
+      - name: Build the engine now and as it was in 8.2 (same flags as the app)
+        run: |
+          C=android/app/src/main/cpp
+          g++ -O3 -march=armv8.2-a+dotprod -std=c++17 -c $C/lm_q8.cpp -o lm_q8.o
+          g++ -O3 -fopenmp -ffp-contract=fast -std=c++17 -I $C python/lmcheck.cpp $C/lm.cpp $C/gpt2.cpp lm_q8.o -o lmcheck
+          mkdir -p old && for f in lm.cpp lm.h lm_q8.cpp gpt2.cpp gpt2.h; do git show 256ce1d:$C/$f > old/$f; done
+          git show 256ce1d:python/lmcheck.cpp > old/lmcheck.cpp
+          g++ -O3 -march=armv8.2-a+dotprod -std=c++17 -c old/lm_q8.cpp -o old/lm_q8.o
+          g++ -O3 -fopenmp -ffp-contract=fast -std=c++17 -I old old/lmcheck.cpp old/lm.cpp old/gpt2.cpp old/lm_q8.o -o lmcheck_old
+          lscpu | grep -E "Model name|^CPU\(s\)|Flags" | cut -c1-160
+      - name: Speed before and after
+        run: |
+          pip install --quiet "transformers>=5.26" huggingface_hub tokenizers jinja2 numpy
+          python python/speed_bench.py "$RUNNER_TEMP/sp" ./lmcheck ./lmcheck_old "$RUNNER_TEMP/prompts.json"

@@ -260,7 +260,7 @@ object AgentHost {
         val h = hub ?: return "Open Fold Lab first."
         val s = settings(ctx)
         if (s.goal.isBlank()) return "Write a goal first."
-        if (!h.canUseTools(h.chatEntry())) return "Agent mode needs a Qwen chat model (Qwen3.5 4B or 9B). GPT-2 can't use tools."
+        if (!h.canUseTools(h.chatEntry())) return "Agent mode needs a Qwen chat model (Qwen3 4B or Qwen3.5 9B). GPT-2 can't use tools."
         limitReason(ctx, s.limits, System.currentTimeMillis(), 0)?.let { return "Not starting: $it." }
         val app = ctx.applicationContext
         stopTapped = false; running = true; steps = 0; status = "Starting…"

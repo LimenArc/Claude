@@ -12,8 +12,26 @@ class FakeBackend : RemoteBackend {
         listOf(Concept("food", "🍕", "food"), Concept("animals", "🐾", "animals")),
         Vitals(2400, 5200, 11800, 12.5f, false))
 
+    /** "slow" replies: quiet this long first (like reading a long message), then one word every [slowWordMs]. */
+    @Volatile var slowQuietMs = 1500L
+    @Volatile var slowWordMs = 150L
+    @Volatile var slowWordsSent = 0
+    @Volatile var slowStopped = false
+
     override fun chat(req: ChatRequest, emit: (ChatPiece) -> Unit, cancelled: () -> Boolean): StreamDone {
         chatCalls++; lastChat = req
+        if (req.messages.last().text == "slow") {
+            emit(ChatPiece("", 1f, emptyList(), null, read = 0 to 1000))
+            val until = System.currentTimeMillis() + slowQuietMs
+            while (System.currentTimeMillis() < until) { if (cancelled()) { slowStopped = true; return StreamDone(0.0) }; Thread.sleep(20) }
+            emit(ChatPiece("", 1f, emptyList(), null, read = 1000 to 1000))
+            for (i in 0 until 12) {
+                if (cancelled()) { slowStopped = true; return StreamDone(0.0) }
+                Thread.sleep(slowWordMs)
+                emit(ChatPiece(" w$i", 0.9f, emptyList(), null)); slowWordsSent++
+            }
+            return StreamDone(1.8, speed = SpeedInfo(400f, 150f, 30f, 1000, 0), hint = "The Fold is limiting its processor to about 60% of full speed.")
+        }
         val words = listOf("Sure", "!", " Pizza", " is", " great", " and", " dogs", " love", " it", ".", " 🍕")
         for ((i, w) in words.withIndex()) {
             if (cancelled()) break

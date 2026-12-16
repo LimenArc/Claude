@@ -373,7 +373,11 @@ private fun ModelPicker(hub: LmHub, goModels: () -> Unit, close: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = Sp.x3, vertical = Sp.x1).panel(RoundedCornerShape(20.dp), depth = false).padding(Sp.x2)) {
         for (m in hub.installed) PickRow(m.label, "${m.sizeLabel} · ${m.dtype} · ${kindsSummary(TokenTrace.kindsOf(m))}", m.id == hub.chatEntry()?.id && hub.chatAgentId == null) { hub.selectChat(m.id, null); close() }
         for (a in hub.agents.filter { a -> hub.installed.any { it.id == a.base } }) PickRow(a.name, "your agent", hub.chatAgentId == a.id) { hub.selectChat(a.base, a.id); close() }
-        if (hub.showBigOffer && hub.task == null) PickRow("Get Qwen3.5 4B (recommended)", "Better answers, ready for tools · downloads ${Estimator.gb(hub.installSizes(hub.BIG).first)}, keeps ${Estimator.gb(hub.installSizes(hub.BIG).second)} · switches over when ready", false) { hub.upgradeToBig(); close() }
+        if (hub.showBigOffer && hub.task == null) {
+            if (hub.big4FromLocal) PickRow("Make Qwen3 4B 4-bit (recommended)", "About twice as fast as 8-bit, a little less accurate · made from the 8-bit copy, no download · keeps ${Estimator.gb(hub.installSizes(hub.BIG).second)} · switches over when ready", false) { hub.upgradeToBig(); close() }
+            else PickRow("Get Qwen3 4B, 4-bit (recommended)", "Good answers, ready for tools, quick · downloads ${Estimator.gb(hub.installSizes(hub.BIG).first)}, keeps ${Estimator.gb(hub.installSizes(hub.BIG).second)} · switches over when ready", false) { hub.upgradeToBig(); close() }
+        }
+        if (hub.showBig8Offer && hub.task == null) PickRow("Get Qwen3 4B, 8-bit", "Slightly better answers, about half the speed of 4-bit · downloads ${Estimator.gb(hub.installSizes8().first)}, keeps ${Estimator.gb(hub.installSizes8().second)}", false) { hub.installBig8(); close() }
         if (hub.showNineOffer && hub.task == null) PickRow("Get Qwen3.5 9B (4-bit)", "Smartest that fits · slower than 4B · downloads ${Estimator.gb((hub.NINE.params * 2.0).toLong())}, keeps ${Estimator.gb(Estimator.roughNeed(hub.NINE.params, "I4").weights)} · switches over when ready", false) { hub.installNine(); close() }
         hub.task?.let { t -> PickRow(t.label, if ((t.progress ?: 0f) > 0f) "${((t.progress ?: 0f) * 100).toInt()}% · you can keep chatting while it downloads" else "one time, a few minutes", false) {} }
         PickRow("Get more models", "download, compare, see what fits", false) { close(); goModels() }

@@ -100,4 +100,54 @@ float lmQ4Dot(const uint8_t* w, const float* ws, const int8_t* q, const float* s
 #endif
 }
 
+// Prefill: one weight row against 4 token vectors at once, so each weight byte is loaded once for 4 tokens
+// (the single-token kernels above reload the row for every token). q[k]/s[k]: lmQ8Quant output of token k.
+void lmQ8Dot4(const int8_t* w, const int8_t* const* q, const float* const* s, int64_t n, float* out) {
+    const int64_t nb = n / 32;
+#if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
+    float32x4_t a0 = vdupq_n_f32(0.f), a1 = a0, a2 = a0, a3 = a0;
+    for (int64_t b = 0; b < nb; b++) {
+        const int8x16_t w0 = vld1q_s8(w + b * 32), w1 = vld1q_s8(w + b * 32 + 16);
+        const int64_t o = b * 32;
+        int32x4_t d0 = vdotq_s32(vdotq_s32(vdupq_n_s32(0), w0, vld1q_s8(q[0] + o)), w1, vld1q_s8(q[0] + o + 16));
+        int32x4_t d1 = vdotq_s32(vdotq_s32(vdupq_n_s32(0), w0, vld1q_s8(q[1] + o)), w1, vld1q_s8(q[1] + o + 16));
+        int32x4_t d2 = vdotq_s32(vdotq_s32(vdupq_n_s32(0), w0, vld1q_s8(q[2] + o)), w1, vld1q_s8(q[2] + o + 16));
+        int32x4_t d3 = vdotq_s32(vdotq_s32(vdupq_n_s32(0), w0, vld1q_s8(q[3] + o)), w1, vld1q_s8(q[3] + o + 16));
+        a0 = vfmaq_n_f32(a0, vcvtq_f32_s32(d0), s[0][b]);
+        a1 = vfmaq_n_f32(a1, vcvtq_f32_s32(d1), s[1][b]);
+        a2 = vfmaq_n_f32(a2, vcvtq_f32_s32(d2), s[2][b]);
+        a3 = vfmaq_n_f32(a3, vcvtq_f32_s32(d3), s[3][b]);
+    }
+    out[0] = vaddvq_f32(a0); out[1] = vaddvq_f32(a1); out[2] = vaddvq_f32(a2); out[3] = vaddvq_f32(a3);
+#else
+    for (int k = 0; k < 4; k++) out[k] = lmQ8Dot(w, q[k], s[k], n);
+#endif
+}
+
+void lmQ4Dot4(const uint8_t* w, const float* ws, const int8_t* const* q, const float* const* s, int64_t n, float* out) {
+    const int64_t nb = n / 32;
+#if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
+    const uint8x16_t m4 = vdupq_n_u8(0x0F);
+    const int8x16_t s8 = vdupq_n_s8(8);
+    float32x4_t a0 = vdupq_n_f32(0.f), a1 = a0, a2 = a0, a3 = a0;
+    for (int64_t b = 0; b < nb; b++) {
+        const uint8x16_t v = vld1q_u8(w + b * 16);
+        const int8x16_t lo = vsubq_s8(vreinterpretq_s8_u8(vandq_u8(v, m4)), s8), hi = vsubq_s8(vreinterpretq_s8_u8(vshrq_n_u8(v, 4)), s8);
+        const int64_t o = b * 32;
+        const float g = ws[b];
+        int32x4_t d0 = vdotq_s32(vdotq_s32(vdupq_n_s32(0), lo, vld1q_s8(q[0] + o)), hi, vld1q_s8(q[0] + o + 16));
+        int32x4_t d1 = vdotq_s32(vdotq_s32(vdupq_n_s32(0), lo, vld1q_s8(q[1] + o)), hi, vld1q_s8(q[1] + o + 16));
+        int32x4_t d2 = vdotq_s32(vdotq_s32(vdupq_n_s32(0), lo, vld1q_s8(q[2] + o)), hi, vld1q_s8(q[2] + o + 16));
+        int32x4_t d3 = vdotq_s32(vdotq_s32(vdupq_n_s32(0), lo, vld1q_s8(q[3] + o)), hi, vld1q_s8(q[3] + o + 16));
+        a0 = vfmaq_n_f32(a0, vcvtq_f32_s32(d0), g * s[0][b]);
+        a1 = vfmaq_n_f32(a1, vcvtq_f32_s32(d1), g * s[1][b]);
+        a2 = vfmaq_n_f32(a2, vcvtq_f32_s32(d2), g * s[2][b]);
+        a3 = vfmaq_n_f32(a3, vcvtq_f32_s32(d3), g * s[3][b]);
+    }
+    out[0] = vaddvq_f32(a0); out[1] = vaddvq_f32(a1); out[2] = vaddvq_f32(a2); out[3] = vaddvq_f32(a3);
+#else
+    for (int k = 0; k < 4; k++) out[k] = lmQ4Dot(w, ws, q[k], s[k], n);
+#endif
+}
+
 }  // namespace lm

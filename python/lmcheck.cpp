@@ -10,6 +10,8 @@
 #include <vector>
 
 #include "lm.h"
+#include <cmath>
+#include <omp.h>
 
 static std::string field(const std::string& j, const std::string& k) {
     size_t p = j.find("\"" + k + "\"");
@@ -64,6 +66,42 @@ int main(int argc, char** argv) {
     printf("layers %d hidden %d heads %d/%d headDim %d rotDim %d hybrid %d gate %d linear k %dx%d v %dx%d conv %d\n", c.layers, c.hidden,
            c.heads, c.kvHeads, c.headDim, c.rotDim, (int)c.hybrid, (int)c.attnGate, c.lkH, c.lkD, c.lvH, c.lvD, c.convK);
 
+    std::string th = field(j, "threads");
+    if (!th.empty()) omp_set_num_threads(std::stoi(th));
+    // "trace": 1 runs with the neural web's readout on every word, as the app's chat does
+    const bool tr = field(j, "trace") == "1";
+    if (tr) { m.traceOn = true; m.captureMlp = true; }
+
+    // "snapcheck": k reads prompt[0..k) and keeps it (the app's system-prompt cache), then checks that a new
+    // conversation restored from it gives the same next-word scores as reading everything again.
+    std::string sk = field(j, "snapcheck");
+    if (!sk.empty()) {
+        const int k = std::stoi(sk);
+        std::vector<float> a, b, junk;
+        auto s0 = clk::now();
+        if (!(err = m.forward(prompt.data(), k, 0, junk)).empty()) { fprintf(stderr, "snap: %s\n", err.c_str()); return 1; }
+        m.saveSnapshot();
+        if (!(err = m.forward(prompt.data() + k, n - k, k, a)).empty()) { fprintf(stderr, "snap: %s\n", err.c_str()); return 1; }
+        double full = secs(s0);
+        // something else in between (another conversation), then a new one that starts the same way
+        int other[3] = {prompt[0], prompt[1], prompt[2]};
+        m.forward(other, 3, 0, junk);
+        auto s1 = clk::now();
+        int got = m.loadSnapshot(prompt.data(), n);
+        if (got != k) { fprintf(stderr, "snap: restored %d, expected %d\n", got, k); return 1; }
+        if (!(err = m.forward(prompt.data() + k, n - k, k, b)).empty()) { fprintf(stderr, "snap: %s\n", err.c_str()); return 1; }
+        double warm = secs(s1);
+        float md = 0.f; for (size_t i = 0; i < a.size(); i++) md = std::max(md, std::fabs(a[i] - b[i]));
+        int am = 0, bm = 0; for (size_t i = 1; i < a.size(); i++) { if (a[i] > a[am]) am = (int)i; if (b[i] > b[bm]) bm = (int)i; }
+        printf("snapcheck: kept %d of %d tokens; first read %.2f s, new conversation %.2f s; max score diff %.6f; same next word %d\n", k, n, full, warm, md, am == bm);
+        // a changed setting must not reuse it
+        m.koLayer.assign(m.config().layers, 0); m.koLayer[0] = 2;
+        int again = m.loadSnapshot(prompt.data(), n);
+        m.koLayer.clear();
+        printf("snapcheck: with a knock-out on, restored %d (want 0)\n", again);
+        return (md < 1e-3f && am == bm && again == 0) ? 0 : 1;
+    }
+
     std::vector<float> lg, steps;
     auto t0 = clk::now();
     if (!(err = m.forward(prompt.data(), n, 0, lg)).empty()) { fprintf(stderr, "prefill: %s\n", err.c_str()); return 1; }
@@ -76,8 +114,10 @@ int main(int argc, char** argv) {
         g.push_back(t);
         if (!(err = m.forward(&t, 1, pos++, lg)).empty()) { fprintf(stderr, "gen: %s\n", err.c_str()); return 1; }
         t = argmax(lg);
+        if (tr) { volatile float d = m.attribute(t)[0]; (void)d; }
     }
-    if (gen > 0) printf("speed: prefill %d tokens in %.2f s (%.1f tok/s), writing %.2f tok/s\n", n, tPre, n / tPre, gen / secs(t1));
+    if (gen > 0) printf("speed: prefill %d tokens in %.2f s (%.1f tok/s), writing %.2f tok/s%s, %d threads, weights in memory %.0f%%\n", n, tPre, n / tPre, gen / secs(t1),
+                        tr ? " with the web readout" : "", omp_get_max_threads(), 100.f * m.resident());
     // "fast": answer and speed only (the tool-call checks don't need the rewind and step-by-step comparisons)
     if (field(j, "fast") == "1") {
         FILE* f = fopen((out + ".json").c_str(), "w");

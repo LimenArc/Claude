@@ -165,6 +165,17 @@ JNIEXPORT jfloatArray JNICALL Java_dev_gpt2interp_Native_lmForward(JNIEnv* env, 
     if (!LH(h)->err.empty()) return nullptr;
     return toJava(env, logits);
 }
+JNIEXPORT void JNICALL Java_dev_gpt2interp_Native_lmSnapSave(JNIEnv*, jobject, jlong h) { LH(h)->model.saveSnapshot(); }
+JNIEXPORT jint JNICALL Java_dev_gpt2interp_Native_lmSnapLoad(JNIEnv* env, jobject, jlong h, jintArray tokens) {
+    jsize n = env->GetArrayLength(tokens);
+    std::vector<int> t((size_t)n);
+    if (n > 0) env->GetIntArrayRegion(tokens, 0, n, t.data());
+    return LH(h)->model.loadSnapshot(t.data(), n);
+}
+JNIEXPORT jint JNICALL Java_dev_gpt2interp_Native_lmSnapLength(JNIEnv*, jobject, jlong h) { return LH(h)->model.snapshotLength(); }
+JNIEXPORT jfloat JNICALL Java_dev_gpt2interp_Native_lmResident(JNIEnv*, jobject, jlong h) { return LH(h)->model.resident(); }
+JNIEXPORT void JNICALL Java_dev_gpt2interp_Native_lmPrefetch(JNIEnv*, jobject, jlong h) { LH(h)->model.prefetch(); }
+JNIEXPORT jint JNICALL Java_dev_gpt2interp_Native_lmThreads(JNIEnv*, jobject) { return omp_get_max_threads(); }
 JNIEXPORT jstring JNICALL Java_dev_gpt2interp_Native_lmLastError(JNIEnv* env, jobject, jlong h) { return env->NewStringUTF(LH(h)->err.c_str()); }
 JNIEXPORT jint JNICALL Java_dev_gpt2interp_Native_lmCtx(JNIEnv*, jobject, jlong h) { return LH(h)->model.ctx(); }
 JNIEXPORT void JNICALL Java_dev_gpt2interp_Native_lmCapture(JNIEnv*, jobject, jlong h, jboolean on) { LH(h)->model.captureMlp = on; }

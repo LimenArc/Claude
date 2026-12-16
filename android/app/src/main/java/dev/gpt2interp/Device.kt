@@ -96,3 +96,35 @@ object Estimator {
 
     fun gb(b: Long) = "%.1f GB".format(b / 1e9)
 }
+
+/**
+ * Is the phone holding its processor back right now? Reads each core's allowed top speed against its real top speed
+ * (Samsung's Light performance profile, power saving and heat all lower it), power saving, and heat.
+ * Returns one plain sentence for the person, or null when nothing is holding it back (or it can't tell).
+ */
+object SpeedLimits {
+    data class State(val capShare: Float?, val powerSave: Boolean, val thermal: Int)
+
+    fun read(ctx: Context): State {
+        var cap = 0L; var max = 0L
+        for (i in 0 until 16) {
+            val d = java.io.File("/sys/devices/system/cpu/cpu$i/cpufreq")
+            val hw = runCatching { java.io.File(d, "cpuinfo_max_freq").readText().trim().toLong() }.getOrNull() ?: continue
+            val allowed = runCatching { java.io.File(d, "scaling_max_freq").readText().trim().toLong() }.getOrNull() ?: continue
+            if (hw > 0) { max += hw; cap += minOf(allowed, hw) }
+        }
+        val pm = ctx.getSystemService(PowerManager::class.java)
+        val thermal = if (Build.VERSION.SDK_INT >= 29) runCatching { pm.currentThermalStatus }.getOrDefault(-1) else -1
+        return State(if (max > 0) cap.toFloat() / max else null, runCatching { pm.isPowerSaveMode }.getOrDefault(false), thermal)
+    }
+
+    fun hint(s: State): String? = when {
+        s.powerSave -> "Power saving is on, which slows the model down. Turn it off for faster replies."
+        s.thermal >= 2 -> "The Fold is warm and is slowing itself down to cool off."
+        s.capShare != null && s.capShare < 0.9f ->
+            "The Fold is limiting its processor to about ${(s.capShare * 100).toInt()}% of full speed. If Settings, Battery, Performance profile is Light, set it to Standard for faster replies."
+        else -> null
+    }
+
+    fun hint(ctx: Context): String? = hint(read(ctx))
+}

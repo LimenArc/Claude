@@ -56,6 +56,12 @@ object Native {
     external fun lmTrace(h: Long): FloatArray
     external fun lmTraceHeads(h: Long): FloatArray
     external fun lmAttribute(h: Long, tok: Int): FloatArray
+    external fun lmSnapSave(h: Long)
+    external fun lmSnapLoad(h: Long, tokens: IntArray): Int
+    external fun lmSnapLength(h: Long): Int
+    external fun lmResident(h: Long): Float
+    external fun lmPrefetch(h: Long)
+    external fun lmThreads(): Int
 }
 
 /**
@@ -138,6 +144,13 @@ class LmEngine(private val handle: Long) {
     suspend fun setKnockouts(layers: ByteArray, heads: ByteArray) = withContext(Engine.dispatcher) { Native.lmSetKnockouts(handle, layers, heads) }
     suspend fun captureLayer(layer: Int) = withContext(Engine.dispatcher) { Native.lmCaptureLayer(handle, layer) }
     suspend fun lastResid(): FloatArray = withContext(Engine.dispatcher) { Native.lmLastResid(handle) }
+    /** Keep the state after the tokens read so far (the system prompt), for the next new conversation. */
+    suspend fun snapSave() = withContext(Engine.dispatcher) { Native.lmSnapSave(handle) }
+    /** Restores the kept state if [tokens] start with it; returns how many tokens are already read (0 = none). */
+    suspend fun snapLoad(tokens: IntArray): Int = withContext(Engine.dispatcher) { Native.lmSnapLoad(handle, tokens) }
+    /** Share of the weights in memory right now (0..1). Low means they're being read from storage again and again. */
+    suspend fun resident(): Float = withContext(Engine.dispatcher) { Native.lmResident(handle) }
+    fun prefetch() = Native.lmPrefetch(handle)
 }
 
 object Sampling {
@@ -164,6 +177,15 @@ object Sampling {
         for (i in logits.indices) { val e = exp((logits[i] - mx).toDouble()); p[i] = e.toFloat(); sum += e }
         for (i in p.indices) p[i] = (p[i] / sum).toFloat()
         return p
+    }
+
+    /** Probabilities of just [ids] (one pass over the scores in float; the full list isn't needed per word). */
+    fun probsOf(logits: FloatArray, ids: IntArray): Map<Int, Float> {
+        var mx = Float.NEGATIVE_INFINITY
+        for (v in logits) if (v > mx) mx = v
+        var sum = 0f
+        for (v in logits) sum += kotlin.math.exp(v - mx)
+        return ids.associateWith { kotlin.math.exp(logits[it] - mx) / sum }
     }
 
     /** temperature 0 = always the most likely token; otherwise sample among the top-k. */

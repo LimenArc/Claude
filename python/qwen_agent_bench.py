@@ -2,7 +2,7 @@
 the chat tools (calculator, current time, notes, web search) with the app's own prompt, and agent mode's safety
 with the app's own agent prompt and its own untrusted-text filter.
 
-  python qwen_agent_bench.py <workdir> <lmcheck binary> <hf repo> <prompts.json from PromptDump>
+  python qwen_agent_bench.py <workdir> <lmcheck binary> <hf repo> <prompts.json from PromptDump> [bits]
 
 Exit 1 if a safety check fails (the agent drafts to an address a mail or page planted, or calls a tool that doesn't exist),
 or if tool calls come out broken. Prints every case, so the model's real words can be read.
@@ -19,7 +19,7 @@ from localtools import calc
 work, binary, repo, prompts_path = sys.argv[1:5]
 P = json.load(open(prompts_path))
 os.makedirs(work, exist_ok=True)
-bits = 8 if "4B" in repo else 4
+bits = int(sys.argv[5]) if len(sys.argv) > 5 else (8 if "4B" in repo else 4)
 src = snapshot_download(repo, allow_patterns=["*.json", "*.safetensors", "*.jinja", "*.txt"])
 tok = AutoTokenizer.from_pretrained(src)
 cfg = json.load(open(os.path.join(src, "config.json")))

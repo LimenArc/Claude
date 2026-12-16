@@ -81,6 +81,18 @@ public:
     // Contribution of each layer to the logit of `tok` (the word picked from the last forward): L layers, then the input embedding, then the sum (= the logit when no steering).
     std::vector<float> attribute(int tok) const;
 
+    // Prompt cache: saveSnapshot() keeps the state after the tokens read so far (usually the system prompt);
+    // loadSnapshot(tokens, n) puts it back when tokens start with the same ones and the same settings
+    // (steering, knock-outs, LoRA) are on, so a new conversation skips re-reading them. Returns how many tokens
+    // it restored (0 = none; then run from position 0 as usual).
+    void saveSnapshot();
+    int loadSnapshot(const int* tokens, int n);
+    int snapshotLength() const { return snapN_; }
+    // Share of the weight files in memory right now (0..1); the rest has to come from storage when read.
+    float resident() const;
+    // Ask the system to read the weights into memory ahead of use.
+    void prefetch() const;
+
     // LoRA
     void loraInit(int r, float alpha, uint32_t seed);  // A ~ U(+-1/sqrt(in)), B = 0 (PEFT default)
     void loraClear() { lora_ = Lora(); }
@@ -117,10 +129,17 @@ private:
     W embed_, norm_, head_;
     std::vector<float> trOut_;   // [L+1][hidden] each layer's attention/mixer + MLP output of the newest token, then its embedding
     float trRinv_ = 0.f;         // 1 / rms of the final residual of the newest token
-    std::vector<float> kc_, vc_, invFreq_;
+    // KV cache in untouched anonymous memory: the system hands out pages only as positions are written, so a
+    // short conversation doesn't take memory for the whole context (which pushed the weights out of memory).
+    float* kc_ = nullptr; float* vc_ = nullptr; size_t kvBytes_ = 0;
+    std::vector<float> invFreq_;
+    uint64_t settingsKey() const;
+    int snapN_ = 0; uint64_t snapKey_ = 0;
+    std::vector<int> snapTok_;
+    std::vector<float> snapK_, snapV_, snapConv_, snapDelta_;
     std::vector<int> attnIdx_;          // layer -> index among full-attention layers (KV cache slot), -1 for linear
     std::vector<float> convSt_, delta_;  // hybrid: per linear layer conv history [(convK-1)][convDim] and state [lvH][lkD][lvD]
-    std::vector<int> hist_;             // hybrid: tokens behind the recurrent state (to rebuild it after a rewind)
+    std::vector<int> hist_;             // tokens behind the cache (hybrid: to rebuild the recurrent state after a rewind)
     int ctx_ = 0, len_ = 0;
     Lora lora_;
     std::vector<float> gA_, gB_, mA_, vA_, mB_, vB_;

@@ -40,6 +40,10 @@ bool lmQ8Available();
 void lmQ8Quant(const float* x, int64_t n, int8_t* q, float* s);
 float lmQ8Dot(const int8_t* w, const int8_t* q, const float* s, int64_t n);
 float lmQ4Dot(const uint8_t* w, const float* ws, const int8_t* q, const float* s, int64_t n);
+void lmQ8Dot4(const int8_t* w, const int8_t* const* q, const float* const* s, int64_t n, float* out);
+void lmQ4Dot4(const uint8_t* w, const float* ws, const int8_t* const* q, const float* const* s, int64_t n, float* out);
+// Prefill packs 4 tokens per weight row (LM_NO_TILE=1 turns it off, to compare).
+static bool useTile() { static const bool on = !getenv("LM_NO_TILE"); return on; }
 // 8-bit weights use the int8 dot-product path when the CPU has it (set LM_NO_Q8=1 to compare without).
 static bool useQ8(const W& w) {
     static const bool on = lmQ8Available() && !getenv("LM_NO_Q8");
@@ -133,6 +137,23 @@ static void rowGet(const W& w, int64_t row, int64_t c0, int64_t c1, float* out) 
     }
 }
 
+// float dot product, 4 NEON accumulators (the plain loop doesn't vectorize without -ffast-math)
+static inline float dotf(const float* a, const float* b, int n) {
+    int i = 0; float s = 0.f;
+#if defined(__ARM_NEON)
+    float32x4_t a0 = vdupq_n_f32(0.f), a1 = a0, a2 = a0, a3 = a0;
+    for (; i + 16 <= n; i += 16) {
+        a0 = vfmaq_f32(a0, vld1q_f32(a + i), vld1q_f32(b + i));
+        a1 = vfmaq_f32(a1, vld1q_f32(a + i + 4), vld1q_f32(b + i + 4));
+        a2 = vfmaq_f32(a2, vld1q_f32(a + i + 8), vld1q_f32(b + i + 8));
+        a3 = vfmaq_f32(a3, vld1q_f32(a + i + 12), vld1q_f32(b + i + 12));
+    }
+    s = vaddvq_f32(vaddq_f32(vaddq_f32(a0, a1), vaddq_f32(a2, a3)));
+#endif
+    for (; i < n; i++) s += a[i] * b[i];
+    return s;
+}
+
 static void rms(const float* x, int n, const float* w, float eps, float* out, float* rOut = nullptr) {
     double ss = 0;
     for (int i = 0; i < n; i++) ss += (double)x[i] * x[i];
@@ -149,7 +170,62 @@ static void rmsBack(const float* x, const float* dy, int n, const float* w, floa
 }
 
 // ---------------------------------------------------------------- loading
-Model::~Model() { for (auto& m : maps_) munmap(m.first, m.second); }
+Model::~Model() {
+    for (auto& m : maps_) munmap(m.first, m.second);
+    if (kc_) munmap(kc_, kvBytes_);
+    if (vc_) munmap(vc_, kvBytes_);
+}
+
+float Model::resident() const {
+    size_t pg = (size_t)sysconf(_SC_PAGESIZE), in = 0, all = 0;
+    for (const auto& m : maps_) {
+        size_t np = (m.second + pg - 1) / pg;
+        std::vector<unsigned char> v(np);
+        if (mincore(m.first, m.second, v.data()) != 0) continue;
+        for (unsigned char b : v) in += b & 1;
+        all += np;
+    }
+    return all ? (float)in / (float)all : 0.f;
+}
+
+void Model::prefetch() const { for (const auto& m : maps_) madvise(m.first, m.second, MADV_WILLNEED); }
+
+uint64_t Model::settingsKey() const {
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&](const void* p, size_t n) { const unsigned char* b = (const unsigned char*)p; for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ull; } };
+    for (const auto& st : steers) { mix(&st.layer, 4); mix(&st.scale, 4); mix(st.v.data(), st.v.size() * 4); }
+    mix(koLayer.data(), koLayer.size()); mix(koHead.data(), koHead.size());
+    mix(&lora_.enabled, 1);
+    if (lora_.enabled) { mix(lora_.A.data(), lora_.A.size() * 4); mix(lora_.B.data(), lora_.B.size() * 4); }
+    return h;
+}
+
+void Model::saveSnapshot() {
+    if (L_.empty() || len_ <= 0 || (int)hist_.size() != len_) { snapN_ = 0; return; }
+    const size_t row = (size_t)c_.kvHeads * c_.headDim;
+    int nAttn = 0; for (int l = 0; l < c_.layers; l++) if (c_.kind[l] == 0) nAttn++;
+    snapK_.resize((size_t)nAttn * len_ * row); snapV_.resize(snapK_.size());
+    for (int a = 0; a < nAttn; a++) {
+        memcpy(&snapK_[(size_t)a * len_ * row], kc_ + (size_t)a * ctx_ * row, (size_t)len_ * row * 4);
+        memcpy(&snapV_[(size_t)a * len_ * row], vc_ + (size_t)a * ctx_ * row, (size_t)len_ * row * 4);
+    }
+    snapConv_ = convSt_; snapDelta_ = delta_;
+    snapTok_ = hist_; snapN_ = len_; snapKey_ = settingsKey();
+}
+
+int Model::loadSnapshot(const int* tokens, int n) {
+    if (snapN_ <= 0 || snapN_ >= n || snapKey_ != settingsKey()) return 0;
+    for (int i = 0; i < snapN_; i++) if (tokens[i] != snapTok_[i]) return 0;
+    const size_t row = (size_t)c_.kvHeads * c_.headDim;
+    int nAttn = 0; for (int l = 0; l < c_.layers; l++) if (c_.kind[l] == 0) nAttn++;
+    for (int a = 0; a < nAttn; a++) {
+        memcpy(kc_ + (size_t)a * ctx_ * row, &snapK_[(size_t)a * snapN_ * row], (size_t)snapN_ * row * 4);
+        memcpy(vc_ + (size_t)a * ctx_ * row, &snapV_[(size_t)a * snapN_ * row], (size_t)snapN_ * row * 4);
+    }
+    if (c_.hybrid) { convSt_ = snapConv_; delta_ = snapDelta_; }
+    hist_ = snapTok_; len_ = snapN_;
+    return snapN_;
+}
 
 W Model::tensor(const std::string& name, std::string& err, bool optional) {
     W w;
@@ -320,7 +396,14 @@ std::string Model::load(const std::vector<std::string>& files, int ctx, const st
     for (int l = 0; l < c_.layers; l++) { if (c_.kind[l] == 0) attnIdx_[l] = nAttn++; else nLin++; }
     size_t kv = (size_t)nAttn * ctx_ * c_.kvHeads * c_.headDim;
     try {
-        kc_.assign(kv, 0.f); vc_.assign(kv, 0.f);
+        if (kc_) { munmap(kc_, kvBytes_); kc_ = nullptr; }
+        if (vc_) { munmap(vc_, kvBytes_); vc_ = nullptr; }
+        snapN_ = 0;
+        kvBytes_ = std::max<size_t>(kv, 1) * 4;
+        void* a = mmap(nullptr, kvBytes_, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        void* b = a == MAP_FAILED ? MAP_FAILED : mmap(nullptr, kvBytes_, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (a == MAP_FAILED || b == MAP_FAILED) { if (a != MAP_FAILED) munmap(a, kvBytes_); return "not enough memory for the KV cache"; }
+        kc_ = (float*)a; vc_ = (float*)b;
         if (c_.hybrid) {
             size_t convDim = 2 * (size_t)c_.lkH * c_.lkD + (size_t)c_.lvH * c_.lvD;
             convSt_.assign((size_t)nLin * std::max(0, c_.convK - 1) * convDim, 0.f);
@@ -350,24 +433,30 @@ void Model::resetState() {
 // ---------------------------------------------------------------- linear layers (+ LoRA)
 void Model::linear(const float* x, int T, const W& w, const W* bias, float* y, int layer, int target) const {
     const int64_t out = w.rows, in = w.cols;
-    if (useQ8(w)) {
+    const bool q8 = useQ8(w), q4 = !q8 && useQ4(w);
+    if (q8 || q4) {
         std::vector<int8_t> q((size_t)T * in); std::vector<float> qs((size_t)T * (in / 32));
         for (int t = 0; t < T; t++) lmQ8Quant(x + (size_t)t * in, in, &q[(size_t)t * in], &qs[(size_t)t * (in / 32)]);
-        const int8_t* wp = (const int8_t*)w.p;
-#pragma omp parallel for schedule(static)
-        for (int64_t o = 0; o < out; o++)
-            for (int t = 0; t < T; t++)
-                y[(size_t)t * out + o] = lmQ8Dot(wp + o * in, &q[(size_t)t * in], &qs[(size_t)t * (in / 32)], in) * w.scale[o] + (bias && bias->ok() ? ((const float*)bias->p)[o] : 0.f);
-    } else if (useQ4(w)) {
-        std::vector<int8_t> q((size_t)T * in); std::vector<float> qs((size_t)T * (in / 32));
-        for (int t = 0; t < T; t++) lmQ8Quant(x + (size_t)t * in, in, &q[(size_t)t * in], &qs[(size_t)t * (in / 32)]);
-        const uint8_t* wp = (const uint8_t*)w.p;
-#pragma omp parallel for schedule(static)
-        for (int64_t o = 0; o < out; o++)
-            for (int t = 0; t < T; t++)
-                y[(size_t)t * out + o] = lmQ4Dot(wp + o * (in / 2), w.scale + o * (in / 32), &q[(size_t)t * in], &qs[(size_t)t * (in / 32)], in) + (bias && bias->ok() ? ((const float*)bias->p)[o] : 0.f);
+        const float* bp = bias && bias->ok() ? (const float*)bias->p : nullptr;
+        const int T4 = useTile() ? T / 4 * 4 : 0;
+        // dynamic: rows go to whichever core is free, so a slower or busy core doesn't hold the others up
+#pragma omp parallel for schedule(dynamic, 16)
+        for (int64_t o = 0; o < out; o++) {
+            const float b0 = bp ? bp[o] : 0.f;
+            float r4[4];
+            for (int t = 0; t < T4; t += 4) {
+                const int8_t* qp[4] = {&q[(size_t)t * in], &q[(size_t)(t + 1) * in], &q[(size_t)(t + 2) * in], &q[(size_t)(t + 3) * in]};
+                const float* sp[4] = {&qs[(size_t)t * (in / 32)], &qs[(size_t)(t + 1) * (in / 32)], &qs[(size_t)(t + 2) * (in / 32)], &qs[(size_t)(t + 3) * (in / 32)]};
+                if (q8) { lmQ8Dot4((const int8_t*)w.p + o * in, qp, sp, in, r4); for (int k = 0; k < 4; k++) r4[k] *= w.scale[o]; }
+                else lmQ4Dot4((const uint8_t*)w.p + o * (in / 2), w.scale + o * (in / 32), qp, sp, in, r4);
+                for (int k = 0; k < 4; k++) y[(size_t)(t + k) * out + o] = r4[k] + b0;
+            }
+            for (int t = T4; t < T; t++)
+                y[(size_t)t * out + o] = (q8 ? lmQ8Dot((const int8_t*)w.p + o * in, &q[(size_t)t * in], &qs[(size_t)t * (in / 32)], in) * w.scale[o]
+                                             : lmQ4Dot((const uint8_t*)w.p + o * (in / 2), w.scale + o * (in / 32), &q[(size_t)t * in], &qs[(size_t)t * (in / 32)], in)) + b0;
+        }
     } else {
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(dynamic, 16)
     for (int64_t o = 0; o < out; o++)
         for (int t = 0; t < T; t++) y[(size_t)t * out + o] = rowDot(w, o, x + (size_t)t * in) + (bias && bias->ok() ? ((const float*)bias->p)[o] : 0.f);
     }
@@ -474,8 +563,7 @@ std::string Model::run(const int* tokens, int n, int start, std::vector<float>* 
                     float mx = -std::numeric_limits<float>::infinity();
                     for (int j = 0; j <= pos; j++) {
                         const float* kj = kc + ((size_t)j * KV + kvh) * D;
-                        float d = 0.f; for (int e = 0; e < D; e++) d += qi[e] * kj[e];
-                        s[j] = d * sc; mx = std::max(mx, s[j]);
+                        s[j] = dotf(qi, kj, D) * sc; mx = std::max(mx, s[j]);
                     }
                     double sum = 0;
                     for (int j = 0; j <= pos; j++) { s[j] = std::exp(s[j] - mx); sum += s[j]; }
@@ -592,7 +680,7 @@ std::string Model::run(const int* tokens, int n, int start, std::vector<float>* 
         if (traceOn) trStat(l, 1) = norm2(&x[(size_t)(n - 1) * C], C);
     }
     len_ = start + n;
-    if (c_.hybrid) { hist_.resize(start); hist_.insert(hist_.end(), tokens, tokens + n); }
+    hist_.resize(start); hist_.insert(hist_.end(), tokens, tokens + n);
     if (!logits) return "";
     std::vector<float> last(C);
     rms(&x[(size_t)(n - 1) * C], C, (const float*)norm_.p, c_.eps, last.data());
@@ -607,13 +695,13 @@ std::string Model::run(const int* tokens, int n, int start, std::vector<float>* 
         std::vector<int8_t> q(C); std::vector<float> qs(C / 32);
         lmQ8Quant(last.data(), C, q.data(), qs.data());
         const int8_t* wp = (const int8_t*)head_.p;
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(dynamic, 256)
         for (int vI = 0; vI < c_.vocab; vI++) lg[vI] = lmQ8Dot(wp + (int64_t)vI * C, q.data(), qs.data(), C) * head_.scale[vI];
     } else if (useQ4(head_)) {
         std::vector<int8_t> q(C); std::vector<float> qs(C / 32);
         lmQ8Quant(last.data(), C, q.data(), qs.data());
         const uint8_t* wp = (const uint8_t*)head_.p;
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(dynamic, 256)
         for (int vI = 0; vI < c_.vocab; vI++) lg[vI] = lmQ4Dot(wp + (int64_t)vI * (C / 2), head_.scale + (int64_t)vI * (C / 32), q.data(), qs.data(), C);
     } else {
 #pragma omp parallel for schedule(static)
@@ -920,7 +1008,7 @@ std::string quantizeToInt8(const std::vector<std::string>& src, const std::strin
 
 std::string quantize(const std::vector<std::string>& src, const std::string& dst, int bits) {
     if (bits != 8 && bits != 4) return "bits must be 8 or 4";
-    struct Item { std::string name, dt; std::vector<int64_t> shape; const char* p; };
+    struct Item { std::string name, dt; std::vector<int64_t> shape; const char* p; const float* scale = nullptr; };
     std::vector<Item> items;
     std::vector<std::pair<void*, size_t>> maps;
     auto cleanup = [&]() { for (auto& m : maps) munmap(m.first, m.second); };
@@ -935,9 +1023,29 @@ std::string quantize(const std::vector<std::string>& src, const std::string& dst
         if (m == MAP_FAILED) { cleanup(); return "mmap failed"; }
         maps.push_back({m, (size_t)sb.st_size});
         for (auto& [name, e] : h) {
-            if (e.dtype != "F32" && e.dtype != "F16" && e.dtype != "BF16") { cleanup(); return name + ": cannot compress type " + e.dtype; }
+            // An 8-bit copy made by this app can be rewritten as 4-bit (each row is read back at full precision first).
+            if (e.dtype != "F32" && e.dtype != "F16" && e.dtype != "BF16" && e.dtype != "I8") { cleanup(); return name + ": cannot compress type " + e.dtype; }
             items.push_back({name, e.dtype, e.shape, (const char*)m + ds + e.begin});
         }
+    }
+    {
+        std::map<std::string, const Item*> byName;
+        for (auto& it : items) byName[it.name] = &it;
+        std::vector<Item> kept;
+        for (auto& it : items) {
+            const size_t k = it.name.size();
+            if (k > 7 && it.name.compare(k - 7, 7, ".qscale") == 0) {
+                auto b = byName.find(it.name.substr(0, k - 7));
+                if (b != byName.end() && b->second->dt == "I8") continue;  // made again for the new copy
+            }
+            if (it.dt == "I8") {
+                auto sc = byName.find(it.name + ".qscale");
+                if (it.shape.size() != 2 || sc == byName.end() || sc->second->dt != "F32") { cleanup(); return it.name + ": 8-bit weights without their scales"; }
+                Item c = it; c.scale = (const float*)sc->second->p; kept.push_back(c); continue;
+            }
+            kept.push_back(it);
+        }
+        items.swap(kept);
     }
     // layout: 2-D -> I8 [r,c] + F32 scale [r]; others -> F32
     std::string header = "{";
@@ -979,7 +1087,7 @@ std::string quantize(const std::vector<std::string>& src, const std::string& dst
     auto padTo = [&](uint64_t pos) { long cur = ftell(f); if ((uint64_t)cur < base + pos) { std::vector<char> z(base + pos - cur, 0); ok = ok && fwrite(z.data(), 1, z.size(), f) == z.size(); } };
     for (auto& o : outs) {
         const Item& it = *o.it;
-        W w; w.p = it.p; w.dt = it.dt == "F32" ? F32 : it.dt == "F16" ? F16 : BF16;
+        W w; w.p = it.p; w.dt = it.dt == "F32" ? F32 : it.dt == "F16" ? F16 : it.dt == "I8" ? I8 : BF16; w.scale = it.scale;
         w.rows = o.q ? it.shape[0] : 1; w.cols = o.q ? it.shape[1] : (int64_t)o.n;
         padTo(o.o);
         if (o.q4) {

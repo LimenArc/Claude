@@ -70,31 +70,76 @@ async function api(path, body, method) {
   return data;
 }
 
-/** POST that streams Server-Sent Events back; onEvent gets each parsed JSON event. */
-async function stream(path, body, onEvent, signal) {
+/** POST that streams Server-Sent Events back; onEvent gets each parsed JSON event. onOpen runs once the Fold has answered. */
+async function stream(path, body, onEvent, signal, onOpen) {
   if (DEMO) return Demo.stream(path, body, onEvent, signal);
-  const res = await fetch(path, {
-    method: 'POST', signal, cache: 'no-store',
-    headers: { 'Content-Type': 'application/json', 'X-Lab-Token': store.token, Accept: 'text/event-stream' },
-    body: JSON.stringify(body),
-  });
+  let res;
+  try {
+    res = await fetch(path, {
+      method: 'POST', signal, cache: 'no-store',
+      headers: { 'Content-Type': 'application/json', 'X-Lab-Token': store.token, Accept: 'text/event-stream' },
+      body: JSON.stringify(body),
+    });
+  } catch (e) { if (e.name === 'AbortError') throw e; throw new NetError(); }
   if (res.status === 401) { lockOut('Enter the code again.'); throw new ApiError(401, 'Signed out'); }
   if (!res.ok) { let d = null; try { d = await res.json(); } catch {} throw new ApiError(res.status, (d && d.error) || `The Fold answered ${res.status}`); }
+  onOpen && onOpen();
   const reader = res.body.getReader();
   const dec = new TextDecoder();
   let buf = '';
   for (;;) {
-    const { value, done } = await reader.read();
+    let r;
+    try { r = await reader.read(); } catch (e) { if (e.name === 'AbortError') throw e; throw new NetError(); }
+    const { value, done } = r;
     if (done) break;
     buf += dec.decode(value, { stream: true });
     let i;
     while ((i = buf.indexOf('\n\n')) >= 0) {
       const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
       for (const line of chunk.split('\n')) {
-        if (!line.startsWith('data:')) continue;
+        if (!line.startsWith('data:')) continue;   // ": keep-alive" lines just hold the connection open
         let ev; try { ev = JSON.parse(line.slice(5)); } catch { continue; }
         onEvent(ev);
       }
+    }
+  }
+}
+/** The connection itself failed (Safari says "Load failed"): the Fold may still be writing the reply. */
+class NetError extends Error { constructor() { super('Lost the connection to the Fold.'); this.name = 'NetError'; } }
+const LOST = 'Lost the connection to the Fold. Check this phone is still on the Fold’s hotspot or Wi-Fi, then tap Retry.';
+function newRid() { return Array.from(crypto.getRandomValues(new Uint8Array(12)), b => (b % 36).toString(36)).join(''); }
+
+/**
+ * A stream that survives a dropped connection: the Fold keeps writing, and this picks the reply up again from the last
+ * event it got (every event is numbered). onState('reconnect', n) while it tries; gives up with a clear error after a while.
+ */
+async function streamRun(path, body, onEvent, signal, onState) {
+  if (DEMO) return Demo.stream(path, body, onEvent, signal);
+  body.rid = body.rid || newRid();
+  let last = -1, finished = false, opened = false, tries = 0, resent = false;
+  const handle = ev => {
+    if (typeof ev.i === 'number') { if (ev.i <= last) return; last = ev.i; }
+    if (tries) { tries = 0; onState && onState('back'); }
+    if (ev.done || ev.error) finished = true;
+    onEvent(ev);
+  };
+  for (;;) {
+    try {
+      if (!opened) await stream(path, body, handle, signal, () => { opened = true; });
+      else await stream('/api/stream/resume', { rid: body.rid, from: last + 1 }, handle, signal);
+      if (finished) return;
+      throw new NetError();   // the connection ended before the reply did
+    } catch (e) {
+      if (e.name === 'AbortError' || signal?.aborted) throw e;
+      if (finished) return;
+      if (e instanceof ApiError) {
+        if (e.status === 410 && last < 0 && !resent) { resent = true; opened = false; continue; }  // it never started: send it again
+        if (![0, 502, 503, 504].includes(e.status)) throw e;
+      }
+      if (++tries > 10) throw new ApiError(0, LOST);
+      onState && onState('reconnect', tries);
+      await sleep(Math.min(6000, 700 * tries));
+      if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
     }
   }
 }
@@ -277,12 +322,15 @@ async function sendChat(text) {
   if (!text || chat.busy) return;
   speakStop(); speakUnlock();
   chat.messages.push({ role: 'user', text });
-  addMsg('user', text);
+  const userMsg = addMsg('user', text);
   const bubble = addMsg('ai');
   const about = el('span', { class: 'about hidden' });
   const body = el('span');
+  const status = el('span', { class: 'status-line hidden' });
   const cur = el('span', { class: 'cursor' });
-  bubble.append(about, body, cur);
+  bubble.append(about, status, body, cur);
+  const setStatus = t => { status.textContent = t || ''; status.classList.toggle('hidden', !t); };
+  let failed = false;
   let reply = '';
   setSending(true);
   chat.ctrl = new AbortController();
@@ -290,8 +338,11 @@ async function sendChat(text) {
   bubble.classList.toggle('glassy', chat.glass);
   liveStart(); chat.wordsLive = 0; $('#liveDot').classList.add('on'); Web3D.setBusy(true);
   try {
-    await stream('/api/chat', { messages: chat.messages, dials: chat.dials, obsessed: chat.obsessed, peek: chat.peek, knocks: chat.knocks }, ev => {
+    await streamRun('/api/chat', { messages: chat.messages, dials: chat.dials, obsessed: chat.obsessed, peek: chat.peek, knocks: chat.knocks }, ev => {
       if (ev.error) throw new ApiError(500, ev.error);
+      if (ev.wait) { if (!reply) setStatus('The Fold is finishing something else. Waiting\u2026'); return; }
+      if (ev.read != null) { if (!reply && ev.of > 64) setStatus(`Reading your message\u2026 ${Math.round(100 * ev.read / ev.of)}%`); return; }
+      if (ev.t != null || ev.tool) setStatus('');
       if (ev.tool) {
         // the Fold's model is using a tool (web search, calculator, time); the line turns into what came back
         const q = ev.tool.q || '';
@@ -323,18 +374,35 @@ async function sendChat(text) {
         const cs = ids.map(conceptOf).filter(Boolean).slice(0, 3);
         if (chat.peek && cs.length) { about.textContent = 'Thinking about: ' + cs.map(c => c.label).join(' · '); about.classList.remove('hidden'); }
         if (ev.tps) { chat.lastTps = ev.tps; if (chat.glass) paintVitals(null, null); }
-        if (ev.tps) bubble.append(el('span', { class: 'meta', text: `${ev.tps.toFixed(1)} tok/s on the Fold` }));
+        if (ev.tps) bubble.append(el('span', { class: 'meta', text: `${ev.tps.toFixed(1)} tok/s on the Fold` +
+          (ev.speed && ev.speed.model ? ` \u00b7 ${Math.round(ev.speed.model)} ms model + ${Math.round(ev.speed.app)} ms app per word` : '') }));
+        if (ev.hint) bubble.append(el('span', { class: 'meta hint', text: ev.hint }));
+        setStatus('');
       }
-    }, chat.ctrl.signal);
+    }, chat.ctrl.signal, (st, n) => setStatus(st === 'reconnect' ? `Connection dropped. Picking the reply back up\u2026${n > 2 ? ` (try ${n})` : ''}` : ''));
   } catch (e) {
     if (e.name === 'AbortError') speakStop();
-    if (e.name !== 'AbortError') { body.append(el('span', { class: 'err-line', text: (reply ? '\n' : '') + e.message })); }
+    if (e.name !== 'AbortError') {
+      failed = true; setStatus('');
+      const msg = e instanceof NetError ? LOST : e.message;
+      body.append(el('span', { class: 'err-line', text: (reply ? '\n' : '') + msg }));
+      const again = el('button', { class: 'retry-btn', type: 'button', text: 'Retry' });
+      again.addEventListener('click', () => {
+        if (chat.busy) return;
+        // forget the failed turn (and any part of the reply), then ask again
+        const at = chat.messages.lastIndexOf(chat.messages.filter(m => m.role === 'user' && m.text === text).pop());
+        if (at >= 0) chat.messages.splice(at);
+        userMsg.remove(); bubble.remove();
+        sendChat(text);
+      });
+      bubble.append(again);
+    }
   } finally {
     liveStop(); $('#liveDot').classList.remove('on'); Web3D.setBusy(false);
     if (Web3D.trace) setCaption('last word \u201C' + Web3D.word(Web3D.trace.text) + '\u201D · tap the web to explore');
     cur.remove();
     if (reply) chat.messages.push({ role: 'assistant', text: reply });
-    else chat.messages.pop();
+    else if (!failed) chat.messages.pop();
     setSending(false);
     chat.ctrl = null;
   }
@@ -1156,7 +1224,7 @@ const Imagine = {
     const img = $('#imgOut'), meta = $('#imgMeta'), bar = $('#imgProg i');
     bar.style.width = '0'; meta.textContent = 'Starting on the Fold…';
     try {
-      await stream('/api/imagine', { prompt, steps: this.steps }, ev => {
+      await streamRun('/api/imagine', { prompt, steps: this.steps }, ev => {
         if (ev.error) throw new ApiError(500, ev.error);
         if (ev.of) { bar.style.width = (100 * ev.step / ev.of).toFixed(0) + '%'; meta.textContent = `Drawing on the Fold · step ${ev.step} of ${ev.of}`; }
         if (ev.preview) { img.src = 'data:image/jpeg;base64,' + ev.preview; img.classList.remove('hidden'); $('#imgEmpty').classList.add('hidden'); }

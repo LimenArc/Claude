@@ -522,3 +522,9 @@ input[type=range]::-webkit-slider-thumb{box-shadow:0 1px 4px rgba(0,0,0,.5)!impo
 .offline{position:fixed;left:12px;right:12px;top:calc(env(safe-area-inset-top,0px) + 8px);z-index:60;padding:10px 14px;border-radius:14px;background:#2a1d1f;border:1px solid rgba(229,128,127,.45);color:var(--ink,#eceef2);font-size:var(--t-sm,14px);line-height:1.35}
 .offline b{color:#e5807f;font-weight:600}
 @media (max-width:420px){.top .brand-sm small{display:none}}
+
+/* reply status (reading, waiting, reconnecting) and the Retry button after a failed reply */
+.status-line{display:block;color:var(--muted,#8a93a6);font-size:.86em;margin:0 0 4px}
+.status-line.hidden{display:none}
+.retry-btn{display:inline-block;margin-top:8px;padding:6px 14px;border-radius:999px;border:1px solid currentColor;background:transparent;color:inherit;font:inherit;font-size:.9em;cursor:pointer}
+.meta.hint{display:block;margin-top:4px;opacity:.85}

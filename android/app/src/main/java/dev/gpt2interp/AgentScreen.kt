@@ -84,7 +84,7 @@ private fun AgentRun(vm: AppViewModel, goModels: () -> Unit, go: (Int) -> Unit) 
         Text(if (AgentHost.running) AgentHost.status ?: "Working…" else "Give it a job. It searches, reads and drafts, and never sends without your tap.",
             style = Type.title3, modifier = Modifier.padding(top = 2.dp, bottom = Sp.x3))
         if (!canTools) {
-            Text("Agent mode needs a Qwen chat model (Qwen3.5 4B or 9B). GPT-2 can't use tools.", style = Type.callout.copy(color = Fold.Orange))
+            Text("Agent mode needs a Qwen chat model (Qwen3 4B or Qwen3.5 9B). GPT-2 can't use tools.", style = Type.callout.copy(color = Fold.Orange))
             Spacer(Modifier.height(Sp.x3)); QuietButton("Get a Qwen model", glyph = Glyph.Download, onClick = goModels)
         } else {
             OutlinedTextField(goal, { goal = it.take(4000) }, Modifier.fillMaxWidth(), minLines = 3, enabled = !AgentHost.running,

@@ -49,6 +49,11 @@ class RemoteServer(
     private class CachedRun(val prompt: String, val changes: List<Change>, val run: LabRun)
 
     fun startServer() = start(SOCKET_READ_TIMEOUT, false)
+
+    /** Never compress a stream. NanoHTTPD gzips text types for browsers that accept it (Safari always does), and gzip holds the
+     *  words back until the reply ends: the iPhone saw nothing for minutes, then Safari gave up with "Load failed". */
+    override fun useGzipWhenAccepted(r: Response): Boolean =
+        r.mimeType?.startsWith("text/event-stream") != true && super.useGzipWhenAccepted(r)
     fun queueLength() = waiting.get()
     fun served() = requestsServed.get()
 
@@ -100,7 +105,8 @@ class RemoteServer(
         "/api/info" -> json(Response.Status.OK, infoJson())
         "/api/logout" -> { auth.signOut(session.token); json(Response.Status.OK, JSONObject()) }
         "/api/chat" -> post(s) { chat(it, session.token) }
-        "/api/chat/stop" -> post(s) { activeStreams[session.token]?.set(true); json(Response.Status.OK, JSONObject()) }
+        "/api/chat/stop" -> post(s) { streams.stopAll(session.token); activeStreams[session.token]?.set(true); json(Response.Status.OK, JSONObject()) }
+        "/api/stream/resume" -> post(s) { resume(it, session.token) }
         "/api/imagine" -> post(s) { imagine(it, session.token) }
         "/api/lab/run" -> post(s) { labRun(it) }
         "/api/lab/attn" -> labAttention(s)
@@ -183,13 +189,18 @@ class RemoteServer(
             }.filter { it.first in 0 until nl && it.second in 1..3 }.distinct()
         } ?: emptyList()
         val req = ChatRequest(messages, dials, b.optString("obsessed", "").trim().take(60), b.optBoolean("peek", false), knocks)
-        return sse(token) { emit, cancelled ->
+        return sse(token, "chat", b.optString("rid").takeIf { it.isNotEmpty() }) { emit, cancelled ->
             val done = backend.chat(req, { pc ->
-                if (pc.tool != null) emit(JSONObject().put("tool", pc.tool))
+                if (pc.read != null) emit(JSONObject().put("read", pc.read.first).put("of", pc.read.second))
+                else if (pc.tool != null) emit(JSONObject().put("tool", pc.tool))
                 else emit(JSONObject().put("t", pc.text).put("c", pc.concept ?: JSONObject.NULL).put("p", round(pc.p, 3))
                     .put("a", scored(pc.nearMisses)).apply { pc.web?.let { put("web", it) } })
             }, cancelled)
-            emit(JSONObject().put("done", true).put("tps", done.tokensPerSecond).put("about", JSONArray(done.about)))
+            emit(JSONObject().put("done", true).put("tps", done.tokensPerSecond).put("about", JSONArray(done.about)).apply {
+                done.speed?.let { sp -> put("speed", JSONObject().put("model", round(sp.modelMs, 0)).put("app", round(sp.appMs, 0))
+                    .put("read", sp.read).put("reused", sp.reused).put("readTps", round(sp.readTps, 1))) }
+                done.hint?.let { put("hint", it) }
+            })
         }
     }
 
@@ -197,7 +208,7 @@ class RemoteServer(
         val text = prompt(b, "prompt")
         val steps = b.optInt("steps", 2).coerceIn(1, 4)
         val who = b.optString("device", "iPhone").take(24).replace(Regex("[^\\p{L}\\p{N} ._'-]"), "").ifBlank { "iPhone" }
-        return sse(token) { emit, cancelled ->
+        return sse(token, "imagine", b.optString("rid").takeIf { it.isNotEmpty() }) { emit, cancelled ->
             val enc = java.util.Base64.getEncoder()
             val (jpg, secs) = backend.imagine(text, steps, "Fold (for $who)", { st, n, prev ->
                 emit(JSONObject().put("step", st).put("of", n).apply { prev?.let { put("preview", enc.encodeToString(it)) } })
@@ -247,7 +258,7 @@ class RemoteServer(
         if (changes.isEmpty() && (engine.availablePermits() == 0 || b.optBoolean("helper"))) {
             helpers.offer(prompt, max, temp)?.let { return helperStream(token, it, prompt, max, temp) }
         }
-        return sse(token) { emit, cancelled ->
+        return sse(token, "lab", b.optString("rid").takeIf { it.isNotEmpty() }) { emit, cancelled ->
             val done = backend.labGenerate(prompt, changes, max, temp, { t -> emit(JSONObject().put("t", t)) }, cancelled)
             emit(JSONObject().put("done", true).put("tps", done.tokensPerSecond).put("device", "Fold"))
         }
@@ -273,41 +284,60 @@ class RemoteServer(
     }
     private fun withEngine(block: () -> Response): Response = withEngineValue(block)
 
+    /** Jobs streamed to phones; a dropped connection picks up where it left off (see [StreamRun]). */
+    val streams = StreamRuns()
+    /** A job nobody has come back for in this long is stopped (the phone left for good). */
+    var abandonMs = 90_000L
+    var keepAliveMs = 5_000L
+
     /**
-     * Streams Server-Sent Events. The model runs on its own thread and writes "data: {json}\n\n"
-     * lines into a pipe that NanoHTTPD sends as a chunked response. If the phone on the other end
-     * goes away, the next write fails and the run is cancelled.
+     * Streams Server-Sent Events. The job runs on its own thread and adds "data: {json}" events to a [StreamRun]; the
+     * response reads them. If the connection drops, the job keeps going and the phone asks /api/stream/resume for the rest.
      */
-    private fun sse(token: String, work: (emit: (JSONObject) -> Unit, cancelled: () -> Boolean) -> Unit): Response {
+    private fun sse(token: String, kind: String = "job", rid: String? = null, work: (emit: (JSONObject) -> Unit, cancelled: () -> Boolean) -> Unit): Response {
+        // The same request again (its answer got lost on the way): carry on with the job already running, don't start over.
+        if (rid != null) streams.find(token, rid)?.let { return streamResponse(it, 0) }
         if (waiting.get() >= 6) throw Busy()
-        val input = PipedInputStream(1 shl 16)
-        val out = PipedOutputStream(input)
-        val stop = AtomicBoolean(false)
-        activeStreams[token]?.set(true) // one stream per person: a new one stops the old one
-        activeStreams[token] = stop
+        val run = streams.start(token, kind, rid)
         Thread({
-            fun send(o: JSONObject) {
-                try { out.write("data: $o\n\n".toByteArray(Charsets.UTF_8)); out.flush() } catch (e: IOException) { stop.set(true) }
-            }
+            val cancelled = { run.cancelled(abandonMs) }
             try {
                 waiting.incrementAndGet()
-                val got = try { engine.tryAcquire(120, TimeUnit.SECONDS) } finally { waiting.decrementAndGet() }
-                if (!got) { send(err("The Fold is busy with other people. Try again in a minute.")); return@Thread }
-                try { work(::send) { stop.get() } } finally { engine.release() }
+                var got = false
+                try {
+                    // Waiting for the engine (the Fold's own chat or another person): say so, and keep checking for a stop.
+                    val until = System.nanoTime() + 120_000_000_000L
+                    while (!got && System.nanoTime() < until && !cancelled()) {
+                        got = engine.tryAcquire(2, TimeUnit.SECONDS)
+                        if (!got) run.add(JSONObject().put("wait", true))
+                    }
+                } finally { waiting.decrementAndGet() }
+                if (!got) { if (!cancelled()) run.add(err("The Fold is busy with other people. Try again in a minute.")); return@Thread }
+                try { work(run::add, cancelled) } finally { engine.release() }
             } catch (e: UserFacingException) {
-                send(err(e.message ?: "That didn't work."))
+                run.add(err(e.message ?: "That didn't work."))
             } catch (e: Throwable) {
                 log("Stream error: $e")
-                send(err("Something went wrong on the Fold: ${e.javaClass.simpleName}"))
+                run.add(err("Something went wrong on the Fold: ${e.javaClass.simpleName}"))
             } finally {
-                activeStreams.remove(token, stop)
-                try { out.close() } catch (_: IOException) {}
+                run.finish()
             }
         }, "remote-stream").apply { isDaemon = true }.start()
-        val r = newChunkedResponse(Response.Status.OK, "text/event-stream", input)
+        return streamResponse(run, 0)
+    }
+
+    private fun streamResponse(run: StreamRun, from: Int): Response {
+        val r = newChunkedResponse(Response.Status.OK, "text/event-stream", run.reader(from, keepAliveMs))
         r.addHeader("Cache-Control", "no-store")
         r.addHeader("X-Accel-Buffering", "no")
+        r.addHeader("X-Run", run.id)
         return secure(r)
+    }
+
+    /** The rest of a job after the event numbered [from] - 1, for a phone whose connection dropped. */
+    private fun resume(b: JSONObject, token: String): Response {
+        val run = streams.find(token, b.optString("rid")) ?: return json(Response.Status.GONE, err("The Fold doesn't have that reply any more (it may have restarted). Tap Retry to ask again."))
+        return streamResponse(run, b.optInt("from", 0))
     }
 
     /** Relays a job that an iPhone helper is running; if the helper never starts or goes quiet, the Fold does it. */

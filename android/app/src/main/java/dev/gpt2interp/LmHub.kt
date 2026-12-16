@@ -33,11 +33,15 @@ import java.nio.ByteOrder
 import kotlin.coroutines.coroutineContext
 import kotlin.math.roundToInt
 
-// Fold Lab v8 keeps the classic transformer families; Qwen3.5 (hybrid) lives in Fold Lab Next.
-val SUPPORTED_ARCHS = setOf("LlamaForCausalLM", "Qwen2ForCausalLM", "Qwen3ForCausalLM", "MistralForCausalLM")
+// The classic transformer families, and Qwen3.5 (hybrid) for the 9B option.
+val SUPPORTED_ARCHS = setOf("LlamaForCausalLM", "Qwen2ForCausalLM", "Qwen3ForCausalLM", "MistralForCausalLM",
+    "Qwen3_5ForConditionalGeneration", "Qwen3_5ForCausalLM")
 /** Qwen3.5: hybrid Gated DeltaNet + gated attention. Text only here (the vision tower is not loaded). */
 fun isQwen35(arch: String) = arch.startsWith("Qwen3_5")
 
+/** Speed of one reply: [tps] words a second; [modelMs] and [appMs] per word (inside the model / the app's own work);
+ *  [readTps] how fast it read the message, [read] words it read and [reused] words it already had from the kept system prompt. */
+data class SpeedNote(val tps: Float, val modelMs: Float, val appMs: Float, val readTps: Float, val read: Int, val reused: Int)
 data class TokInfo(val text: String, val p: Float, val alts: List<Pair<String, Float>>, val trace: TokenTrace? = null)
 data class PeekTok(val text: String, val concept: Int)
 data class ChatMsg(val user: Boolean, val thinking: String, val text: String, val stats: String = "", val done: Boolean = true,
@@ -189,6 +193,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         if (shared) { sharedDir.mkdirs(); moveInternalToShared() }
         refreshInstalled()
         verifyFound()
+        autoFaster()
     }
 
     /** Moves models downloaded before sharing was allowed into the shared folder, so they survive a reinstall. */
@@ -409,11 +414,11 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
     }
 
     /** Downloads config, tokenizer and weights of a supported model (resumable, SHA-256 checked), optionally compressing to 8-bit. */
-    fun install(m: RemoteModel, compressAfter: Boolean, bits: Int = 8) {
+    fun install(m: RemoteModel, compressAfter: Boolean, bits: Int = 8, asId: String? = null) {
         if (taskJob?.isActive == true) return
         taskJob = scope.launch {
             taskError = null
-            val id = m.repo.replace("/", "--")
+            val id = asId ?: m.repo.replace("/", "--")
             val d = File(modelsDir, id).apply { mkdirs() }
             try {
                 task = TaskState("Checking ${m.repo}…")
@@ -563,6 +568,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
             val h = Native.lmCreate()
             val err = Native.lmLoad(h, e.files.map { File(e.dir(modelsDir), it).absolutePath }.toTypedArray(), ctx, e.cfg)
             if (err.isNotEmpty()) { Native.lmDestroy(h); throw IllegalStateException(err) }
+            Native.lmPrefetch(h)  // start reading the weights into memory now, not word by word
             h
         }
         engine = LmEngine(h)
@@ -783,6 +789,14 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         }
     }
 
+    /** How many tokens at the start of [prompt] are the system prompt alone (kept between conversations), or 0. */
+    private fun headLen(e: ModelEntry, t: TextTokenizer, system: String?, prompt: IntArray): Int {
+        val sys = system?.takeIf { it.isNotBlank() } ?: return 0
+        if (e.template != "chatml") return 0
+        val h = t.encode("<|im_start|>system\n$sys<|im_end|>\n")
+        return if (h.size < prompt.size && h.indices.all { prompt[it] == h[it] }) h.size else 0
+    }
+
     private fun endToken(e: ModelEntry, t: TextTokenizer): Int? = when (e.template) {
         "chatml" -> t.idOf("<|im_start|>")?.let { t.idOf("<|im_end|>") }; "llama3" -> t.idOf("<|eot_id|>"); else -> null
     } ?: e.eos.firstOrNull()
@@ -791,7 +805,8 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
     private suspend fun generate(e: ModelEntry, eng: LmEngine, t: TextTokenizer, prompt: IntArray, start: Int, index: Int, label: String,
                                  think: Boolean, maxNew: Int, brain: Boolean,
                                  guest: GuestSink? = null, prefix: List<Int> = emptyList(),
-                                 tools: Boolean = false, toolNotes: List<String> = emptyList(), lead: String = ""): List<Int> {
+                                 tools: Boolean = false, toolNotes: List<String> = emptyList(), lead: String = "",
+                                 head: Int = 0): List<Int> {
         guest?.sent = ""
         if (guest == null) guestKv = null
         val stops = (e.eos + listOfNotNull(endToken(e, t))).toSet()
@@ -807,11 +822,16 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         val voice = guest == null && speakOn && !label.startsWith("Base model") && !label.startsWith("Knocked out")
         if (voice) speaker.begin()
         var prefillMs = 0.0
+        val slowHint = runCatching { SpeedLimits.hint(app) }.getOrNull()
+        var engineNs = 0L   // time inside the model for the words written so far (the rest is the app's own work per word)
         fun show(done: Boolean) {
             val s = (System.nanoTime() - t0) / 1e9 - prefillMs / 1000
             val rate = gen.size / maxOf(s, 1e-3)
             liveSpeed = rate.toFloat()
-            if (guest != null) { guest.tokensPerSecond = rate.toFloat(); return }
+            lastSpeed = SpeedNote(rate.toFloat(), if (gen.isEmpty()) 0f else (engineNs / 1e6 / gen.size).toFloat(),
+                if (gen.isEmpty()) 0f else ((s * 1000 - engineNs / 1e6) / gen.size).toFloat().coerceAtLeast(0f),
+                if (prefillMs > 0) (readCount * 1000.0 / prefillMs).toFloat() else 0f, readCount, reusedCount)
+            if (guest != null) { guest.tokensPerSecond = rate.toFloat(); guest.speed = lastSpeed; return }
             val (th, said) = splitThinking((if (think && e.hybrid) "<think>" else "") + t.decode(gen.toIntArray()))
             val full = lead + said
             val ans = if (tools) ToolCalls.visible(full).trimEnd() else full
@@ -823,7 +843,9 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                 while (n > 0 && cut > 0) { cut -= shown[n - 1].text.length; n-- }
                 shown = shown.subList(0, n)
             }
-            chatMessages[index] = ChatMsg(false, th, ans, "${gen.size} tokens · %.1f tok/s · prompt %.0f ms".format(gen.size / maxOf(s, 1e-3), prefillMs),
+            chatMessages[index] = ChatMsg(false, th, ans, "${gen.size} tokens · %.1f tok/s · prompt %.1f s%s".format(gen.size / maxOf(s, 1e-3), prefillMs / 1000,
+                    (lastSpeed?.takeIf { gen.isNotEmpty() }?.let { " · %.0f ms model + %.0f ms app per word".format(it.modelMs, it.appMs) } ?: "") +
+                    (if (done) slowHint?.let { "\n$it" } ?: "" else "")),
                 done, label, shown, peekToks.toList().take(shown.size.takeIf { tools } ?: peekToks.size), toolNotes)
         }
         eng.capture(brain)
@@ -840,7 +862,27 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
             val m = eng.lastMlp()
             if (m.size == eng.layers * eng.inter) { liveBrain = List(eng.layers) { l -> m.copyOfRange(l * eng.inter, (l + 1) * eng.inter) }; liveToken = t.tokenText(tokId) }
         }
-        var logits = eng.forward(prompt, start)
+        // Read the prompt in pieces, so the screen and the iPhone can show how far it got. A new conversation starts from
+        // the kept system prompt when it's the same one (with the tools that's about a thousand words, read once).
+        var from = if (start == 0 && head > 0) eng.snapLoad(prompt) else 0
+        reusedCount = from; readCount = prompt.size - from
+        var logits = FloatArray(0)
+        fun reading(done: Int) {
+            guest?.onRead?.invoke(done, prompt.size)
+            if (guest == null && index >= 0 && index < chatMessages.size && prompt.size - from > 64)
+                chatMessages[index] = chatMessages[index].copy(stats = "Reading your message… ${100 * done / prompt.size}%")
+        }
+        var rp = from
+        while (rp < prompt.size) {
+            var end = minOf(prompt.size, rp + 192)
+            val keepHead = start == 0 && head in (rp + 1) until prompt.size && from < head
+            if (keepHead && head <= end) end = head
+            reading(rp)
+            logits = eng.forward(prompt.copyOfRange(rp, end), start + rp)
+            if (keepHead && end == head) eng.snapSave()
+            rp = end
+            if (guest != null && guest.cancelled()) return emptyList()
+        }
         prefillMs = (System.nanoTime() - t0) / 1e6
         snap()
         grab(prompt.last())
@@ -852,14 +894,15 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
             if (next in stops) break
             var tr: TokenTrace? = null
             if (wantConf || webOn) {
-                val p = Sampling.softmax(logits)
-                val alts = Sampling.topK(logits, 4).filter { it != next }.take(3).map { t.tokenText(it) to p[it] }
+                val top = Sampling.topK(logits, 4)
+                val p = Sampling.probsOf(logits, top + next)
+                val alts = top.filter { it != next }.take(3).map { t.tokenText(it) to p.getValue(it) }
                 val raw = pendingTrace
                 if (raw != null) {
                     val dla = eng.attribute(next)
-                    tr = TokenTrace.parse(raw, dla, t.tokenText(next), p[next], alts, pendingHeads) { i -> seq.getOrNull(i)?.let { t.tokenText(it) } }
+                    tr = TokenTrace.parse(raw, dla, t.tokenText(next), p.getValue(next), alts, pendingHeads) { i -> seq.getOrNull(i)?.let { t.tokenText(it) } }
                 }
-                conf += TokInfo(t.tokenText(next), p[next], alts, if (guest == null) tr else null)
+                conf += TokInfo(t.tokenText(next), p.getValue(next), alts, if (guest == null) tr else null)
             }
             gen += next
             seq += next
@@ -870,7 +913,9 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                 if (speedHistory.size > 120) speedHistory.removeAt(0)
             }
             show(false)
+            val f0 = System.nanoTime()
             logits = eng.forward(intArrayOf(next), pos++)
+            engineNs += System.nanoTime() - f0
             contextUsed = pos
             val callDone = tools && ToolCalls.finished(lead + t.decode(gen.toIntArray()))
             snap()
@@ -952,9 +997,11 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                     while (true) {
                         val room = minOf(maxNew, eng.ctx - convTokens.size - 2)
                         if (room < 16) break
-                        val gen = generate(e, eng, t, convTokens.subList(kvLen, convTokens.size).toIntArray(), kvLen, chatMessages.lastIndex,
+                        val feedIds = convTokens.subList(kvLen, convTokens.size).toIntArray()
+                        val gen = generate(e, eng, t, feedIds, kvLen, chatMessages.lastIndex,
                             agent?.name ?: "", think, room, showBrain, prefix = convTokens.subList(0, kvLen).toList(),
-                            tools = useTools, toolNotes = notes.toList(), lead = lead)
+                            tools = useTools, toolNotes = notes.toList(), lead = lead,
+                            head = if (kvLen == 0) headLen(e, t, sysMain, feedIds) else 0)
                         val call = if (useTools && rounds < 3)
                             ToolCalls.parse(lead + splitThinking((if (think && e.hybrid) "<think>" else "") + t.decode(gen.toIntArray())).second)
                         else ToolCalls.Parsed.None
@@ -1045,12 +1092,19 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                     val emit: (piece: String, info: TokInfo, concept: Int, trace: TokenTrace?) -> Unit) {
         internal var sent = ""
         var tokensPerSecond = 0f
+        var speed: SpeedNote? = null
+        /** Reading the message: (words read, words in all), before the first word is written. */
+        var onRead: ((Int, Int) -> Unit)? = null
         /** A web search for this reply: (query, null) when it starts, (query, note) when it is done. */
         var onTool: ((String, String?) -> Unit)? = null
     }
 
     /** Speed of the reply being written right now (phone or guest), for the glass box panel. */
     var liveSpeed by mutableFloatStateOf(0f); private set
+    /** Where the time of the last reply went: words a second, model and app milliseconds per word, reading speed. */
+    var lastSpeed by mutableStateOf<SpeedNote?>(null); private set
+    private var readCount = 0
+    private var reusedCount = 0
     /** Short note for the phone's screen while a guest is using the model. */
     var guestNote by mutableStateOf<String?>(null); private set
 
@@ -1067,7 +1121,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
     suspend fun agentConversation(system: String, user: String, cancelled: () -> Boolean, maxSteps: Int,
                                   onReply: suspend (String) -> String?): Unit = lock.withLock {
         val e = chatEntry()?.takeIf { canUseTools(it) }
-            ?: throw IllegalStateException("Agent mode needs a Qwen chat model (Qwen3.5 4B or 9B). GPT-2 can't use tools.")
+            ?: throw IllegalStateException("Agent mode needs a Qwen chat model (Qwen3 4B or Qwen3.5 9B). GPT-2 can't use tools.")
         guestNote = "The agent is working"
         try {
             val eng = ensureLoaded(e)
@@ -1204,7 +1258,8 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
             while (true) {
                 val room = minOf(maxNew, eng.ctx - start - feed.size - 2)
                 if (room < 16) break
-                val gen = generate(e, eng, t, feed, start, -1, "", false, room, false, sink, prefix = all.subList(0, start).toList(), tools = useTools, lead = lead)
+                val gen = generate(e, eng, t, feed, start, -1, "", false, room, false, sink, prefix = all.subList(0, start).toList(), tools = useTools, lead = lead,
+                    head = if (start == 0) headLen(e, t, guestSystem, feed) else 0)
                 lastGen = gen
                 val call = if (useTools && rounds < 3) ToolCalls.parse(lead + t.decode(gen.toIntArray())) else ToolCalls.Parsed.None
                 if (call is ToolCalls.Parsed.Bad && retries < 2) { retries++; continue }
@@ -1417,25 +1472,74 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         return listOf(starters[2], starters[1], starters[0]).firstOrNull { Estimator.verdict(Estimator.roughNeed(it.params, it.dtype).run, b) == Verdict.FITS } ?: starters[0]
     }
 
-    /** Qwen3.5-4B, kept in 8-bit: the smallest size that's a genuinely useful assistant, and the default where it fits. */
+    /** Qwen3 4B: the smallest size that's a genuinely useful assistant, and the default where it fits. It is kept in
+     *  4-bit by default (about twice as fast as 8-bit on the phone, a little less accurate); 8-bit stays available. */
     val BIG get() = starters[3]
     val bigId get() = BIG.repo.replace("/", "--")
+    /** Where the 4-bit copy lives (the 8-bit one keeps the plain id, so phones that have it keep it). */
+    val big4Id get() = bigId + "-4bit"
     /** Download size and size on the phone of a starter as the app installs it. */
-    fun installSizes(m: RemoteModel): Pair<Long, Long> = Estimator.roughNeed(m.params, m.dtype).weights.let { it to if (m == BIG) Estimator.roughNeed(m.params, "I8").weights else it }
+    fun installSizes(m: RemoteModel): Pair<Long, Long> = Estimator.roughNeed(m.params, m.dtype).weights.let { it to if (m == BIG) Estimator.roughNeed(m.params, "I4").weights else it }
+    fun installSizes8(): Pair<Long, Long> = Estimator.roughNeed(BIG.params, BIG.dtype).weights to Estimator.roughNeed(BIG.params, "I8").weights
     /** 4B fits phones with about 11 GB or more of memory (the Fold 7 has 12) and enough room to compress it once. */
     fun bigFits(): Boolean {
         val d = device ?: return false
-        val need = Estimator.roughNeed(BIG.params, "I8").run
+        val need = Estimator.roughNeed(BIG.params, "I4").run
         val (dl, keep) = installSizes(BIG)
-        return (d.totalRam >= 10_500_000_000L || need <= d.budget) && (d.storageFree > dl + keep + 1_000_000_000L || installed.any { it.id == bigId })
+        return (d.totalRam >= 10_500_000_000L || need <= d.budget) &&
+            (d.storageFree > dl / 3 + keep + 1_000_000_000L || installed.any { it.id == bigId || it.id == big4Id })
     }
     /** Set while the 4B downloads in the background; it becomes the chat model once it is compressed. */
     private var pendingDefault: String? = null
-    /** For phones that already have a smaller model: fetch the 4B in the background and switch to it when it's ready. */
+    private val has8 get() = installed.any { it.id == bigId && it.dtype == "I8" }
+    private val has4 get() = installed.any { it.id == big4Id }
+    /** The 4-bit 4B: switch to it, make it from the 8-bit copy already on the phone (no download), or download it. */
     fun upgradeToBig() {
-        if (installed.any { it.id == bigId && it.dtype == "I8" }) { selectChat(bigId, null); return }
+        if (has4) { selectChat(big4Id, null); return }
+        pendingDefault = big4Id
+        if (has8) make4bitFrom8() else install(BIG, true, 4, asId = big4Id)
+    }
+    /** The 8-bit 4B, for slightly better answers at about half the speed. */
+    fun installBig8() {
+        if (has8) { selectChat(bigId, null); return }
         pendingDefault = bigId
         install(BIG, true)
+    }
+    /** Rewrites the 8-bit 4B as a second, 4-bit copy on the phone (a few minutes, no download). The 8-bit one stays. */
+    fun make4bitFrom8() {
+        val e8 = installed.firstOrNull { it.id == bigId && it.dtype == "I8" } ?: return
+        if (taskJob?.isActive == true) return
+        taskJob = scope.launch {
+            taskError = null
+            val d4 = File(modelsDir, big4Id)
+            try {
+                val need = Estimator.roughNeed(e8.params, "I4").weights + 300_000_000L
+                require(modelsDir.usableSpace > need) { "Not enough free storage for the 4-bit copy (needs ${Estimator.gb(need)})." }
+                task = TaskState("Making the faster 4-bit copy of ${e8.label.removeSuffix(" (8-bit)")} (one time, a few minutes, no download)…")
+                d4.mkdirs()
+                val d8 = e8.dir(modelsDir)
+                for (f in listOf("tokenizer.json", "config.json", e8.tokenizer)) File(d8, f).takeIf { it.isFile }?.copyTo(File(d4, f), true)
+                val out = "model-q4.safetensors"
+                val err = withContext(Dispatchers.IO) { Native.lmQuantizeBits(e8.files.map { File(d8, it).absolutePath }.toTypedArray(), File(d4, out).absolutePath, 4) }
+                require(err.isEmpty()) { err }
+                val base = e8.label.removeSuffix(" (8-bit)")
+                File(d4, "meta.json").writeText(e8.copy(id = big4Id, files = listOf(out), dtype = "I4", label = "$base (4-bit)", sizes = emptyList(), sha = emptyList()).toJson().toString())
+                refreshInstalled()
+                if (pendingDefault == big4Id) { pendingDefault = null; selectChat(big4Id, null) }
+            } catch (x: CancellationException) { throw x
+            } catch (x: Exception) {
+                taskError = "Couldn't make the 4-bit copy: ${x.message}"
+                if (!File(d4, "meta.json").exists()) d4.deleteRecursively()
+            } finally { task = null; refreshInstalled() }
+        }
+    }
+    /** Once, after this update: a phone with the 8-bit 4B gets the 4-bit copy made and switched to (you asked for 4-bit as the default). */
+    private fun autoFaster() {
+        if (prefs.getBoolean("auto4_done", false) || !has8 || has4 || taskJob?.isActive == true) return
+        if (modelsDir.usableSpace < Estimator.roughNeed(BIG.params, "I4").weights + 1_000_000_000L) return
+        prefs.edit().putBoolean("auto4_done", true).apply()
+        if (chatModelId == bigId || chatModelId == null) pendingDefault = big4Id
+        make4bitFrom8()
     }
     /** Qwen3.5-9B in 4-bit (about 6 GB): the 8B-class option. Smarter than the 4B, and slower. */
     val NINE = RemoteModel("Qwen/Qwen3.5-9B", "Qwen3_5ForConditionalGeneration", 9_650_000_000L, "BF16", false, 0)
@@ -1452,7 +1556,9 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         install(NINE, true, 4)
     }
     val showNineOffer: Boolean get() = installed.none { it.id == nineId } && installed.any { it.template != "plain" } && nineFits()
-    val showBigOffer: Boolean get() = installed.none { it.id == bigId } && installed.any { it.template != "plain" } && bigFits()
+    val showBigOffer: Boolean get() = !has4 && installed.any { it.template != "plain" } && bigFits()
+    val showBig8Offer: Boolean get() = !has8 && has4 && bigFits()
+    val big4FromLocal: Boolean get() = !has4 && has8
 
     /** Makes sure a chat model is installed (downloading the default if needed) and selected. Returns true if ready now. */
     fun oneTapChatReady(): Boolean {
@@ -1462,7 +1568,8 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
             val m = friendStarter()
             chatModelId = m.repo.replace("/", "--"); prefs.edit().putString("chat_model", chatModelId).apply()
             chatThink = false
-            install(m, m == BIG)
+            if (m == BIG) { pendingDefault = big4Id; chatModelId = big4Id; prefs.edit().putString("chat_model", big4Id).apply(); install(BIG, true, 4, asId = big4Id) }
+            else install(m, false)
         }
         return false
     }

@@ -72,7 +72,9 @@ data class ChatPiece(val text: String, val p: Float, val nearMisses: List<Scored
                      /** The neural web for this word (engine trace), already as JSON for the page. */
                      val web: org.json.JSONObject? = null,
                      /** A web search instead of a word: {"q": query, "note": done line or absent while it runs}. */
-                     val tool: org.json.JSONObject? = null)
+                     val tool: org.json.JSONObject? = null,
+                     /** Reading the message before the first word: (words read, words in all). */
+                     val read: Pair<Int, Int>? = null)
 
 data class Dial(val id: String, val left: String, val right: String)
 data class Concept(val id: String, val emoji: String, val label: String)
@@ -88,7 +90,11 @@ data class ChatRequest(
     val knocks: List<Triple<Int, Int, Int>> = emptyList(),
 )
 
-data class StreamDone(val tokensPerSecond: Double, val about: List<String> = emptyList())
+/** Where a reply's time went: per word inside the model and in the app, and how the message was read. */
+data class SpeedInfo(val modelMs: Float, val appMs: Float, val readTps: Float, val read: Int, val reused: Int)
+data class StreamDone(val tokensPerSecond: Double, val about: List<String> = emptyList(), val speed: SpeedInfo? = null,
+                      /** A note for the person when the Fold is holding itself back (power saving, Light profile, heat). */
+                      val hint: String? = null)
 
 sealed class Change {
     abstract val layer: Int
