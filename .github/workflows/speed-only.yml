@@ -1,0 +1,48 @@
+name: Engine speed (quick loop)
+on:
+  push:
+    branches: [claude/foldlink-speed]
+  workflow_dispatch:
+concurrency:
+  group: speed-only-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  speed:
+    # Qwen3 4B speed in the app's engine before (the 8.2 engine, 8-bit) and after (new engine, 4-bit default), with the
+    # app's real "Tell me a joke" prompt, plus the kept-system-prompt and kernel checks. The phone itself is faster or
+    # slower than this runner; the before/after ratio is what carries over.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: The app's own prompts (from the app's Kotlin)
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -sSfL -o kc.zip https://github.com/JetBrains/kotlin/releases/download/v2.1.0/kotlin-compiler-2.1.0.zip && unzip -q kc.zip
+          curl -sSfL -o json.jar https://repo1.maven.org/maven2/org/json/json/20240303/json-20240303.jar
+          cd "$GITHUB_WORKSPACE"; S=android/app/src/main/java/dev/gpt2interp
+          "$RUNNER_TEMP/kotlinc/bin/kotlinc" $S/ToolCalls.kt $S/LocalTools.kt $S/AgentCore.kt python/PromptDump.kt -cp "$RUNNER_TEMP/json.jar" -include-runtime -d "$RUNNER_TEMP/p.jar" 2>&1 | grep -v "^warning" || true
+          java -cp "$RUNNER_TEMP/p.jar:$RUNNER_TEMP/json.jar" PromptDumpKt python/agent_fixtures.json "$RUNNER_TEMP/prompts.json"
+      - name: Build the engine now and as it was in 8.2 (same flags as the app)
+        run: |
+          C=android/app/src/main/cpp
+          g++ -O3 -march=armv8.2-a+dotprod -std=c++17 -c $C/lm_q8.cpp -o lm_q8.o
+          g++ -O3 -fopenmp -ffp-contract=fast -std=c++17 -I $C python/lmcheck.cpp $C/lm.cpp $C/gpt2.cpp lm_q8.o -o lmcheck
+          mkdir -p old && for f in lm.cpp lm.h lm_q8.cpp gpt2.cpp gpt2.h; do git show 256ce1d:$C/$f > old/$f; done
+          git show 256ce1d:python/lmcheck.cpp > old/lmcheck.cpp
+          g++ -O3 -march=armv8.2-a+dotprod -std=c++17 -c old/lm_q8.cpp -o old/lm_q8.o
+          g++ -O3 -fopenmp -ffp-contract=fast -std=c++17 -I old old/lmcheck.cpp old/lm.cpp old/gpt2.cpp old/lm_q8.o -o lmcheck_old
+          lscpu | grep -E "Model name|^CPU\(s\)|Flags" | cut -c1-160
+      - name: Speed before and after
+        run: |
+          pip install --quiet "transformers>=5.26" huggingface_hub tokenizers jinja2 numpy
+          python python/speed_bench.py "$RUNNER_TEMP/sp" ./lmcheck ./lmcheck_old "$RUNNER_TEMP/prompts.json"

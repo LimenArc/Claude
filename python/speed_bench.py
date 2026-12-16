@@ -6,7 +6,7 @@ The prompt is what the app sends for "Tell me a joke" from the iPhone: the tools
 thousand words), then 64 words written. Runs:
   old engine, 8-bit (what the Fold ran)   | new engine, 8-bit | new engine, 4-bit   (all with the neural web's readout on)
 plus 4-bit with the readout off, the kept system prompt for a second conversation, and two checks that must pass:
-the 4-word prefill kernel gives the same scores as the one-word one, and the 4-bit copy made from the 8-bit file
+the 4-row kernel gives the same scores as the one-row one, and the 4-bit copy made from the 8-bit file
 agrees with the one made from the original weights. Writes speed.json and a table to stdout.
 """
 import glob, json, os, shutil, subprocess, sys
@@ -62,6 +62,8 @@ res["new_8bit_web"] = speed(new, q8, "new_8bit_web")
 res["new_4bit_web"] = speed(new, q4, "new_4bit_web")
 res["new_4bit_noweb"] = speed(new, q4, "new_4bit_noweb", trace=False)
 res["new_8bit_noweb"] = speed(new, q8, "new_8bit_noweb", trace=False)
+res["new_4bit_1row"] = speed(new, q4, "new_4bit_1row", trace=False, env={"LM_NO_TILE": "1"})
+res["new_8bit_1row"] = speed(new, q8, "new_8bit_1row", trace=False, env={"LM_NO_TILE": "1"})
 # second conversation: the kept system prompt
 out = run(new, {"files": [q4], "cfg": cfgv, "prompt": prompt, "gen": 0, "rewind": 0, "out": os.path.join(work, "snap"), "ctx": 4096, "snapcheck": head}, tag="snap")
 print("  " + out.strip().replace("\n", "\n  "))
@@ -76,9 +78,9 @@ fails = []
 for name, m in (("8-bit", q8), ("4-bit", q4)):
     a = logits(new, m, "tile_on_" + name[0]); b = logits(new, m, "tile_off_" + name[0], {"LM_NO_TILE": "1"})
     d = float(np.abs(a - b).max()); same = int(a.argmax() == b.argmax())
-    print(f"  4-word kernel vs 1-word kernel ({name}): max score diff {d:.5f}, same next word {bool(same)}")
+    print(f"  4-row kernel vs 1-row kernel ({name}): max score diff {d:.6f}, same next word {bool(same)}")
     res[f"tile_check_{name}"] = {"max_diff": d, "same_next": same}
-    if d > 0.05 or not same: fails.append(f"tiled prefill differs ({name})")
+    if d > 1e-4 or not same: fails.append(f"4-row kernel differs ({name})")
 a = logits(new, q4, "from_orig"); b = logits(new, q84, "from_8bit"); c = logits(new, q8, "ref8")
 def top5(x): return set(np.argsort(-x)[:5].tolist())
 res["q4_from_8bit"] = {"corr_with_from_orig": float(np.corrcoef(a, b)[0, 1]), "corr_from_orig_vs_8bit": float(np.corrcoef(a, c)[0, 1]),

@@ -100,53 +100,61 @@ float lmQ4Dot(const uint8_t* w, const float* ws, const int8_t* q, const float* s
 #endif
 }
 
-// Prefill: one weight row against 4 token vectors at once, so each weight byte is loaded once for 4 tokens
-// (the single-token kernels above reload the row for every token). q[k]/s[k]: lmQ8Quant output of token k.
-void lmQ8Dot4(const int8_t* w, const int8_t* const* q, const float* const* s, int64_t n, float* out) {
-    const int64_t nb = n / 32;
+// Four weight rows against one token vector: the token's 32-wide blocks and their scales are loaded once for all four
+// rows. Each row adds up its blocks in the same order as lmQ8Dot / lmQ4Dot (even blocks, odd blocks, then the two
+// sums), so the results are the same numbers as four single-row calls, only faster.
+void lmQ8Dot4R(const int8_t* const* w, const int8_t* q, const float* s, int64_t n, float* out) {
 #if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
-    float32x4_t a0 = vdupq_n_f32(0.f), a1 = a0, a2 = a0, a3 = a0;
-    for (int64_t b = 0; b < nb; b++) {
-        const int8x16_t w0 = vld1q_s8(w + b * 32), w1 = vld1q_s8(w + b * 32 + 16);
-        const int64_t o = b * 32;
-        int32x4_t d0 = vdotq_s32(vdotq_s32(vdupq_n_s32(0), w0, vld1q_s8(q[0] + o)), w1, vld1q_s8(q[0] + o + 16));
-        int32x4_t d1 = vdotq_s32(vdotq_s32(vdupq_n_s32(0), w0, vld1q_s8(q[1] + o)), w1, vld1q_s8(q[1] + o + 16));
-        int32x4_t d2 = vdotq_s32(vdotq_s32(vdupq_n_s32(0), w0, vld1q_s8(q[2] + o)), w1, vld1q_s8(q[2] + o + 16));
-        int32x4_t d3 = vdotq_s32(vdotq_s32(vdupq_n_s32(0), w0, vld1q_s8(q[3] + o)), w1, vld1q_s8(q[3] + o + 16));
-        a0 = vfmaq_n_f32(a0, vcvtq_f32_s32(d0), s[0][b]);
-        a1 = vfmaq_n_f32(a1, vcvtq_f32_s32(d1), s[1][b]);
-        a2 = vfmaq_n_f32(a2, vcvtq_f32_s32(d2), s[2][b]);
-        a3 = vfmaq_n_f32(a3, vcvtq_f32_s32(d3), s[3][b]);
+    float32x4_t e0 = vdupq_n_f32(0.f), e1 = e0, e2 = e0, e3 = e0, o0 = e0, o1 = e0, o2 = e0, o3 = e0;
+    const int64_t nb = n / 32;
+    int64_t b = 0;
+#define LM_Q8ROW(r, acc, off, qa, qb, sc) { const int8_t* wp = w[r] + (off); \
+        acc = vfmaq_n_f32(acc, vcvtq_f32_s32(vdotq_s32(vdotq_s32(vdupq_n_s32(0), vld1q_s8(wp), qa), vld1q_s8(wp + 16), qb)), sc); }
+    for (; b + 2 <= nb; b += 2) {
+        const int8x16_t qa = vld1q_s8(q + b * 32), qb = vld1q_s8(q + b * 32 + 16), qc = vld1q_s8(q + b * 32 + 32), qd = vld1q_s8(q + b * 32 + 48);
+        const float sa = s[b], sb = s[b + 1];
+        LM_Q8ROW(0, e0, b * 32, qa, qb, sa) LM_Q8ROW(1, e1, b * 32, qa, qb, sa) LM_Q8ROW(2, e2, b * 32, qa, qb, sa) LM_Q8ROW(3, e3, b * 32, qa, qb, sa)
+        LM_Q8ROW(0, o0, b * 32 + 32, qc, qd, sb) LM_Q8ROW(1, o1, b * 32 + 32, qc, qd, sb) LM_Q8ROW(2, o2, b * 32 + 32, qc, qd, sb) LM_Q8ROW(3, o3, b * 32 + 32, qc, qd, sb)
     }
-    out[0] = vaddvq_f32(a0); out[1] = vaddvq_f32(a1); out[2] = vaddvq_f32(a2); out[3] = vaddvq_f32(a3);
+    for (; b < nb; b++) {
+        const int8x16_t qa = vld1q_s8(q + b * 32), qb = vld1q_s8(q + b * 32 + 16);
+        const float sa = s[b];
+        LM_Q8ROW(0, e0, b * 32, qa, qb, sa) LM_Q8ROW(1, e1, b * 32, qa, qb, sa) LM_Q8ROW(2, e2, b * 32, qa, qb, sa) LM_Q8ROW(3, e3, b * 32, qa, qb, sa)
+    }
+#undef LM_Q8ROW
+    out[0] = vaddvq_f32(vaddq_f32(e0, o0)); out[1] = vaddvq_f32(vaddq_f32(e1, o1));
+    out[2] = vaddvq_f32(vaddq_f32(e2, o2)); out[3] = vaddvq_f32(vaddq_f32(e3, o3));
 #else
-    for (int k = 0; k < 4; k++) out[k] = lmQ8Dot(w, q[k], s[k], n);
+    for (int r = 0; r < 4; r++) out[r] = lmQ8Dot(w[r], q, s, n);
 #endif
 }
 
-void lmQ4Dot4(const uint8_t* w, const float* ws, const int8_t* const* q, const float* const* s, int64_t n, float* out) {
-    const int64_t nb = n / 32;
+void lmQ4Dot4R(const uint8_t* const* w, const float* const* ws, const int8_t* q, const float* s, int64_t n, float* out) {
 #if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
     const uint8x16_t m4 = vdupq_n_u8(0x0F);
     const int8x16_t s8 = vdupq_n_s8(8);
-    float32x4_t a0 = vdupq_n_f32(0.f), a1 = a0, a2 = a0, a3 = a0;
-    for (int64_t b = 0; b < nb; b++) {
-        const uint8x16_t v = vld1q_u8(w + b * 16);
-        const int8x16_t lo = vsubq_s8(vreinterpretq_s8_u8(vandq_u8(v, m4)), s8), hi = vsubq_s8(vreinterpretq_s8_u8(vshrq_n_u8(v, 4)), s8);
-        const int64_t o = b * 32;
-        const float g = ws[b];
-        int32x4_t d0 = vdotq_s32(vdotq_s32(vdupq_n_s32(0), lo, vld1q_s8(q[0] + o)), hi, vld1q_s8(q[0] + o + 16));
-        int32x4_t d1 = vdotq_s32(vdotq_s32(vdupq_n_s32(0), lo, vld1q_s8(q[1] + o)), hi, vld1q_s8(q[1] + o + 16));
-        int32x4_t d2 = vdotq_s32(vdotq_s32(vdupq_n_s32(0), lo, vld1q_s8(q[2] + o)), hi, vld1q_s8(q[2] + o + 16));
-        int32x4_t d3 = vdotq_s32(vdotq_s32(vdupq_n_s32(0), lo, vld1q_s8(q[3] + o)), hi, vld1q_s8(q[3] + o + 16));
-        a0 = vfmaq_n_f32(a0, vcvtq_f32_s32(d0), g * s[0][b]);
-        a1 = vfmaq_n_f32(a1, vcvtq_f32_s32(d1), g * s[1][b]);
-        a2 = vfmaq_n_f32(a2, vcvtq_f32_s32(d2), g * s[2][b]);
-        a3 = vfmaq_n_f32(a3, vcvtq_f32_s32(d3), g * s[3][b]);
+    float32x4_t e0 = vdupq_n_f32(0.f), e1 = e0, e2 = e0, e3 = e0, o0 = e0, o1 = e0, o2 = e0, o3 = e0;
+    const int64_t nb = n / 32;
+    int64_t b = 0;
+#define LM_Q4ROW(r, acc, blk, qa, qb, sc) { const uint8x16_t v = vld1q_u8(w[r] + (blk) * 16); \
+        const int8x16_t lo = vsubq_s8(vreinterpretq_s8_u8(vandq_u8(v, m4)), s8), hi = vsubq_s8(vreinterpretq_s8_u8(vshrq_n_u8(v, 4)), s8); \
+        acc = vfmaq_n_f32(acc, vcvtq_f32_s32(vdotq_s32(vdotq_s32(vdupq_n_s32(0), lo, qa), hi, qb)), ws[r][blk] * (sc)); }
+    for (; b + 2 <= nb; b += 2) {
+        const int8x16_t qa = vld1q_s8(q + b * 32), qb = vld1q_s8(q + b * 32 + 16), qc = vld1q_s8(q + b * 32 + 32), qd = vld1q_s8(q + b * 32 + 48);
+        const float sa = s[b], sb = s[b + 1];
+        LM_Q4ROW(0, e0, b, qa, qb, sa) LM_Q4ROW(1, e1, b, qa, qb, sa) LM_Q4ROW(2, e2, b, qa, qb, sa) LM_Q4ROW(3, e3, b, qa, qb, sa)
+        LM_Q4ROW(0, o0, b + 1, qc, qd, sb) LM_Q4ROW(1, o1, b + 1, qc, qd, sb) LM_Q4ROW(2, o2, b + 1, qc, qd, sb) LM_Q4ROW(3, o3, b + 1, qc, qd, sb)
     }
-    out[0] = vaddvq_f32(a0); out[1] = vaddvq_f32(a1); out[2] = vaddvq_f32(a2); out[3] = vaddvq_f32(a3);
+    for (; b < nb; b++) {
+        const int8x16_t qa = vld1q_s8(q + b * 32), qb = vld1q_s8(q + b * 32 + 16);
+        const float sa = s[b];
+        LM_Q4ROW(0, e0, b, qa, qb, sa) LM_Q4ROW(1, e1, b, qa, qb, sa) LM_Q4ROW(2, e2, b, qa, qb, sa) LM_Q4ROW(3, e3, b, qa, qb, sa)
+    }
+#undef LM_Q4ROW
+    out[0] = vaddvq_f32(vaddq_f32(e0, o0)); out[1] = vaddvq_f32(vaddq_f32(e1, o1));
+    out[2] = vaddvq_f32(vaddq_f32(e2, o2)); out[3] = vaddvq_f32(vaddq_f32(e3, o3));
 #else
-    for (int k = 0; k < 4; k++) out[k] = lmQ4Dot(w, ws, q[k], s[k], n);
+    for (int r = 0; r < 4; r++) out[r] = lmQ4Dot(w[r], ws[r], q, s, n);
 #endif
 }
 

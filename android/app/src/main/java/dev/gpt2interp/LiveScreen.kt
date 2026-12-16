@@ -119,6 +119,8 @@ fun LiveScreen(vm: AppViewModel, goModels: () -> Unit) {
     var webOnly by remember { mutableStateOf(hub.chatMessages.isEmpty() && panel == null) }
     var seenMsgs by remember { mutableStateOf(hub.chatMessages.size) }
     LaunchedEffect(hub.chatMessages.size) { if (hub.chatMessages.size > seenMsgs) webOnly = false; seenMsgs = hub.chatMessages.size }
+    // Load the chat model and read its tools prompt while you look at the screen, so the first message starts at once.
+    LaunchedEffect(e?.id) { if (e != null && DebugShots.shot == null) { kotlinx.coroutines.delay(1500); hub.prewarm() } }
     val camera = remember { WebCamera() }
 
     // Which word the web shows: the one being written, or the one you tapped.

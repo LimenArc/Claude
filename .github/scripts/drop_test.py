@@ -79,6 +79,14 @@ with sync_playwright() as p:
     page.wait_for_selector("#app:not(.hidden)", timeout=15000)
     page.wait_for_timeout(1200)
 
+    def wait_js(js, timeout):
+        # the page's security policy forbids running strings as code, so poll with evaluate instead of wait_for_function
+        end = time.time() + timeout / 1000
+        while time.time() < end:
+            if page.evaluate(js): return
+            page.wait_for_timeout(150)
+        raise TimeoutError(f"timed out waiting for {js[:80]}")
+
     def ai_text(): return page.evaluate("() => { const m = [...document.querySelectorAll('#chatLog .msg.ai')].pop(); return m ? m.innerText : '' }")
     def words(): return page.evaluate("() => { const m = [...document.querySelectorAll('#chatLog .msg.ai')].pop(); return m ? [...m.querySelectorAll('.w')].map(s => s.textContent) : [] }")
     def send(t):
@@ -88,11 +96,11 @@ with sync_playwright() as p:
     # 1. cut halfway through the words
     cmd("quiet 1500"); cmd("word 400")
     send("slow")
-    page.wait_for_function("() => [...document.querySelectorAll('#chatLog .msg.ai .w')].length >= 3", timeout=20000)
+    wait_js("() => [...document.querySelectorAll('#chatLog .msg.ai .w')].length >= 3", 20000)
     print("cut", cut(), "connections")
     page.wait_for_timeout(300)
     page.screenshot(path=f"{OUT}/1-reconnecting.png"); print("saved 1-reconnecting", flush=True)
-    page.wait_for_function("() => [...document.querySelectorAll('#chatLog .msg.ai .meta')].length > 0 || document.querySelector('#chatLog .msg.ai .err-line')", timeout=40000)
+    wait_js("() => [...document.querySelectorAll('#chatLog .msg.ai .meta')].length > 0 || document.querySelector('#chatLog .msg.ai .err-line')", 40000)
     page.screenshot(path=f"{OUT}/2-carried-on.png"); print("saved 2-carried-on", flush=True)
     w = words()
     check(w == [f" w{i}" for i in range(12)], f"cut reply carries on with every word once, in order (got {len(w)}: {''.join(w)[:80]})")
@@ -101,14 +109,14 @@ with sync_playwright() as p:
     # 2. a reply the Fold has lost: clear message and Retry
     page.locator("#newChatBtn").click(); page.wait_for_timeout(400)
     send("slow")
-    page.wait_for_function("() => [...document.querySelectorAll('#chatLog .msg.ai .w')].length >= 2", timeout=20000)
+    wait_js("() => [...document.querySelectorAll('#chatLog .msg.ai .w')].length >= 2", 20000)
     cut(); cmd("forget")
     page.wait_for_selector("#chatLog .msg.ai .retry-btn", timeout=60000)
     page.screenshot(path=f"{OUT}/3-lost-retry.png"); print("saved 3-lost-retry", flush=True)
     t = ai_text()
     check("Retry" in t and "Load failed" not in t, f"lost reply says what happened and offers Retry ({t.strip()[-120:]!r})")
     page.locator("#chatLog .msg.ai .retry-btn").click()
-    page.wait_for_function("() => [...document.querySelectorAll('#chatLog .msg.ai .meta')].length > 0", timeout=40000)
+    wait_js("() => [...document.querySelectorAll('#chatLog .msg.ai .meta')].length > 0", 40000)
     check(words() == [f" w{i}" for i in range(12)], "Retry asks again and the reply arrives")
     check(page.evaluate("() => document.querySelectorAll('#chatLog .msg.me').length") == 1, "Retry doesn't leave the failed message twice")
     page.screenshot(path=f"{OUT}/4-after-retry.png"); print("saved 4-after-retry", flush=True)
@@ -120,7 +128,7 @@ with sync_playwright() as p:
     page.wait_for_timeout(3000)
     page.screenshot(path=f"{OUT}/5-reading.png"); print("saved 5-reading", flush=True)
     check("Reading your message" in ai_text(), f"shows that the Fold is reading ({ai_text().strip()[:80]!r})")
-    page.wait_for_function("() => [...document.querySelectorAll('#chatLog .msg.ai .meta')].length > 0 || document.querySelector('#chatLog .msg.ai .err-line')", timeout=120000)
+    wait_js("() => [...document.querySelectorAll('#chatLog .msg.ai .meta')].length > 0 || document.querySelector('#chatLog .msg.ai .err-line')", 120000)
     check(words() == [f" w{i}" for i in range(12)] and not page.locator("#chatLog .msg.ai .err-line").count(), "75 s of quiet, then the whole reply, no error")
     page.screenshot(path=f"{OUT}/6-after-quiet.png"); print("saved 6-after-quiet", flush=True)
     check(not errors, f"no page errors {errors[:3]}")

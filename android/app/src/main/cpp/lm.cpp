@@ -40,9 +40,9 @@ bool lmQ8Available();
 void lmQ8Quant(const float* x, int64_t n, int8_t* q, float* s);
 float lmQ8Dot(const int8_t* w, const int8_t* q, const float* s, int64_t n);
 float lmQ4Dot(const uint8_t* w, const float* ws, const int8_t* q, const float* s, int64_t n);
-void lmQ8Dot4(const int8_t* w, const int8_t* const* q, const float* const* s, int64_t n, float* out);
-void lmQ4Dot4(const uint8_t* w, const float* ws, const int8_t* const* q, const float* const* s, int64_t n, float* out);
-// Prefill packs 4 tokens per weight row (LM_NO_TILE=1 turns it off, to compare).
+void lmQ8Dot4R(const int8_t* const* w, const int8_t* q, const float* s, int64_t n, float* out);
+void lmQ4Dot4R(const uint8_t* const* w, const float* const* ws, const int8_t* q, const float* s, int64_t n, float* out);
+// Four weight rows per pass, so each token's numbers are read once for four rows (LM_NO_TILE=1: one row at a time, to compare).
 static bool useTile() { static const bool on = !getenv("LM_NO_TILE"); return on; }
 // 8-bit weights use the int8 dot-product path when the CPU has it (set LM_NO_Q8=1 to compare without).
 static bool useQ8(const W& w) {
@@ -438,22 +438,33 @@ void Model::linear(const float* x, int T, const W& w, const W* bias, float* y, i
         std::vector<int8_t> q((size_t)T * in); std::vector<float> qs((size_t)T * (in / 32));
         for (int t = 0; t < T; t++) lmQ8Quant(x + (size_t)t * in, in, &q[(size_t)t * in], &qs[(size_t)t * (in / 32)]);
         const float* bp = bias && bias->ok() ? (const float*)bias->p : nullptr;
-        const int T4 = useTile() ? T / 4 * 4 : 0;
-        // dynamic: rows go to whichever core is free, so a slower or busy core doesn't hold the others up
-#pragma omp parallel for schedule(dynamic, 16)
-        for (int64_t o = 0; o < out; o++) {
-            const float b0 = bp ? bp[o] : 0.f;
-            float r4[4];
-            for (int t = 0; t < T4; t += 4) {
-                const int8_t* qp[4] = {&q[(size_t)t * in], &q[(size_t)(t + 1) * in], &q[(size_t)(t + 2) * in], &q[(size_t)(t + 3) * in]};
-                const float* sp[4] = {&qs[(size_t)t * (in / 32)], &qs[(size_t)(t + 1) * (in / 32)], &qs[(size_t)(t + 2) * (in / 32)], &qs[(size_t)(t + 3) * (in / 32)]};
-                if (q8) { lmQ8Dot4((const int8_t*)w.p + o * in, qp, sp, in, r4); for (int k = 0; k < 4; k++) r4[k] *= w.scale[o]; }
-                else lmQ4Dot4((const uint8_t*)w.p + o * (in / 2), w.scale + o * (in / 32), qp, sp, in, r4);
-                for (int k = 0; k < 4; k++) y[(size_t)(t + k) * out + o] = r4[k] + b0;
+        const int R = useTile() ? 4 : 1;
+        const int64_t groups = (out + R - 1) / R;
+        // dynamic: groups of rows go to whichever core is free, so a slower or busy core doesn't hold the others up
+#pragma omp parallel for schedule(dynamic, 8)
+        for (int64_t g = 0; g < groups; g++) {
+            const int64_t o0 = g * R;
+            if (R == 4 && o0 + 4 <= out) {
+                float r4[4];
+                for (int t = 0; t < T; t++) {
+                    const int8_t* qt = &q[(size_t)t * in]; const float* st = &qs[(size_t)t * (in / 32)];
+                    if (q8) {
+                        const int8_t* wr[4] = {(const int8_t*)w.p + o0 * in, (const int8_t*)w.p + (o0 + 1) * in, (const int8_t*)w.p + (o0 + 2) * in, (const int8_t*)w.p + (o0 + 3) * in};
+                        lmQ8Dot4R(wr, qt, st, in, r4);
+                        for (int k = 0; k < 4; k++) r4[k] *= w.scale[o0 + k];
+                    } else {
+                        const uint8_t* wr[4]; const float* wsr[4];
+                        for (int k = 0; k < 4; k++) { wr[k] = (const uint8_t*)w.p + (o0 + k) * (in / 2); wsr[k] = w.scale + (o0 + k) * (in / 32); }
+                        lmQ4Dot4R(wr, wsr, qt, st, in, r4);
+                    }
+                    for (int k = 0; k < 4; k++) y[(size_t)t * out + o0 + k] = r4[k] + (bp ? bp[o0 + k] : 0.f);
+                }
+            } else {
+                for (int64_t o = o0; o < std::min<int64_t>(out, o0 + R); o++)
+                    for (int t = 0; t < T; t++)
+                        y[(size_t)t * out + o] = (q8 ? lmQ8Dot((const int8_t*)w.p + o * in, &q[(size_t)t * in], &qs[(size_t)t * (in / 32)], in) * w.scale[o]
+                                                     : lmQ4Dot((const uint8_t*)w.p + o * (in / 2), w.scale + o * (in / 32), &q[(size_t)t * in], &qs[(size_t)t * (in / 32)], in)) + (bp ? bp[o] : 0.f);
             }
-            for (int t = T4; t < T; t++)
-                y[(size_t)t * out + o] = (q8 ? lmQ8Dot((const int8_t*)w.p + o * in, &q[(size_t)t * in], &qs[(size_t)t * (in / 32)], in) * w.scale[o]
-                                             : lmQ4Dot((const uint8_t*)w.p + o * (in / 2), w.scale + o * (in / 32), &q[(size_t)t * in], &qs[(size_t)t * (in / 32)], in)) + b0;
         }
     } else {
 #pragma omp parallel for schedule(dynamic, 16)
@@ -691,22 +702,7 @@ std::string Model::run(const int* tokens, int n, int start, std::vector<float>* 
     }
     logits->resize(c_.vocab);
     float* lg = logits->data();
-    if (useQ8(head_)) {
-        std::vector<int8_t> q(C); std::vector<float> qs(C / 32);
-        lmQ8Quant(last.data(), C, q.data(), qs.data());
-        const int8_t* wp = (const int8_t*)head_.p;
-#pragma omp parallel for schedule(dynamic, 256)
-        for (int vI = 0; vI < c_.vocab; vI++) lg[vI] = lmQ8Dot(wp + (int64_t)vI * C, q.data(), qs.data(), C) * head_.scale[vI];
-    } else if (useQ4(head_)) {
-        std::vector<int8_t> q(C); std::vector<float> qs(C / 32);
-        lmQ8Quant(last.data(), C, q.data(), qs.data());
-        const uint8_t* wp = (const uint8_t*)head_.p;
-#pragma omp parallel for schedule(dynamic, 256)
-        for (int vI = 0; vI < c_.vocab; vI++) lg[vI] = lmQ4Dot(wp + (int64_t)vI * (C / 2), head_.scale + (int64_t)vI * (C / 32), q.data(), qs.data(), C);
-    } else {
-#pragma omp parallel for schedule(static)
-    for (int vI = 0; vI < c_.vocab; vI++) lg[vI] = rowDot(head_, vI, last.data());
-    }
+    linear(last.data(), 1, head_, nullptr, lg, -1, 0);   // same kernels as the layers (four rows per pass)
     return "";
 }
 

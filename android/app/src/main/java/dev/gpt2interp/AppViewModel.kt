@@ -581,6 +581,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun startSharing() {
         val app = getApplication<Application>()
         dev.gpt2interp.remote.RemoteHost.start(app, dev.gpt2interp.remote.V7Backend(app, hub, guestLab, { engine != null }, engineLock, image))
+        hub.prewarm()   // the iPhone's first message then skips reading the tools prompt
     }
 
     override fun onCleared() {

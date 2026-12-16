@@ -789,6 +789,37 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         }
     }
 
+    private var prewarmJob: Job? = null
+    /**
+     * Reads the tools system prompt (about a thousand words) into the model ahead of time and keeps it, so the first
+     * message from the Fold or the iPhone doesn't wait for it. Only when nothing else is using the model; a message that
+     * arrives meanwhile waits for it, and then starts right after it (the work isn't wasted).
+     */
+    fun prewarm() {
+        val e = chatEntry()?.takeIf { canUseTools(it) } ?: return
+        if (prewarmJob?.isActive == true || chatBusy) return
+        prewarmJob = scope.launch {
+            if (!lock.tryLock()) return@launch
+            try {
+                val eng = ensureLoaded(e)
+                val t = tok ?: return@launch
+                val sys = withTools(e, null) ?: return@launch
+                applyAgent(eng, null)
+                prepareBrain(e, eng, emptyMap(), "", 0f, false)
+                applyKnocks(e, eng, emptyList())
+                val head = t.encode("<|im_start|>system\n$sys<|im_end|>\n")
+                if (eng.snapLoad(head + intArrayOf(0)) == head.size) return@launch   // already kept
+                convTokens.clear(); kvLen = 0; guestKv = null
+                guestNote = "Getting ready (reading the tools once)"
+                var p = 0
+                while (p < head.size) { val end = minOf(head.size, p + 192); eng.forward(head.copyOfRange(p, end), p); p = end }
+                eng.snapSave()
+            } catch (x: CancellationException) { throw x
+            } catch (_: Exception) {
+            } finally { guestNote = null; lock.unlock() }
+        }
+    }
+
     /** How many tokens at the start of [prompt] are the system prompt alone (kept between conversations), or 0. */
     private fun headLen(e: ModelEntry, t: TextTokenizer, system: String?, prompt: IntArray): Int {
         val sys = system?.takeIf { it.isNotBlank() } ?: return 0

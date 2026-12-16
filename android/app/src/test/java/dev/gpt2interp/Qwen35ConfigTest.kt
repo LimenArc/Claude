@@ -23,7 +23,7 @@ class Qwen35ConfigTest {
     fun readsTextConfig() {
         val e = ModelEntry.fromConfig("Qwen--Qwen3.5-2B", "Qwen/Qwen3.5-2B", "Qwen3.5-2B", listOf("model.safetensors"), 2_274_069_824L,
             "BF16", config, "chatml", true, "tokenizer.json", listOf(248046))
-        assertTrue(e.arch !in SUPPORTED_ARCHS)   // Fold Lab v8 leaves Qwen3.5 to Fold Lab Next
+        assertTrue(e.arch in SUPPORTED_ARCHS)   // the Qwen3.5 9B option runs in Fold Lab v8 too
         assertTrue(e.hybrid)
         assertEquals(24, e.layers); assertEquals(6, e.attnLayers)
         assertEquals(2048, e.hidden); assertEquals(6144, e.inter); assertEquals(8, e.heads); assertEquals(2, e.kvHeads)
