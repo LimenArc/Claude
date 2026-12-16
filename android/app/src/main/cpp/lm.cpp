@@ -42,6 +42,17 @@ float lmQ8Dot(const int8_t* w, const int8_t* q, const float* s, int64_t n);
 float lmQ4Dot(const uint8_t* w, const float* ws, const int8_t* q, const float* s, int64_t n);
 void lmQ8Dot4R(const int8_t* const* w, const int8_t* q, const float* s, int64_t n, float* out);
 void lmQ4Dot4R(const uint8_t* const* w, const float* const* ws, const int8_t* q, const float* s, int64_t n, float* out);
+// LM_PROFILE=1: time spent per part of a forward pass (read with profileReport()).
+static bool profOn() { static const bool on = getenv("LM_PROFILE") != nullptr; return on; }
+static double gProf[6] = {0, 0, 0, 0, 0, 0};  // linear, attention, delta-net, head, rest, total
+static inline double nowS() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+std::string profileReport() {
+    char b[256]; const double t = gProf[5] > 0 ? gProf[5] : 1;
+    snprintf(b, sizeof b, "profile: matrix x vector %.0f%%, attention %.0f%%, linear-attention %.0f%%, output head %.0f%%, other %.0f%% (%.1f s)",
+             100 * gProf[0] / t, 100 * gProf[1] / t, 100 * gProf[2] / t, 100 * gProf[3] / t, 100 * (t - gProf[0] - gProf[1] - gProf[2] - gProf[3]) / t, t);
+    for (double& v : gProf) v = 0;
+    return b;
+}
 // Four weight rows per pass, so each token's numbers are read once for four rows (LM_NO_TILE=1: one row at a time, to compare).
 static bool useTile() { static const bool on = !getenv("LM_NO_TILE"); return on; }
 // 8-bit weights use the int8 dot-product path when the CPU has it (set LM_NO_Q8=1 to compare without).
@@ -432,6 +443,8 @@ void Model::resetState() {
 
 // ---------------------------------------------------------------- linear layers (+ LoRA)
 void Model::linear(const float* x, int T, const W& w, const W* bias, float* y, int layer, int target) const {
+    const double pt0 = profOn() ? nowS() : 0;
+    struct ProfEnd { double t0; ~ProfEnd() { if (profOn()) gProf[0] += nowS() - t0; } } pe{pt0};
     const int64_t out = w.rows, in = w.cols;
     const bool q8 = useQ8(w), q4 = !q8 && useQ4(w);
     if (q8 || q4) {
@@ -514,6 +527,8 @@ std::string Model::forward(const int* tokens, int n, int start, std::vector<floa
 }
 
 std::string Model::run(const int* tokens, int n, int start, std::vector<float>* logits) {
+    const double rt0 = profOn() ? nowS() : 0;
+    struct ProfEnd { double t0; ~ProfEnd() { if (profOn()) gProf[5] += nowS() - t0; } } pe{rt0};
     const int C = c_.hidden, H = c_.heads, KV = c_.kvHeads, D = c_.headDim, F = c_.inter, grp = H / KV;
     const int QW = H * D * (c_.attnGate ? 2 : 1);
     const float sc = 1.f / std::sqrt((float)D);
@@ -564,6 +579,7 @@ std::string Model::run(const int* tokens, int n, int start, std::vector<float>* 
             float* vc = &vc_[(size_t)ai * ctx_ * KV * D];
             memcpy(kc + (size_t)start * KV * D, k.data(), (size_t)n * KV * D * 4);
             memcpy(vc + (size_t)start * KV * D, v.data(), (size_t)n * KV * D * 4);
+            const double at0 = profOn() ? nowS() : 0;
 #pragma omp parallel for schedule(static)
             for (int hh = 0; hh < H; hh++) {
                 int kvh = hh / grp;
@@ -588,6 +604,7 @@ std::string Model::run(const int* tokens, int n, int start, std::vector<float>* 
                     if (koHead.size() == (size_t)c_.layers * H && koHead[(size_t)l * H + hh]) for (int e = 0; e < D; e++) out[e] = 0.f;
                 }
             }
+            if (profOn()) gProf[1] += nowS() - at0;
             linear(att.data(), n, Y.o, nullptr, o.data(), l, TO);
             if (traceOn) {
                 float* ta = trAttn(l);
@@ -702,7 +719,9 @@ std::string Model::run(const int* tokens, int n, int start, std::vector<float>* 
     }
     logits->resize(c_.vocab);
     float* lg = logits->data();
+    const double ht0 = profOn() ? nowS() : 0;
     linear(last.data(), 1, head_, nullptr, lg, -1, 0);   // same kernels as the layers (four rows per pass)
+    if (profOn()) { const double d = nowS() - ht0; gProf[3] += d; gProf[0] -= d; }
     return "";
 }
 

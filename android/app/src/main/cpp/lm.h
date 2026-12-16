@@ -154,6 +154,9 @@ std::string quantizeToInt8(const std::vector<std::string>& src, const std::strin
 // Anything narrower stays int8. bits must be 8 or 4.
 std::string quantize(const std::vector<std::string>& src, const std::string& dst, int bits);
 
+// With LM_PROFILE set: where the time of the forward passes since the last call went.
+std::string profileReport();
+
 // Rough device benchmark: {memory bandwidth GB/s, float GFLOPS}.
 std::vector<float> benchmark();
 

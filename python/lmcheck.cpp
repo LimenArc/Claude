@@ -109,6 +109,7 @@ int main(int argc, char** argv) {
     save(out + "_prefill.bin", lg);
     // greedy continuation after the prefill
     std::vector<int> g; int pos = n; int t = argmax(lg);
+    if (getenv("LM_PROFILE")) printf("prefill %s\n", lm::profileReport().c_str());
     auto t1 = clk::now();
     for (int i = 0; i < gen; i++) {
         g.push_back(t);
@@ -116,6 +117,7 @@ int main(int argc, char** argv) {
         t = argmax(lg);
         if (tr) { volatile float d = m.attribute(t)[0]; (void)d; }
     }
+    if (getenv("LM_PROFILE") && gen > 0) printf("writing %s\n", lm::profileReport().c_str());
     if (gen > 0) printf("speed: prefill %d tokens in %.2f s (%.1f tok/s), writing %.2f tok/s%s, %d threads, weights in memory %.0f%%\n", n, tPre, n / tPre, gen / secs(t1),
                         tr ? " with the web readout" : "", omp_get_max_threads(), 100.f * m.resident());
     // "fast": answer and speed only (the tool-call checks don't need the rewind and step-by-step comparisons)

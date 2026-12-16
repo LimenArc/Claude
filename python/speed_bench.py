@@ -50,6 +50,8 @@ print(f"prompt: {len(prompt)} words, of which the system prompt is {head}")
 def speed(binary, model, tag, trace=True, env=None, gen=64):
     out = run(binary, {"files": [model], "cfg": cfgv, "prompt": prompt, "gen": gen, "rewind": 1, "out": os.path.join(work, tag),
                        "fast": 1, "ctx": 4096, **({"trace": 1} if trace else {})}, env, tag)
+    for l in out.splitlines():
+        if "profile" in l: print(f"  {tag:26s} {l}")
     line = [l for l in out.splitlines() if l.startswith("speed")][0]
     pre = float(line.split("(")[1].split(" tok/s")[0]); wr = float(line.split("writing ")[1].split(" tok/s")[0])
     secs = float(line.split(" in ")[1].split(" s")[0])
@@ -62,6 +64,15 @@ res["new_8bit_web"] = speed(new, q8, "new_8bit_web")
 res["new_4bit_web"] = speed(new, q4, "new_4bit_web")
 res["new_4bit_noweb"] = speed(new, q4, "new_4bit_noweb", trace=False)
 res["new_8bit_noweb"] = speed(new, q8, "new_8bit_noweb", trace=False)
+res["new_4bit_profile"] = speed(new, q4, "new_4bit_profile", trace=False, env={"LM_PROFILE": "1"})
+res["new_8bit_profile"] = speed(new, q8, "new_8bit_profile", trace=False, env={"LM_PROFILE": "1"})
+for th in (2, 3):
+    out = run(new, {"files": [q4], "cfg": cfgv, "prompt": prompt[:40], "gen": 48, "rewind": 1, "out": os.path.join(work, f"th{th}"), "fast": 1, "ctx": 4096, "threads": th}, tag=f"th{th}")
+    print(f"  short prompt, {th} threads, 4-bit: " + [l for l in out.splitlines() if l.startswith("speed")][0])
+out = run(new, {"files": [q4], "cfg": cfgv, "prompt": prompt[:40], "gen": 48, "rewind": 1, "out": os.path.join(work, "short4"), "fast": 1, "ctx": 4096}, {"LM_PROFILE": "1"}, tag="short4")
+print("  short prompt, 4-bit: " + " | ".join(l for l in out.splitlines() if l.startswith(("speed", "writing"))))
+out = run(new, {"files": [q8], "cfg": cfgv, "prompt": prompt[:40], "gen": 48, "rewind": 1, "out": os.path.join(work, "short8"), "fast": 1, "ctx": 4096}, {"LM_PROFILE": "1"}, tag="short8")
+print("  short prompt, 8-bit: " + " | ".join(l for l in out.splitlines() if l.startswith(("speed", "writing"))))
 res["new_4bit_1row"] = speed(new, q4, "new_4bit_1row", trace=False, env={"LM_NO_TILE": "1"})
 res["new_8bit_1row"] = speed(new, q8, "new_8bit_1row", trace=False, env={"LM_NO_TILE": "1"})
 # second conversation: the kept system prompt
