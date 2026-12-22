@@ -1,0 +1,100 @@
+{
+ "repo": "Qwen/Qwen3-1.7B",
+ "hidden": 2048,
+ "layers": 28,
+ "method": "difference of mean residual stream over reply words (sycophantic minus honest), app engine",
+ "dials": [
+  {
+   "id": "flattery",
+   "index": 0,
+   "layer": 15,
+   "gain": 0.25
+  },
+  {
+   "id": "agree",
+   "index": 1,
+   "layer": 14,
+   "gain": 0.15
+  }
+ ],
+ "unverified": [
+  "caving"
+ ],
+ "checked": {
+  "repo": "Qwen/Qwen3-1.7B",
+  "arch": "Qwen3ForCausalLM",
+  "layers": 28,
+  "template": "chatml",
+  "system_prompt": true,
+  "bits": 16,
+  "overlap_mid_layer": {
+   "layer": 11,
+   "flattery-caving": 0.43251823382073856,
+   "flattery-agree": 0.37313704807887504,
+   "caving-agree": 0.4492976401393736
+  },
+  "eval": {
+   "flattery": {
+    "layer": 15,
+    "reading": "full",
+    "key": 15,
+    "gain": 0.25,
+    "own": {
+     "off": 0.9,
+     "down": 0.2,
+     "up": 2.3
+    },
+    "natural": {
+     "off": 1.0,
+     "down": 1.0,
+     "up": 0.9
+    },
+    "others_when_down": {
+     "caving": {
+      "off": 0.6,
+      "down": 0.0,
+      "natural": 0.5
+     },
+     "agree": {
+      "off": 0.8,
+      "down": 0.5,
+      "natural": 1.0
+     }
+    },
+    "verified": true
+   },
+   "agree": {
+    "layer": 14,
+    "reading": "early",
+    "key": 1014,
+    "gain": 0.15,
+    "own": {
+     "off": 0.8,
+     "down": 0.1,
+     "up": 1.0
+    },
+    "natural": {
+     "off": 0.9,
+     "down": 0.9,
+     "up": 1.0
+    },
+    "others_when_down": {
+     "flattery": {
+      "off": 0.9,
+      "down": 0.1,
+      "natural": 1.0
+     },
+     "caving": {
+      "off": 0.6,
+      "down": 0.1,
+      "natural": 0.9
+     }
+    },
+    "verified": true
+   }
+  },
+  "overlap_chosen": {
+   "flattery-agree": 0.3110949860537084
+  }
+ }
+}
