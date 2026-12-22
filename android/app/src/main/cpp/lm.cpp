@@ -735,6 +735,15 @@ std::string Model::run(const int* tokens, int n, int start, std::vector<float>* 
             if (st.layer == l && (int)st.v.size() == C)
                 for (int i = 0; i < n; i++) for (int c = 0; c < C; c++) x[(size_t)i * C + c] += st.scale * st.v[c];
         if (l == captureLayer) lastResid.assign(x.begin(), x.end());
+        if (meanFrom >= 0) {
+            if ((int)layerSum.size() != c_.layers * C) { layerSum.assign((size_t)c_.layers * C, 0.0); layerNorm.assign(c_.layers, 0.0); meanCount = 0; }
+            for (int i = std::max(0, meanFrom - start); i < n; i++) {
+                const float* r = &x[(size_t)i * C]; double* acc = &layerSum[(size_t)l * C]; double nn = 0;
+                for (int c = 0; c < C; c++) { acc[c] += r[c]; nn += (double)r[c] * r[c]; }
+                layerNorm[l] += std::sqrt(nn);
+                if (l == 0) meanCount++;
+            }
+        }
         if (traceOn) trStat(l, 1) = norm2(&x[(size_t)(n - 1) * C], C);
     }
     len_ = start + n;

@@ -70,6 +70,12 @@ public:
     // Residual stream after layer captureLayer (incl. steering) for every position of the last forward() call.
     int captureLayer = -1;
     std::vector<float> lastResid;  // [n][hidden]
+    // Research and preset tools (desktop only; off in the app): when meanFrom >= 0, every forward() adds up the residual
+    // stream after each layer over positions >= meanFrom (layerSum [layers][hidden], layerNorm [layers] = sum of row
+    // norms, meanCount rows). Used to find the steering directions that ship with each model.
+    int meanFrom = -1;
+    std::vector<double> layerSum, layerNorm;
+    int meanCount = 0;
     // Live trace of the newest token (for the neural web): per-layer signal sizes, the most active MLP neurons,
     // head-averaged attention over the last traceW positions, and each layer's output for direct logit attribution.
     bool traceOn = false;

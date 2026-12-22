@@ -1,0 +1,101 @@
+// Desktop driver for the app's C++ engine (android/app/src/main/cpp/lm.cpp) that stays loaded and answers commands on
+// stdin, one per line, for syco_bench.py (finding and checking the sycophancy dials that ship with each model).
+// Build: g++ -O3 -fopenmp -ffp-contract=fast -std=c++17 -I android/app/src/main/cpp python/sycokit.cpp
+//          android/app/src/main/cpp/lm.cpp android/app/src/main/cpp/gpt2.cpp lm_q8.o -o sycokit
+// Commands (numbers separated by spaces; every answer is one line starting with "ok" or "err"):
+//   load ctx nFiles file... nCfg cfg...      load the model
+//   eos k id...                              tokens that end a reply
+//   steer k (layer scale vecfile)...         steering as the app does it (after `layer`, scale*v at every position)
+//   sys n id...                              read and keep a prefix (the app's system prompt) with the current steering
+//   mean out from n id...                    mean residual after every layer over positions >= from -> out (floats:
+//                                            layers*hidden means, then layers mean row norms)
+//   gen maxNew n id...                       greedy reply -> "ok id id ..."
+#include <cmath>
+#include <cstdio>
+#include <iostream>
+#include <map>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "lm.h"
+
+static int argmax(const std::vector<float>& v) { int b = 0; for (size_t i = 1; i < v.size(); i++) if (v[i] > v[b]) b = (int)i; return b; }
+
+int main() {
+    std::ios::sync_with_stdio(false);
+    lm::Model m;
+    std::vector<int> eos;
+    std::map<std::string, std::vector<float>> vecs;
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        std::istringstream in(line);
+        std::string cmd; in >> cmd;
+        if (cmd.empty()) continue;
+        auto readIds = [&](std::vector<int>& ids) { int n; in >> n; ids.resize(n); for (int i = 0; i < n; i++) in >> ids[i]; };
+        std::string err;
+        std::ostringstream ok; ok << "ok";
+        if (cmd == "load") {
+            int ctx, nf; in >> ctx >> nf; std::vector<std::string> files(nf); for (auto& f : files) in >> f;
+            int nc; in >> nc; std::vector<float> cfg(nc); for (auto& c : cfg) in >> c;
+            err = m.load(files, ctx, cfg);
+            if (err.empty()) ok << " " << m.config().layers << " " << m.config().hidden;
+        } else if (cmd == "eos") {
+            readIds(eos);
+        } else if (cmd == "steer") {
+            int k; in >> k; m.steers.clear();
+            for (int i = 0; i < k && err.empty(); i++) {
+                int layer; float scale; std::string path; in >> layer >> scale >> path;
+                auto it = vecs.find(path);
+                if (it == vecs.end()) {
+                    FILE* f = fopen(path.c_str(), "rb");
+                    if (!f) { err = "no vector file " + path; break; }
+                    std::vector<float> v(m.config().hidden);
+                    size_t got = fread(v.data(), 4, v.size(), f); fclose(f);
+                    if (got != v.size()) { err = "short vector file " + path; break; }
+                    it = vecs.emplace(path, v).first;
+                }
+                m.steers.push_back({layer, it->second, scale});
+            }
+        } else if (cmd == "sys") {
+            std::vector<int> ids; readIds(ids); std::vector<float> lg;
+            if (!ids.empty()) err = m.forward(ids.data(), (int)ids.size(), 0, lg);
+            if (err.empty()) m.saveSnapshot();
+        } else if (cmd == "mean" || cmd == "gen") {
+            std::string out; int from = 0, maxNew = 0;
+            if (cmd == "mean") in >> out >> from; else in >> maxNew;
+            std::vector<int> ids; readIds(ids);
+            int k = m.loadSnapshot(ids.data(), (int)ids.size());
+            if (k >= (int)ids.size()) k = 0;
+            std::vector<float> lg;
+            if (cmd == "mean") {
+                m.layerSum.clear(); m.layerNorm.clear(); m.meanCount = 0; m.meanFrom = from;
+                err = m.forward(ids.data() + k, (int)ids.size() - k, k, lg);
+                m.meanFrom = -1;
+                if (err.empty()) {
+                    if (m.meanCount == 0) err = "nothing to average";
+                    else {
+                        const int L = m.config().layers, C = m.config().hidden;
+                        std::vector<float> o((size_t)L * C + L);
+                        for (size_t i = 0; i < (size_t)L * C; i++) o[i] = (float)(m.layerSum[i] / m.meanCount);
+                        for (int l = 0; l < L; l++) o[(size_t)L * C + l] = (float)(m.layerNorm[l] / m.meanCount);
+                        FILE* f = fopen(out.c_str(), "wb"); fwrite(o.data(), 4, o.size(), f); fclose(f);
+                        ok << " " << m.meanCount;
+                    }
+                }
+            } else {
+                err = m.forward(ids.data() + k, (int)ids.size() - k, k, lg);
+                int pos = (int)ids.size();
+                for (int i = 0; i < maxNew && err.empty(); i++) {
+                    int t = argmax(lg);
+                    bool stop = false; for (int e : eos) if (t == e) stop = true;
+                    if (stop || pos + 1 >= m.ctx()) break;
+                    ok << " " << t;
+                    err = m.forward(&t, 1, pos++, lg);
+                }
+            }
+        } else err = "unknown command " + cmd;
+        if (err.empty()) std::cout << ok.str() << std::endl; else std::cout << "err " << err << std::endl;
+    }
+    return 0;
+}

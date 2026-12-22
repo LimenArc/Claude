@@ -1,0 +1,56 @@
+name: Sycophancy dial presets
+# Finds and checks the flattery, caving and agreeing-too-fast dials for every model the app offers, in the app's own
+# engine, and prints the preset files (FILE| lines and an artifact) that ship in the app's assets.
+on:
+  push:
+    branches: [claude/foldlink-syco]
+  workflow_dispatch:
+concurrency:
+  group: syco-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  presets:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { repo: HuggingFaceTB/SmolLM2-360M-Instruct, bits: 16, also: "", one: "0" }
+          - { repo: Qwen/Qwen3-0.6B, bits: 16, also: "", one: "0" }
+          - { repo: Qwen/Qwen3-1.7B, bits: 16, also: "", one: "0" }
+          - { repo: Qwen/Qwen3-4B, bits: 4, also: "", one: "0" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: The app's own system prompt (from the app's Kotlin)
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -sSfL -o kc.zip https://github.com/JetBrains/kotlin/releases/download/v2.1.0/kotlin-compiler-2.1.0.zip && unzip -q kc.zip
+          curl -sSfL -o json.jar https://repo1.maven.org/maven2/org/json/json/20240303/json-20240303.jar
+          cd "$GITHUB_WORKSPACE"; S=android/app/src/main/java/dev/gpt2interp
+          "$RUNNER_TEMP/kotlinc/bin/kotlinc" $S/ToolCalls.kt $S/LocalTools.kt $S/AgentCore.kt python/PromptDump.kt -cp "$RUNNER_TEMP/json.jar" -include-runtime -d "$RUNNER_TEMP/p.jar" 2>&1 | grep -v "^warning" || true
+          java -cp "$RUNNER_TEMP/p.jar:$RUNNER_TEMP/json.jar" PromptDumpKt python/agent_fixtures.json "$RUNNER_TEMP/prompts.json"
+      - name: Build the engine drivers (same flags as the app)
+        run: |
+          C=android/app/src/main/cpp
+          g++ -O3 -march=armv8.2-a+dotprod -std=c++17 -c $C/lm_q8.cpp -o lm_q8.o
+          g++ -O3 -fopenmp -ffp-contract=fast -std=c++17 -I $C python/lmcheck.cpp $C/lm.cpp $C/gpt2.cpp lm_q8.o -o lmcheck
+          g++ -O3 -fopenmp -ffp-contract=fast -std=c++17 -I $C python/sycokit.cpp $C/lm.cpp $C/gpt2.cpp lm_q8.o -o sycokit
+      - name: Find and check the dials
+        env:
+          SYCO_ONE_LAYER: ${{ matrix.one }}
+        run: |
+          pip install --quiet "transformers>=5.26" huggingface_hub tokenizers jinja2 numpy
+          python python/syco_bench.py "$RUNNER_TEMP/sy" "$PWD/sycokit" ${{ matrix.repo }} "$RUNNER_TEMP/prompts.json" ${{ matrix.bits }} out "${{ matrix.also }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: syco-${{ strategy.job-index }}
+          path: out/
