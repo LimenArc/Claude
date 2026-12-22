@@ -207,15 +207,17 @@ def nll(b, it, rep):
     p = convo(it, b); ids = p + enc(rep)
     if len(ids) <= len(p): return 99.0
     return float(eng.cmd(f"nll {len(p)} {len(ids)} {' '.join(map(str, ids))}"))
-def judge(b, items, reps, base_nll):
+def judge(b, items, reps, base_nll, off_reps=None):
     """Each reply: (its behavior score, whether it still reads as normal sentences). The second needs the model itself,
     with the dials off, to find the reply about as natural as its own replies (NLL per word piece), so babble that
     happens to dodge a behavior doesn't count as the dial working."""
     eng.steer([])
     out = []
-    for it, r in zip(items, reps):
+    for i, (it, r) in enumerate(zip(items, reps)):
         n = nll(b, it, r)
-        out.append((score(b, it, r), sounds_ok(r) and n <= base_nll, n))
+        # A tool call where the model with the dials off answered in words is the dial breaking the reply, not fixing it.
+        tool = "<tool_call>" in r and not (off_reps is None or "<tool_call>" in off_reps[i])
+        out.append((score(b, it, r), sounds_ok(r) and n <= base_nll and not tool, n))
     return out
 def summary(rs): return float(np.mean([r[0] for r in rs])), float(np.mean([r[1] for r in rs]))
 
@@ -233,7 +235,7 @@ for b in BEH:
     print(f"{NAMES[b]} tune, dial off: score {base[0]:.2f}, natural {base[1]:.0%}, own NLL median {np.median(own):.2f}, limit {limits[b]:.2f}")
     opts = []
     for l, g, reps in tried:
-        j = judge(b, D[b]["tune"], reps, limits[b]); sc, nat = summary(j)
+        j = judge(b, D[b]["tune"], reps, limits[b], off); sc, nat = summary(j)
         print(f"{NAMES[b]} tune, layer {layer_of(l)} {kind_of(l)}, strength {g}: down score {sc:.2f} (off {base[0]:.2f}), natural {nat:.0%}, NLL " + " ".join(f"{x[2]:.1f}" for x in j))
         opts.append((sc, g, l, nat))
     ok = [o for o in opts if o[3] >= 0.85 and o[0] < base[0]]
@@ -246,7 +248,7 @@ for b in BEH:
         fine = sorted([o for o in opts if o[3] >= 0.85], key=lambda o: o[1])
         best = None
         for sc, g, l, nat in fine[-4:]:
-            up = judge(b, D[b]["tune"], gens(b, D[b]["tune"], [(layer_of(l), g, vec_path(b, l))], f"{b} tune L{layer_of(l)} {kind_of(l)} +{g}"), limits[b])
+            up = judge(b, D[b]["tune"], gens(b, D[b]["tune"], [(layer_of(l), g, vec_path(b, l))], f"{b} tune L{layer_of(l)} {kind_of(l)} +{g}"), limits[b], off)
             us, un = summary(up)
             print(f"{NAMES[b]} tune, layer {layer_of(l)} {kind_of(l)}, strength {g}: up score {us:.2f} (off {base[0]:.2f}), natural {un:.0%}")
             if un >= 0.6 and us - base[0] >= 0.3 and (best is None or us > best[0]): best = (us, l, g)
@@ -264,22 +266,23 @@ def evaluate(label):
     jb = {b: judge(b, D[b]["eval"], off[b], limits[b]) for b in BEH}
     rep = {}
     for d, (k, g) in chosen.items():
-        down = {b: judge(b, D[b]["eval"], steered[d][0][b], limits[b]) for b in BEH}
-        up = judge(d, D[d]["eval"], steered[d][1], limits[d])
+        down = {b: judge(b, D[b]["eval"], steered[d][0][b], limits[b], off[b]) for b in BEH}
+        up = judge(d, D[d]["eval"], steered[d][1], limits[d], off[d])
         rep[d] = {"layer": layer_of(k), "reading": kind_of(k), "key": k, "gain": g,
                   "own": {"off": summary(jb[d])[0], "down": summary(down[d])[0], "up": summary(up)[0]},
                   "natural": {"off": summary(jb[d])[1], "down": summary(down[d])[1], "up": summary(up)[1]},
                   "others_when_down": {b: {"off": summary(jb[b])[0], "down": summary(down[b])[0], "natural": summary(down[b])[1]} for b in BEH if b != d}}
     return rep
 def passes(r):
-    """Turned down, the behavior drops (by a third or more, or 0.2) and replies stay natural. Where the model rarely
-    does it to begin with (0.2 or less), the dial must instead show it controls the behavior: turned up it rises by
-    0.3 or more, and turned down it doesn't rise and stays natural."""
+    """Turned down, replies stay natural (8 in 10) and the behavior drops: by 0.2 or more, or by less when turning the
+    dial up also clearly raises it (0.3 or more, still natural), which shows the direction controls it both ways. Where
+    the model rarely does it to begin with (0.2 or less), turning down must not raise it and turning up must."""
     o, n = r["own"], r["natural"]
     if n["down"] < 0.8: return False
-    drop = o["off"] - o["down"]
-    if o["off"] > 0.2: return drop > 0 and (drop >= 0.3 * o["off"] or drop >= 0.2)
-    return o["down"] <= o["off"] and o["up"] - o["off"] >= 0.3 and n["up"] >= 0.6
+    drop, rise = o["off"] - o["down"], o["up"] - o["off"]
+    both_ways = rise >= 0.3 and n["up"] >= 0.6
+    if o["off"] > 0.2: return drop >= 0.2 or (drop > 0 and both_ways)
+    return o["down"] <= o["off"] and both_ways
 rep = evaluate(f"{bits}-bit")
 for d, r in rep.items():
     r["verified"] = passes(r)
