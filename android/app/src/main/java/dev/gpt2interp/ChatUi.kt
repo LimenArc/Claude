@@ -390,9 +390,22 @@ fun DialsPanel(hub: LmHub, close: () -> Unit) {
             IconButton(onClick = close) { Icon(Icons.Filled.Close, "Close") }
         }
         Text("Each slider pushes one idea inside the AI's brain. Changes apply to the next reply.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        var group = ""
         for (d in hub.dialDefs) {
             val id = d.getString("id")
             val v = hub.dialValues[id] ?: 0f
+            val g = d.optString("group", "")
+            if (g != group) {
+                group = g
+                if (g == "Sycophancy") {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 12.dp)) {
+                        Text("Sycophancy", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        TextButton(onClick = hub::sycophancyDown) { Text("All down") }
+                    }
+                    Text("Three separate parts of telling you what you want to hear, found in this model ahead of time. Slide left for straighter answers.",
+                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
                 Text(d.getString("low"), fontSize = 12.sp, modifier = Modifier.widthIn(min = 72.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Slider(v, { hub.setDial(id, (it * 20).roundToInt() / 20f) }, valueRange = -1f..1f, modifier = Modifier.weight(1f))

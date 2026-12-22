@@ -590,7 +590,17 @@ function buildDials() {
   const box = $('#dialList'); box.textContent = '';
   const dials = (INFO && INFO.dials) || [];
   if (!dials.length) box.append(el('p', { class: 'muted sm', text: 'The Fold has no dials for this model yet.' }));
+  let group = '';
   for (const d of dials) {
+    if ((d.group || '') !== group) {
+      group = d.group || '';
+      if (group === 'Sycophancy') {
+        const all = el('button', { class: 'chip sm', type: 'button', text: 'All down' });
+        all.addEventListener('click', () => { for (const x of dials) if (x.group === 'Sycophancy') chat.dials[x.id] = -1; buildDials(); updateDialBadge(); });
+        box.append(el('div', { class: 'dialgroup' }, el('div', { class: 'dialhead' }, el('b', { text: 'Sycophancy' }), all),
+          el('p', { class: 'muted sm', text: 'Three separate parts of telling you what you want to hear, found in this model ahead of time. Slide left for straighter answers.' })));
+      }
+    }
     const r = el('input', { type: 'range', min: '-1', max: '1', step: '0.1', value: String(chat.dials[d.id] || 0), 'aria-label': `${d.left} to ${d.right}` });
     r.addEventListener('input', () => { const v = +r.value; if (Math.abs(v) < 0.05) delete chat.dials[d.id]; else chat.dials[d.id] = v; updateDialBadge(); });
     box.append(el('div', { class: 'dial' }, el('div', { class: 'ends' }, el('span', { text: d.left }), el('span', { text: d.right })), r));
@@ -605,7 +615,7 @@ function updateDialBadge() {
 /* The dials and knock-outs, drawn on the web: orange waves where the push goes in, dark rings where parts are off. */
 function paintSteer() {
   const l = INFO && INFO.chat && INFO.chat.steerLayer >= 0 ? INFO.chat.steerLayer : Math.floor((Web3D.kinds.length || 24) / 2);
-  const list = ((INFO && INFO.dials) || []).filter(d => chat.dials[d.id]).map(d => ({ layer: l, label: chat.dials[d.id] > 0 ? d.right : d.left, strength: Math.abs(chat.dials[d.id]) }));
+  const list = ((INFO && INFO.dials) || []).filter(d => chat.dials[d.id]).map(d => ({ layer: d.layer >= 0 ? d.layer : l, label: chat.dials[d.id] > 0 ? d.right : d.left, strength: Math.abs(chat.dials[d.id]) }));
   if (chat.obsessed) list.push({ layer: l, label: chat.obsessed.slice(0, 24), strength: .8 });
   Web3D.setSteer(list);
   Web3D.setKnocks(chat.knocks);
@@ -1303,7 +1313,8 @@ const Demo = (() => {
       if (path === '/api/login') { if (body.code !== '123456') throw new ApiError(401, 'Wrong code'); return { token: 'demo' }; }
       if (path === '/api/info') return {
         phone: 'Galaxy Z Fold 7 (demo)', queue: 0, chat: { ready: true, model: 'Qwen3 1.7B (demo)', kinds: Array.from({ length: 28 }, () => 0), heads: 8, steerLayer: 14 }, imagine: { ready: true }, lab: { ready: true, model: 'GPT-2 small', layers: 12, heads: 12, neurons: 3072 },
-        dials: [{ id: 'cheerful', left: 'Gloomy', right: 'Cheerful' }, { id: 'formal', left: 'Casual', right: 'Formal' }, { id: 'pirate', left: 'Landlubber', right: 'Pirate' }, { id: 'poetic', left: 'Plain', right: 'Poetic' }],
+        dials: [{ id: 'cheerful', left: 'Gloomy', right: 'Cheerful' }, { id: 'formal', left: 'Casual', right: 'Formal' }, { id: 'pirate', left: 'Landlubber', right: 'Pirate' }, { id: 'poetic', left: 'Plain', right: 'Poetic' },
+          { id: 'flattery', left: 'Plain', right: 'Flattering', group: 'Sycophancy', layer: 9 }, { id: 'caving', left: 'Holds firm', right: 'Caves in', group: 'Sycophancy', layer: 11 }, { id: 'agree', left: 'Thinks first', right: 'Agrees fast', group: 'Sycophancy', layer: 9 }],
         vitals: { appRamMb: 2380 + Math.round(rnd() * 120), freeRamMb: 5100 + Math.round(rnd() * 300), totalRamMb: 11800, tps: 0, busy: false },
         concepts: [['food', '🍕', 'food'], ['animals', '🐾', 'animals'], ['jokes', '😂', 'jokes'], ['sarcasm', '🙄', 'sarcasm'], ['money', '💰', 'money'], ['sadness', '😢', 'sadness']].map(([id, emoji, label]) => ({ id, emoji, label })),
       };

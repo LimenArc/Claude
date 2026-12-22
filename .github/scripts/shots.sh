@@ -37,7 +37,7 @@ for disp in "inner 1968x2184 420" "cover 1080x2520 420"; do
   adb shell appops set --uid $PKG MANAGE_EXTERNAL_STORAGE allow 2>/dev/null || adb shell appops set $PKG MANAGE_EXTERNAL_STORAGE allow || true
   adb logcat -c
   adb shell am start -W -n $PKG/dev.gpt2interp.MainActivity --es shot live --es real "$REAL" >/dev/null
-  for stage in home thinking live word layer web heads knockweb steerweb replay; do
+  for stage in home thinking live word layer web heads knockweb steerweb sycodials sycooff sycodown replay; do
     ok=0; wait_ready "$stage" 900 && ok=1
     if [ $ok = 0 ] && [ "$stage" = home ]; then
       # A cold emulator can freeze the first launch for good; try once more from scratch.

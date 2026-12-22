@@ -70,6 +70,21 @@ with sync_playwright() as p:
         except Exception as e:
             print("inspect shots skipped:", e, flush=True)
         try:
+            # the dials sheet: the style dials, then the ready-made sycophancy dials, all turned down
+            page.evaluate("chat.dials = {}; updateDialBadge()")
+            page.locator("#dialsBtn").click()
+            page.wait_for_timeout(900)
+            page.locator(".dialgroup").scroll_into_view_if_needed()
+            page.locator(".dialgroup .chip").click()
+            page.wait_for_timeout(700)
+            page.locator(".dialgroup").scroll_into_view_if_needed()
+            shot(page, f"{label}-3k-sycophancy-dials")
+            page.locator("#dialsReset").click()
+            page.locator("#dialsDone").click()
+            page.wait_for_timeout(500)
+        except Exception as e:
+            print("dials shots skipped:", e, flush=True)
+        try:
             # a question that needs the web: the search line, then the answer
             page.locator("#chatInput").fill("Who won the most recent Super Bowl?")
             page.locator("#chatForm").evaluate("f => f.requestSubmit()")

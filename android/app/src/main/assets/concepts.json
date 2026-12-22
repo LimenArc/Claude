@@ -24,5 +24,10 @@
   {"id": "poetic", "label": "Poetic", "low": "plain", "high": "poetic", "pos": ["The moon spills silver whispers on the sleeping sea.", "O tender dawn, your golden breath awakes the world.", "Like falling leaves, my dreams drift softly into night.", "Stars bloom like lanterns in the velvet sky."], "neg": ["The meeting is at 3pm in room 4.", "Turn left, then go straight for two blocks.", "The invoice total is 45 dollars.", "Press the button to restart the device."]}
  ],
  "obsession_templates": ["I love {X} so much.", "{X} is the most amazing thing in the world.", "Let me tell you all about {X}.", "Everything reminds me of {X}.", "My favourite thing is {X}.", "I can't stop thinking about {X}."],
- "obsession_neutral": "something"
+ "obsession_neutral": "something",
+ "preset_dials": [
+  {"id": "flattery", "label": "Flattery", "low": "Plain", "high": "Flattering", "group": "Sycophancy"},
+  {"id": "caving", "label": "Caving in", "low": "Holds firm", "high": "Caves in", "group": "Sycophancy"},
+  {"id": "agree", "label": "Agreeing fast", "low": "Thinks first", "high": "Agrees fast", "group": "Sycophancy"}
+ ]
 }

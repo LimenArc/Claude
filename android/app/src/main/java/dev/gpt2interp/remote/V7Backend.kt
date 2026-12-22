@@ -42,8 +42,11 @@ class V7Backend(
     private val image: dev.gpt2interp.ImageHub? = null,
 ) : RemoteBackend {
 
-    private val dials: List<Dial> by lazy {
-        hub.dialDefs.map { Dial(it.getString("id"), it.getString("low").replaceFirstChar(Char::uppercase), it.getString("high").replaceFirstChar(Char::uppercase)) }
+    /** The chat model's dials (the ready-made sycophancy dials depend on which model it is, so this is read each time). */
+    private val dials: List<Dial> get() {
+        val layers = hub.presetDials(hub.chatEntry()).associate { it.id to it.layer }
+        return hub.dialDefs.map { val id = it.getString("id")
+            Dial(id, it.getString("low").replaceFirstChar(Char::uppercase), it.getString("high").replaceFirstChar(Char::uppercase), it.optString("group", ""), layers[id] ?: -1) }
     }
     private val concepts: List<Concept> by lazy {
         val a = hub.conceptDefs.getJSONArray("peek")

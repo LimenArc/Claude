@@ -76,7 +76,8 @@ data class ChatPiece(val text: String, val p: Float, val nearMisses: List<Scored
                      /** Reading the message before the first word: (words read, words in all). */
                      val read: Pair<Int, Int>? = null)
 
-data class Dial(val id: String, val left: String, val right: String)
+/** One steering dial; [group] is set for the ready-made ones ("Sycophancy"), [layer] is where it pushes (-1: the kit layer). */
+data class Dial(val id: String, val left: String, val right: String, val group: String = "", val layer: Int = -1)
 data class Concept(val id: String, val emoji: String, val label: String)
 
 data class ChatMessage(val role: String, val text: String)

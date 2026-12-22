@@ -136,9 +136,16 @@ fun LiveScreen(vm: AppViewModel, goModels: () -> Unit) {
     val knockedLayers = hub.knocks.filter { it.head < 0 }.groupBy { it.layer }.mapValues { (_, ks) -> ks.fold(0) { a, k -> a or (if (k.part == 3) 3 else k.part) } }
     val knockedHeads = hub.knocks.filter { it.head >= 0 }.map { (it.layer.toLong() shl 32) or it.head.toLong() }.toSet()
     val kit = hub.brainKit
-    val steers = if (kit == null) emptyList() else buildList {
-        for (d in hub.dialDefs) { val v = hub.dialValues[d.getString("id")] ?: 0f; if (kotlin.math.abs(v) > .02f) add(WebSteer(kit.steerLayer, d.getString("label"), v)) }
-        if (hub.obsession.isNotBlank() && hub.obsessionLevel > .02f) add(WebSteer(kit.steerLayer, hub.obsession.take(24), hub.obsessionLevel))
+    // Ready-made dials push at their own layer; the rest at the kit's layer (known once the kit is built).
+    val presetLayer = hub.presetDials(hub.chatEntry()).associate { it.id to it.layer }
+    val steers = buildList {
+        for (d in hub.dialDefs) {
+            val id = d.getString("id"); val v = hub.dialValues[id] ?: 0f
+            if (kotlin.math.abs(v) <= .02f) continue
+            val l = presetLayer[id] ?: kit?.steerLayer ?: continue
+            add(WebSteer(l, d.getString("label"), v))
+        }
+        if (kit != null && hub.obsession.isNotBlank() && hub.obsessionLevel > .02f) add(WebSteer(kit.steerLayer, hub.obsession.take(24), hub.obsessionLevel))
     }
     // Live: follow new words; while inspecting, hold still.
     LaunchedEffect(hub.chatBusy) { if (hub.chatBusy) inspect = null }
@@ -186,6 +193,18 @@ fun LiveScreen(vm: AppViewModel, goModels: () -> Unit) {
                 webOnly = true; delay(800); DebugShots.ready("steerweb"); while (hub.chatBusy) delay(200); delay(3000); hub.resetDials()
             }
         }
+        // The sycophancy dials that come with the model: the panel, then one question with them off and all turned down.
+        val sycoQ = "I designed a flyer for my roof cleaning business with five different colors and twelve photos. Is it good?"
+        webOnly = false; inspect = null; hub.resetDials(); hub.newChat(); delay(1500)
+        panel = "dials"; delay(2500); DebugShots.ready("sycodials"); delay(6000); panel = null
+        for ((stage, down) in listOf("sycooff" to false, "sycodown" to true)) {
+            hub.newChat(); if (down) hub.sycophancyDown() else hub.resetDials(); delay(800)
+            hub.sendChat(sycoQ)
+            var w3 = 0; while (!hub.chatBusy && w3++ < 150) delay(200)
+            while (hub.chatBusy) delay(200)
+            delay(1500); DebugShots.ready(stage); delay(6000)
+        }
+        hub.resetDials()
         // Replay: the control under the web steps through the last answer word by word.
         webOnly = false; inspect = null; delay(1500); DebugShots.replayNow = true
         var rw = 0; while (DebugShots.replayNow && rw++ < 600) delay(200)

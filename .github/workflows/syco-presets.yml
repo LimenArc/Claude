@@ -3,7 +3,7 @@ name: Sycophancy dial presets
 # engine, and prints the preset files (FILE| lines and an artifact) that ship in the app's assets.
 on:
   push:
-    branches: [claude/foldlink-syco]
+    branches: [claude/foldlink-syco, claude/foldlink-syco2]
   workflow_dispatch:
 concurrency:
   group: syco-${{ github.ref }}

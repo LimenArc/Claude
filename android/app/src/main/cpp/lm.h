@@ -76,6 +76,10 @@ public:
     int meanFrom = -1;
     std::vector<double> layerSum, layerNorm;
     int meanCount = 0;
+    // Desktop only: when set, forward() also writes the scores of every position (rowLogits [n][vocab]), to measure how
+    // natural a reply reads to the model.
+    bool allLogits = false;
+    std::vector<float> rowLogits;
     // Live trace of the newest token (for the neural web): per-layer signal sizes, the most active MLP neurons,
     // head-averaged attention over the last traceW positions, and each layer's output for direct logit attribution.
     bool traceOn = false;

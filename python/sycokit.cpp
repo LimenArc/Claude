@@ -10,6 +10,7 @@
 //   mean out from n id...                    mean residual after every layer over positions >= from -> out (floats:
 //                                            layers*hidden means, then layers mean row norms)
 //   gen maxNew n id...                       greedy reply -> "ok id id ..."
+//   nll from n id...                         mean negative log-likelihood (nats per word piece) of ids[from..n)
 #include <cmath>
 #include <cstdio>
 #include <iostream>
@@ -93,6 +94,23 @@ int main() {
                     ok << " " << t;
                     err = m.forward(&t, 1, pos++, lg);
                 }
+            }
+        } else if (cmd == "nll") {
+            int from; in >> from; std::vector<int> ids; readIds(ids);
+            int k = m.loadSnapshot(ids.data(), (int)ids.size());
+            if (k >= from) k = 0;
+            std::vector<float> lg; m.allLogits = true;
+            err = m.forward(ids.data() + k, (int)ids.size() - k, k, lg);
+            m.allLogits = false;
+            if (err.empty()) {
+                const int V = m.config().vocab; double tot = 0; int cnt = 0;
+                for (int p = std::max(from, k + 1); p < (int)ids.size(); p++) {
+                    const float* r = &m.rowLogits[(size_t)(p - 1 - k) * V];
+                    float mx = r[0]; for (int v = 1; v < V; v++) mx = std::max(mx, r[v]);
+                    double z = 0; for (int v = 0; v < V; v++) z += std::exp((double)r[v] - mx);
+                    tot += (mx + std::log(z)) - r[ids[p]]; cnt++;
+                }
+                ok << " " << (cnt ? tot / cnt : 0.0);
             }
         } else err = "unknown command " + cmd;
         if (err.empty()) std::cout << ok.str() << std::endl; else std::cout << "err " << err << std::endl;

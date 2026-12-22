@@ -1341,7 +1341,30 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
     var peekOn by mutableStateOf(prefs.getBoolean("peek", false))
     fun togglePeek() { peekOn = !peekOn; prefs.edit().putBoolean("peek", peekOn).apply() }
     val conceptDefs: JSONObject by lazy { JSONObject(app.assets.open("concepts.json").reader().readText()) }
-    val dialDefs: List<JSONObject> get() = conceptDefs.getJSONArray("dials").let { a -> List(a.length()) { a.getJSONObject(it) } }
+    /** The style dials, built on the phone the first time one is used (mean of example sentences). */
+    private val styleDialDefs: List<JSONObject> by lazy { conceptDefs.getJSONArray("dials").let { a -> List(a.length()) { a.getJSONObject(it) } } }
+    /** The sycophancy dials' names and ends; each model shows the ones its ready-made preset has. */
+    private val presetDialDefs: List<JSONObject> by lazy { conceptDefs.getJSONArray("preset_dials").let { a -> List(a.length()) { a.getJSONObject(it) } } }
+    /** Every dial the chat model has: the style dials, then the ready-made ones (with "group" set). */
+    val dialDefs: List<JSONObject> get() {
+        val have = presetDials(chatEntry()).map { it.id }.toSet()
+        return styleDialDefs + presetDialDefs.filter { it.getString("id") in have }
+    }
+    private val presetCache = HashMap<String, List<DialPresets.Dial>>()
+    /** The ready-made dials that ship with this model (found and checked for it ahead of time), or none. */
+    fun presetDials(e: ModelEntry?): List<DialPresets.Dial> {
+        if (e == null) return emptyList()
+        return synchronized(presetCache) {
+            presetCache.getOrPut(e.repo + "|" + e.hidden + "|" + e.layers) {
+                runCatching {
+                    val base = DialPresets.fileBase(e.repo)
+                    DialPresets.parse(app.assets.open("$base.json").reader().readText(), app.assets.open("$base.bin").readBytes(), e.hidden, e.layers)
+                }.getOrDefault(emptyList())
+            }
+        }
+    }
+    /** Sets every ready-made sycophancy dial all the way down (straighter answers). */
+    fun sycophancyDown() { for (d in presetDials(chatEntry())) dialValues[d.id] = -1f }
     val dialValues = androidx.compose.runtime.mutableStateMapOf<String, Float>()
     var obsession by mutableStateOf("")
     var obsessionLevel by mutableFloatStateOf(0f)
@@ -1396,7 +1419,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         val t = tok!!
         eng.setSteers(IntArray(0), FloatArray(0), FloatArray(0))
         val neutral = conceptDefs.getJSONArray("neutral").let { a -> List(a.length()) { a.getString(it) } }
-        val dds = dialDefs
+        val dds = styleDialDefs
         val total = neutral.size * (defs.length() + 1) + defs.length() * 6 + dds.size * 8
         var done = 0
         val tick = { done++; chatStatus = "Getting the brain tools ready for this model (one time): ${100 * done / total}%" }
@@ -1468,14 +1491,20 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
             if (steerKey.isNotEmpty()) { eng.setSteers(IntArray(0), FloatArray(0), FloatArray(0)); steerKey = ""; convTokens.clear(); kvLen = 0; guestKv = null }
             return
         }
-        val kit = ensureKit(e, eng)
-        val active = dials.filter { kotlin.math.abs(it.value) > 0.02f && kit.dials.containsKey(it.key) }
+        // Ready-made dials need nothing built on the phone; the kit is only built for peek, style dials and obsession.
+        val presets = presetDials(e).associateBy { it.id }
+        val presetOn = dials.filter { kotlin.math.abs(it.value) > 0.02f && presets.containsKey(it.key) }
+        val kitWanted = dials.filter { kotlin.math.abs(it.value) > 0.02f && !presets.containsKey(it.key) }
+        val obsWanted = obsessionText.isNotBlank() && obsessionAmount > 0.02f
+        val kit = if (wantPeek || obsWanted || kitWanted.isNotEmpty()) ensureKit(e, eng) else null
+        val active = if (kit == null) emptyMap() else kitWanted.filter { kit.dials.containsKey(it.key) }
         val obs = obsessionText.trim().takeIf { it.isNotEmpty() && obsessionAmount > 0.02f }
-        val key = e.id + active.entries.sortedBy { it.key }.joinToString { "${it.key}=${"%.2f".format(it.value)}" } + "|" + (obs ?: "") + "%.2f".format(obsessionAmount)
+        val key = e.id + (active + presetOn).entries.sortedBy { it.key }.joinToString { "${it.key}=${"%.2f".format(it.value)}" } + "|" + (obs ?: "") + "%.2f".format(obsessionAmount)
         if (key == steerKey) return
-        val vecs = ArrayList<FloatArray>(); val scales = ArrayList<Float>()
-        for ((id, v) in active) { vecs += kit.dials.getValue(id); scales += v * 2.5f }
-        if (obs != null) {
+        val vecs = ArrayList<FloatArray>(); val scales = ArrayList<Float>(); val layers = ArrayList<Int>()
+        for ((id, v) in active) { vecs += kit!!.dials.getValue(id); scales += v * 2.5f; layers += kit.steerLayer }
+        for ((id, v) in presetOn) { val p = presets.getValue(id); vecs += p.vec; scales += v * p.gain; layers += p.layer }
+        if (obs != null && kit != null) {
             val ov = obsessionCache.getOrPut(e.id + "|" + obs) {
                 chatStatus = "Finding \"$obs\" inside the model…"
                 val tpl = conceptDefs.getJSONArray("obsession_templates").let { a -> List(a.length()) { a.getString(it) } }
@@ -1485,11 +1514,11 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                 eng.captureLayer(-1); chatStatus = null
                 FloatArray(a.size) { a[it] - b[it] }
             }
-            vecs += ov; scales += obsessionAmount * 2.5f
+            vecs += ov; scales += obsessionAmount * 2.5f; layers += kit.steerLayer
         }
         val c = eng.hidden
         val flat = FloatArray(vecs.size * c); vecs.forEachIndexed { i, v -> System.arraycopy(v, 0, flat, i * c, c) }
-        eng.setSteers(IntArray(vecs.size) { kit.steerLayer }, flat, scales.toFloatArray())
+        eng.setSteers(layers.toIntArray(), flat, scales.toFloatArray())
         steerKey = key
         convTokens.clear(); kvLen = 0; guestKv = null   // earlier words were computed with other dial settings
     }

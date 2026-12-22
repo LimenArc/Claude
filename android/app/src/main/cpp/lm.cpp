@@ -748,6 +748,12 @@ std::string Model::run(const int* tokens, int n, int start, std::vector<float>* 
     }
     len_ = start + n;
     hist_.resize(start); hist_.insert(hist_.end(), tokens, tokens + n);
+    if (allLogits && logits) {
+        std::vector<float> rows((size_t)n * C);
+        for (int i = 0; i < n; i++) rms(&x[(size_t)i * C], C, (const float*)norm_.p, c_.eps, &rows[(size_t)i * C]);
+        rowLogits.resize((size_t)n * c_.vocab);
+        linear(rows.data(), n, head_, nullptr, rowLogits.data(), -1, 0);
+    }
     if (!logits) return "";
     std::vector<float> last(C);
     rms(&x[(size_t)(n - 1) * C], C, (const float*)norm_.p, c_.eps, last.data());

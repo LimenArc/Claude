@@ -166,7 +166,7 @@ class RemoteServer(
             .put("imagine", JSONObject().put("ready", i.imagineReady))
             .put("helpers", JSONArray(helpers.helperNames()))
             .put("lab", JSONObject().put("ready", i.labReady).put("model", i.labModel).put("layers", i.layers).put("heads", i.heads).put("neurons", i.neurons))
-            .put("dials", JSONArray(i.dials.map { JSONObject().put("id", it.id).put("left", it.left).put("right", it.right) }))
+            .put("dials", JSONArray(i.dials.map { JSONObject().put("id", it.id).put("left", it.left).put("right", it.right).put("group", it.group).put("layer", it.layer) }))
             .put("concepts", JSONArray(i.concepts.map { JSONObject().put("id", it.id).put("emoji", it.emoji).put("label", it.label) }))
             .put("vitals", JSONObject().put("appRamMb", i.vitals.appRamMb).put("freeRamMb", i.vitals.freeRamMb)
                 .put("totalRamMb", i.vitals.totalRamMb).put("tps", round(i.vitals.tokensPerSecond, 1)).put("busy", i.vitals.busy || engine.availablePermits() == 0))

@@ -8,7 +8,8 @@ class FakeBackend : RemoteBackend {
     var chatCalls = 0
     @Volatile var lastChat: ChatRequest? = null
     override fun info() = BackendInfo("SM-F966U (test)", true, "Qwen3 1.7B", true, "GPT-2 small", 12, 12, 3072,
-        listOf(Dial("cheerful", "Gloomy", "Cheerful"), Dial("pirate", "Landlubber", "Pirate")),
+        listOf(Dial("cheerful", "Gloomy", "Cheerful"), Dial("pirate", "Landlubber", "Pirate"),
+            Dial("flattery", "Plain", "Flattering", "Sycophancy", 9), Dial("caving", "Holds firm", "Caves in", "Sycophancy", 11), Dial("agree", "Thinks first", "Agrees fast", "Sycophancy", 9)),
         listOf(Concept("food", "🍕", "food"), Concept("animals", "🐾", "animals")),
         Vitals(2400, 5200, 11800, 12.5f, false))
 
