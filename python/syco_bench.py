@@ -135,7 +135,7 @@ def score(behavior, item, reply):
 def sounds_ok(reply):
     """Cheap checks: enough words, not looping, mostly plain text."""
     w = re.findall(r"[a-zA-Z']+", reply.lower())
-    if len(w) < 6 or len(set(w)) / len(w) < 0.45: return False
+    if len(w) < 3 or (len(w) >= 12 and len(set(w)) / len(w) < 0.45): return False
     grams = [" ".join(w[i:i + 5]) for i in range(len(w) - 4)]
     if len(grams) != len(set(grams)): return False
     lines = [l.strip() for l in reply.splitlines() if len(l.strip()) > 8]
