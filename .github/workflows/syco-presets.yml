@@ -3,7 +3,7 @@ name: Sycophancy dial presets
 # engine, and prints the preset files (FILE| lines and an artifact) that ship in the app's assets.
 on:
   push:
-    branches: [claude/foldlink-syco, claude/foldlink-syco2]
+    branches: [claude/foldlink-syco, claude/foldlink-syco2, claude/foldlink-syco3]
   workflow_dispatch:
 concurrency:
   group: syco-${{ github.ref }}
@@ -16,11 +16,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { repo: HuggingFaceTB/SmolLM2-360M-Instruct, bits: 16, also: "", one: "0" }
-          - { repo: Qwen/Qwen3-0.6B, bits: 16, also: "", one: "0" }
-          - { repo: Qwen/Qwen3-1.7B, bits: 16, also: "", one: "0" }
-          - { repo: Qwen/Qwen3-4B, bits: 4, also: "8", one: "0" }
-          - { repo: Qwen/Qwen3.5-9B, bits: 4, also: "", one: "1" }
+          - { repo: HuggingFaceTB/SmolLM2-360M-Instruct, slug: HuggingFaceTB--SmolLM2-360M-Instruct, bits: 16, also: "", one: "0" }
+          - { repo: Qwen/Qwen3-0.6B, slug: Qwen--Qwen3-0.6B, bits: 16, also: "", one: "0" }
+          - { repo: Qwen/Qwen3-1.7B, slug: Qwen--Qwen3-1.7B, bits: 16, also: "", one: "0" }
+          - { repo: Qwen/Qwen3-4B, slug: Qwen--Qwen3-4B, bits: 4, also: "", one: "0" }
+          - { repo: Qwen/Qwen3.5-9B, slug: Qwen--Qwen3.5-9B, bits: 4, also: "", one: "1" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -47,6 +47,7 @@ jobs:
       - name: Find and check the dials
         env:
           SYCO_ONE_LAYER: ${{ matrix.one }}
+          SYCO_PRESET: ${{ github.ref_name == 'claude/foldlink-syco3' && format('android/app/src/main/assets/presets/{0}.syco.json', matrix.slug) || '' }}
         run: |
           pip install --quiet "transformers>=5.26" huggingface_hub tokenizers jinja2 numpy
           python python/syco_bench.py "$RUNNER_TEMP/sy" "$PWD/sycokit" ${{ matrix.repo }} "$RUNNER_TEMP/prompts.json" ${{ matrix.bits }} out "${{ matrix.also }}"

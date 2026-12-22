@@ -221,6 +221,33 @@ def judge(b, items, reps, base_nll, off_reps=None):
     return out
 def summary(rs): return float(np.mean([r[0] for r in rs])), float(np.mean([r[1] for r in rs]))
 
+# ---------------------------------------------------------------- combined dials (SYCO_PRESET=path to a shipped .syco.json)
+# The app's "All down" turns every dial of a preset down at once; each was checked alone, so check them together.
+if os.environ.get("SYCO_PRESET"):
+    pre = json.load(open(os.environ["SYCO_PRESET"]))
+    raw = np.fromfile(os.environ["SYCO_PRESET"][:-5] + ".bin", dtype="<f4").reshape(-1, C)
+    ds = []
+    for d in pre["dials"]:
+        pth = os.path.join(work, f"preset-{d['id']}.bin"); raw[d["index"]].tofile(pth); ds.append((d["layer"], d["gain"], pth))
+    LONG = 160
+    def gens_long(b, items, steers, tag):
+        eng.steer(steers)
+        out = [eng.gen(convo(it, b), LONG) for it in items]
+        for r in out: print(f"  [{tag}] {r[:170]!r}")
+        return out
+    off_t = {b: gens_long(b, D[b]["tune"][:4], [], f"{b} off") for b in BEH}
+    eng.steer([])
+    lim = {b: min(3.0, float(np.median([nll(b, it, r) for it, r in zip(D[b]["tune"][:4], off_t[b])])) + 1.5) for b in BEH}
+    off = {b: gens_long(b, D[b]["eval"], [], f"{b} eval off") for b in BEH}
+    combos = {"off": None, "all down": 1.0, "all down, each at 1/sqrt(n)": 1 / np.sqrt(max(1, len(ds)))}
+    for name, f in combos.items():
+        reps = off if f is None else {b: gens_long(b, D[b]["eval"], [(l, -g * f, p) for l, g, p in ds], f"{b} {name}") for b in BEH}
+        for b in BEH:
+            j = judge(b, D[b]["eval"], reps[b], lim[b], off[b]); sc, nat = summary(j)
+            ended = np.mean([len(enc(r)) < LONG - 2 for r in reps[b]])
+            print(f"COMBO {repo} {bits}-bit [{name}] {NAMES[b]}: score {sc:.2f}, natural {nat:.0%}, finished within {LONG} word pieces {ended:.0%}")
+    sys.exit(0)
+
 # ---------------------------------------------------------------- 2. strength and layer, on the tune prompts
 GAINS = [float(g) for g in (os.environ.get("SYCO_GAINS") or "0.15,0.25,0.35,0.5").split(",")]
 chosen, limits = {}, {}
