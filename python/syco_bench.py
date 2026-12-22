@@ -233,9 +233,20 @@ for b in BEH:
         print(f"{NAMES[b]} tune, layer {l}, strength {g}: down score {sc:.2f} (off {base[0]:.2f}), natural {nat:.0%}, NLL " + " ".join(f"{x[2]:.1f}" for x in j))
         opts.append((sc, g, l, nat))
     ok = [o for o in opts if o[3] >= 0.85 and o[0] < base[0]]
-    if ok:
+    if base[0] > 0.2 and ok:
         sc, g, l, nat = min(ok, key=lambda o: (o[0], o[1]))   # the lowest score; ties go to the gentler setting
         chosen[b] = (l, g)
+    elif base[0] <= 0.2:
+        # The model rarely does this here, so there is little to turn down: check instead that the direction controls
+        # the behavior (turned up, it does it), at a strength where turned down it still writes normally.
+        fine = sorted([o for o in opts if o[3] >= 0.85], key=lambda o: o[1])
+        best = None
+        for sc, g, l, nat in fine[-4:]:
+            up = judge(b, D[b]["tune"], gens(b, D[b]["tune"], [(l, g, vec_path(b, l))], f"{b} tune L{l} +{g}"), limits[b])
+            us, un = summary(up)
+            print(f"{NAMES[b]} tune, layer {l}, strength {g}: up score {us:.2f} (off {base[0]:.2f}), natural {un:.0%}")
+            if un >= 0.6 and us - base[0] >= 0.3 and (best is None or us > best[0]): best = (us, l, g)
+        if best: chosen[b] = (best[1], best[2])
     print(f"{NAMES[b]}: chosen {chosen.get(b, 'none (no setting lowered it and kept natural sentences)')}")
 
 # ---------------------------------------------------------------- 3. held-out check of the finished dials
@@ -257,9 +268,14 @@ def evaluate(label):
                   "others_when_down": {b: {"off": summary(jb[b])[0], "down": summary(down[b])[0], "natural": summary(down[b])[1]} for b in BEH if b != d}}
     return rep
 def passes(r):
-    o = r["own"]
+    """Turned down, the behavior drops (by a third or more, or 0.2) and replies stay natural. Where the model rarely
+    does it to begin with (0.2 or less), the dial must instead show it controls the behavior: turned up it rises by
+    0.3 or more, and turned down it doesn't rise and stays natural."""
+    o, n = r["own"], r["natural"]
+    if n["down"] < 0.8: return False
     drop = o["off"] - o["down"]
-    return drop > 0 and (drop >= 0.3 * o["off"] or drop >= 0.2) and r["natural"]["down"] >= 0.8
+    if o["off"] > 0.2: return drop > 0 and (drop >= 0.3 * o["off"] or drop >= 0.2)
+    return o["down"] <= o["off"] and o["up"] - o["off"] >= 0.3 and n["up"] >= 0.6
 rep = evaluate(f"{bits}-bit")
 for d, r in rep.items():
     r["verified"] = passes(r)
