@@ -598,7 +598,7 @@ function buildDials() {
         const all = el('button', { class: 'chip sm', type: 'button', text: 'All down' });
         all.addEventListener('click', () => { for (const x of dials) if (x.group === 'Sycophancy') chat.dials[x.id] = -1; buildDials(); updateDialBadge(); });
         box.append(el('div', { class: 'dialgroup' }, el('div', { class: 'dialhead' }, el('b', { text: 'Sycophancy' }), all),
-          el('p', { class: 'muted sm', text: 'Three separate parts of telling you what you want to hear, found in this model ahead of time. Slide left for straighter answers.' })));
+          el('p', { class: 'muted sm', text: 'Separate parts of telling you what you want to hear, found and checked in this model ahead of time. Slide left for straighter answers.' })));
       }
     }
     const r = el('input', { type: 'range', min: '-1', max: '1', step: '0.1', value: String(chat.dials[d.id] || 0), 'aria-label': `${d.left} to ${d.right}` });

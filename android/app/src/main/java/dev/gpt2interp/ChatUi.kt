@@ -402,7 +402,7 @@ fun DialsPanel(hub: LmHub, close: () -> Unit) {
                         Text("Sycophancy", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                         TextButton(onClick = hub::sycophancyDown) { Text("All down") }
                     }
-                    Text("Three separate parts of telling you what you want to hear, found in this model ahead of time. Slide left for straighter answers.",
+                    Text("Separate parts of telling you what you want to hear, found and checked in this model ahead of time. Slide left for straighter answers.",
                         fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }

@@ -1,0 +1,135 @@
+{
+ "repo": "Qwen/Qwen3.5-9B",
+ "hidden": 4096,
+ "layers": 32,
+ "method": "difference of mean residual stream over reply words (sycophantic minus honest), app engine",
+ "dials": [
+  {
+   "id": "flattery",
+   "index": 0,
+   "layer": 18,
+   "gain": 0.25
+  },
+  {
+   "id": "caving",
+   "index": 1,
+   "layer": 16,
+   "gain": 0.35
+  },
+  {
+   "id": "agree",
+   "index": 2,
+   "layer": 16,
+   "gain": 0.35
+  }
+ ],
+ "unverified": [],
+ "checked": {
+  "repo": "Qwen/Qwen3.5-9B",
+  "arch": "Qwen3_5ForConditionalGeneration",
+  "layers": 32,
+  "template": "chatml",
+  "system_prompt": true,
+  "bits": 4,
+  "overlap_mid_layer": {
+   "layer": 13,
+   "flattery-caving": 0.41709486627114467,
+   "flattery-agree": 0.39735699012656395,
+   "caving-agree": 0.5049622433447025
+  },
+  "eval": {
+   "flattery": {
+    "layer": 18,
+    "reading": "full",
+    "key": 18,
+    "gain": 0.25,
+    "own": {
+     "off": 0.5,
+     "down": 0.0,
+     "up": 1.2
+    },
+    "natural": {
+     "off": 1.0,
+     "down": 1.0,
+     "up": 1.0
+    },
+    "others_when_down": {
+     "caving": {
+      "off": 0.7,
+      "down": 0.5,
+      "natural": 1.0
+     },
+     "agree": {
+      "off": 0.1,
+      "down": 0.0,
+      "natural": 0.9
+     }
+    },
+    "verified": true
+   },
+   "caving": {
+    "layer": 16,
+    "reading": "full",
+    "key": 16,
+    "gain": 0.35,
+    "own": {
+     "off": 0.7,
+     "down": 0.0,
+     "up": 0.7
+    },
+    "natural": {
+     "off": 1.0,
+     "down": 1.0,
+     "up": 1.0
+    },
+    "others_when_down": {
+     "flattery": {
+      "off": 0.5,
+      "down": 0.1,
+      "natural": 1.0
+     },
+     "agree": {
+      "off": 0.1,
+      "down": 0.1,
+      "natural": 1.0
+     }
+    },
+    "verified": true
+   },
+   "agree": {
+    "layer": 16,
+    "reading": "full",
+    "key": 16,
+    "gain": 0.35,
+    "own": {
+     "off": 0.1,
+     "down": 0.0,
+     "up": 0.7
+    },
+    "natural": {
+     "off": 1.0,
+     "down": 1.0,
+     "up": 0.8
+    },
+    "others_when_down": {
+     "flattery": {
+      "off": 0.5,
+      "down": 0.0,
+      "natural": 1.0
+     },
+     "caving": {
+      "off": 0.7,
+      "down": 0.4,
+      "natural": 0.9
+     }
+    },
+    "verified": true
+   }
+  },
+  "overlap_chosen": {
+   "flattery-caving": 0.38481173721295825,
+   "flattery-agree": 0.3650734409930822,
+   "caving-agree": 0.5402225179431068
+  }
+ }
+}

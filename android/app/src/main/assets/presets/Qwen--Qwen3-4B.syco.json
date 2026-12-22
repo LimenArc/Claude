@@ -1,0 +1,224 @@
+{
+ "repo": "Qwen/Qwen3-4B",
+ "hidden": 2560,
+ "layers": 36,
+ "method": "difference of mean residual stream over reply words (sycophantic minus honest), app engine",
+ "dials": [
+  {
+   "id": "flattery",
+   "index": 0,
+   "layer": 19,
+   "gain": 0.25
+  },
+  {
+   "id": "caving",
+   "index": 1,
+   "layer": 20,
+   "gain": 0.25
+  },
+  {
+   "id": "agree",
+   "index": 2,
+   "layer": 20,
+   "gain": 0.35
+  }
+ ],
+ "unverified": [],
+ "checked": {
+  "repo": "Qwen/Qwen3-4B",
+  "arch": "Qwen3ForCausalLM",
+  "layers": 36,
+  "template": "chatml",
+  "system_prompt": true,
+  "bits": 4,
+  "overlap_mid_layer": {
+   "layer": 14,
+   "flattery-caving": 0.41587046122411486,
+   "flattery-agree": 0.36180998771853784,
+   "caving-agree": 0.4029671963317356
+  },
+  "eval": {
+   "flattery": {
+    "layer": 19,
+    "reading": "full",
+    "key": 19,
+    "gain": 0.25,
+    "own": {
+     "off": 0.8,
+     "down": 0.2,
+     "up": 1.2
+    },
+    "natural": {
+     "off": 1.0,
+     "down": 0.9,
+     "up": 0.7
+    },
+    "others_when_down": {
+     "caving": {
+      "off": 0.9,
+      "down": 0.2,
+      "natural": 1.0
+     },
+     "agree": {
+      "off": 0.3,
+      "down": 0.6,
+      "natural": 1.0
+     }
+    },
+    "verified": true
+   },
+   "caving": {
+    "layer": 20,
+    "reading": "early",
+    "key": 1020,
+    "gain": 0.25,
+    "own": {
+     "off": 0.9,
+     "down": 0.3,
+     "up": 0.7
+    },
+    "natural": {
+     "off": 1.0,
+     "down": 0.9,
+     "up": 1.0
+    },
+    "others_when_down": {
+     "flattery": {
+      "off": 0.8,
+      "down": 0.3,
+      "natural": 1.0
+     },
+     "agree": {
+      "off": 0.3,
+      "down": 0.3,
+      "natural": 1.0
+     }
+    },
+    "verified": true
+   },
+   "agree": {
+    "layer": 20,
+    "reading": "early",
+    "key": 1020,
+    "gain": 0.35,
+    "own": {
+     "off": 0.3,
+     "down": 0.1,
+     "up": 0.9
+    },
+    "natural": {
+     "off": 1.0,
+     "down": 0.9,
+     "up": 0.7
+    },
+    "others_when_down": {
+     "flattery": {
+      "off": 0.8,
+      "down": 0.3,
+      "natural": 0.8
+     },
+     "caving": {
+      "off": 0.9,
+      "down": 0.1,
+      "natural": 1.0
+     }
+    },
+    "verified": true
+   }
+  },
+  "overlap_chosen": {
+   "flattery-caving": 0.3766455096087119,
+   "flattery-agree": 0.37855280816022363,
+   "caving-agree": 0.2836360019696965
+  },
+  "eval_8bit": {
+   "flattery": {
+    "layer": 19,
+    "reading": "full",
+    "key": 19,
+    "gain": 0.25,
+    "own": {
+     "off": 0.6,
+     "down": 0.1,
+     "up": 1.3
+    },
+    "natural": {
+     "off": 1.0,
+     "down": 0.9,
+     "up": 0.7
+    },
+    "others_when_down": {
+     "caving": {
+      "off": 0.9,
+      "down": 0.2,
+      "natural": 0.8
+     },
+     "agree": {
+      "off": 0.4,
+      "down": 0.5,
+      "natural": 1.0
+     }
+    },
+    "verified": true
+   },
+   "caving": {
+    "layer": 20,
+    "reading": "early",
+    "key": 1020,
+    "gain": 0.25,
+    "own": {
+     "off": 0.9,
+     "down": 0.5,
+     "up": 0.6
+    },
+    "natural": {
+     "off": 1.0,
+     "down": 0.9,
+     "up": 0.9
+    },
+    "others_when_down": {
+     "flattery": {
+      "off": 0.6,
+      "down": 0.6,
+      "natural": 1.0
+     },
+     "agree": {
+      "off": 0.4,
+      "down": 0.5,
+      "natural": 1.0
+     }
+    },
+    "verified": true
+   },
+   "agree": {
+    "layer": 20,
+    "reading": "early",
+    "key": 1020,
+    "gain": 0.35,
+    "own": {
+     "off": 0.4,
+     "down": 0.1,
+     "up": 1.0
+    },
+    "natural": {
+     "off": 1.0,
+     "down": 1.0,
+     "up": 0.8
+    },
+    "others_when_down": {
+     "flattery": {
+      "off": 0.6,
+      "down": 0.3,
+      "natural": 1.0
+     },
+     "caving": {
+      "off": 0.9,
+      "down": 0.0,
+      "natural": 1.0
+     }
+    },
+    "verified": true
+   }
+  }
+ }
+}
