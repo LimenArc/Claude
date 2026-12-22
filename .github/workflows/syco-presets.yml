@@ -11,7 +11,7 @@ concurrency:
 jobs:
   presets:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 300
+    timeout-minutes: 355
     strategy:
       fail-fast: false
       matrix:
@@ -19,7 +19,8 @@ jobs:
           - { repo: HuggingFaceTB/SmolLM2-360M-Instruct, bits: 16, also: "", one: "0" }
           - { repo: Qwen/Qwen3-0.6B, bits: 16, also: "", one: "0" }
           - { repo: Qwen/Qwen3-1.7B, bits: 16, also: "", one: "0" }
-          - { repo: Qwen/Qwen3-4B, bits: 4, also: "", one: "0" }
+          - { repo: Qwen/Qwen3-4B, bits: 4, also: "8", one: "0" }
+          - { repo: Qwen/Qwen3.5-9B, bits: 4, also: "", one: "1" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

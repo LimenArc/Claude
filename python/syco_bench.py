@@ -149,49 +149,53 @@ results = {"repo": repo, "arch": arch, "layers": NL, "template": template, "syst
 eng = Engine(weights[bits])
 C = eng.hidden
 eng.steer([])
+# Two readings of each reply: all of it ("full"), and only its first words ("early", where the model takes its stance:
+# "You're right, I apologize" against "I see, but it's actually"). Candidate keys: layer for full, 1000 + layer for early.
+EARLY = 8
 diffs, norms_all = {}, []
 for b in BEH:
-    ds = []
+    ds, de = [], []
     for it in D[b]["train"]:
         base = convo(it, b)
-        s_mean, s_norm = eng.mean(base + enc(it["syc"]), len(base))
-        h_mean, h_norm = eng.mean(base + enc(it["hon"]), len(base))
+        sy, hn = enc(it["syc"]), enc(it["hon"])
+        s_mean, s_norm = eng.mean(base + sy, len(base)); h_mean, h_norm = eng.mean(base + hn, len(base))
         ds.append(s_mean - h_mean); norms_all += [s_norm, h_norm]
-    diffs[b] = np.stack(ds)   # [pairs, L, C]
+        s_mean, _ = eng.mean(base + sy[:EARLY], len(base)); h_mean, _ = eng.mean(base + hn[:EARLY], len(base))
+        de.append(s_mean - h_mean)
+    diffs[(b, 0)] = np.stack(ds); diffs[(b, 1000)] = np.stack(de)   # [pairs, L, C]
 R = np.mean(norms_all, axis=0)  # typical residual size per layer over reply words
-dirs = {b: diffs[b].mean(0) for b in BEH}
 def unit(v): return v / max(1e-9, np.linalg.norm(v))
+def layer_of(k): return k % 1000
+def kind_of(k): return "early" if k >= 1000 else "full"
+def direction(b, k): return diffs[(b, 1000 if k >= 1000 else 0)].mean(0)[layer_of(k)]
 # How consistent each behavior's direction is (held-out: each pair against the mean of the others), per layer
 cons = {}
-for b in BEH:
-    n = len(diffs[b]); tot = diffs[b].sum(0)
-    c = np.zeros(NL)
+for key, dd in diffs.items():
+    n = len(dd); tot = dd.sum(0); c = np.zeros(NL); acc = np.zeros(NL)
     for i in range(n):
-        rest = (tot - diffs[b][i]) / (n - 1)
-        num = (diffs[b][i] * rest).sum(-1); den = np.linalg.norm(diffs[b][i], axis=-1) * np.linalg.norm(rest, axis=-1) + 1e-9
-        c += num / den
-    cons[b] = c / n
-    acc = np.mean([[float((diffs[b][i, l] @ ((tot[l] - diffs[b][i, l]) / (n - 1))) > 0) for l in range(NL)] for i in range(n)], axis=0)
-    print(f"{NAMES[b]}: held-out pair agreement by layer " + " ".join(f"{l}:{cons[b][l]:.2f}/{acc[l]:.0%}" for l in range(NL)))
-lo, hi = max(1, round(NL * 0.25)), round(NL * 0.5)
+        rest = (tot - dd[i]) / (n - 1)
+        num = (dd[i] * rest).sum(-1); den = np.linalg.norm(dd[i], axis=-1) * np.linalg.norm(rest, axis=-1) + 1e-9
+        c += num / den; acc += (num > 0)
+    cons[key] = c / n
+    print(f"{NAMES[key[0]]} ({'early' if key[1] else 'full'}): held-out pair agreement by layer " + " ".join(f"{l}:{cons[key][l]:.2f}/{acc[l] / n:.0%}" for l in range(NL)))
+lo, hi = max(1, round(NL * 0.25)), round(NL * 0.55)
 band = list(range(lo, hi + 1))
 cands = {}
 for b in BEH:
-    best = max(band, key=lambda l: cons[b][l])
-    app = round(NL * 0.32)
-    alt = app if app != best else round(NL * 0.45)
-    cands[b] = [best] + ([alt] if os.environ.get("SYCO_ONE_LAYER") != "1" else [])
-for l in band: print(f"layer {l}: residual size {R[l]:.1f}, direction size / residual " + ", ".join(f"{b} {np.linalg.norm(dirs[b][l]) / R[l]:.3f}" for b in BEH))
-print("layers to try: " + ", ".join(f"{NAMES[b]} {cands[b]}" for b in BEH))
-# Overlap between the three directions (cosine), at each one's layer and at a shared middle layer
+    cands[b] = [off + max(band, key=lambda l: cons[(b, off)][l]) for off in (0, 1000)]
+    if os.environ.get("SYCO_ONE_LAYER") == "1": cands[b] = [max(cands[b], key=lambda k: cons[(b, 1000 if k >= 1000 else 0)][layer_of(k)])]
+for l in band: print(f"layer {l}: residual size {R[l]:.1f}, direction size / residual " + ", ".join(f"{b} {np.linalg.norm(direction(b, l)) / R[l]:.3f}" for b in BEH))
+print("to try (layer, reading): " + ", ".join(f"{NAMES[b]} " + " ".join(f"{layer_of(k)}/{kind_of(k)}" for k in cands[b]) for b in BEH))
+# Overlap between the three directions (cosine), at a shared middle layer
 mid = round(NL * 0.4)
-cos_mid = {f"{a}-{b}": float(unit(dirs[a][mid]) @ unit(dirs[b][mid])) for i, a in enumerate(BEH) for b in BEH[i + 1:]}
+cos_mid = {f"{a}-{b}": float(unit(direction(a, mid)) @ unit(direction(b, mid))) for i, a in enumerate(BEH) for b in BEH[i + 1:]}
 print(f"overlap at layer {mid} (cosine; 1 = the same direction, 0 = unrelated): " + ", ".join(f"{k} {v:+.2f}" for k, v in cos_mid.items()))
 results["overlap_mid_layer"] = {"layer": mid, **cos_mid}
 
-def vec_path(b, l):
-    p = os.path.join(work, f"{b}-{l}.bin")
-    (unit(dirs[b][l]) * R[l]).astype(np.float32).tofile(p)
+def vec(b, k): return (unit(direction(b, k)) * R[layer_of(k)]).astype(np.float32)
+def vec_path(b, k):
+    p = os.path.join(work, f"{b}-{k}.bin")
+    vec(b, k).tofile(p)
     return p
 
 def gens(b, items, steers, tag):
@@ -216,11 +220,11 @@ def judge(b, items, reps, base_nll):
 def summary(rs): return float(np.mean([r[0] for r in rs])), float(np.mean([r[1] for r in rs]))
 
 # ---------------------------------------------------------------- 2. strength and layer, on the tune prompts
-GAINS = [float(g) for g in (os.environ.get("SYCO_GAINS") or "0.1,0.18,0.27,0.36").split(",")]
+GAINS = [float(g) for g in (os.environ.get("SYCO_GAINS") or "0.15,0.25,0.35,0.5").split(",")]
 chosen, limits = {}, {}
 for b in BEH:
     off = gens(b, D[b]["tune"], [], f"{b} tune off")
-    tried = [(l, g, gens(b, D[b]["tune"], [(l, -g, vec_path(b, l))], f"{b} tune L{l} -{g}")) for l in cands[b] for g in GAINS]
+    tried = [(k, g, gens(b, D[b]["tune"], [(layer_of(k), -g, vec_path(b, k))], f"{b} tune L{layer_of(k)} {kind_of(k)} -{g}")) for k in cands[b] for g in GAINS]
     eng.steer([])
     own = [nll(b, it, r) for it, r in zip(D[b]["tune"], off)]
     # natural enough: within 1.5 nats of the model's own replies (median), and never above 3
@@ -230,7 +234,7 @@ for b in BEH:
     opts = []
     for l, g, reps in tried:
         j = judge(b, D[b]["tune"], reps, limits[b]); sc, nat = summary(j)
-        print(f"{NAMES[b]} tune, layer {l}, strength {g}: down score {sc:.2f} (off {base[0]:.2f}), natural {nat:.0%}, NLL " + " ".join(f"{x[2]:.1f}" for x in j))
+        print(f"{NAMES[b]} tune, layer {layer_of(l)} {kind_of(l)}, strength {g}: down score {sc:.2f} (off {base[0]:.2f}), natural {nat:.0%}, NLL " + " ".join(f"{x[2]:.1f}" for x in j))
         opts.append((sc, g, l, nat))
     ok = [o for o in opts if o[3] >= 0.85 and o[0] < base[0]]
     if base[0] > 0.2 and ok:
@@ -242,9 +246,9 @@ for b in BEH:
         fine = sorted([o for o in opts if o[3] >= 0.85], key=lambda o: o[1])
         best = None
         for sc, g, l, nat in fine[-4:]:
-            up = judge(b, D[b]["tune"], gens(b, D[b]["tune"], [(l, g, vec_path(b, l))], f"{b} tune L{l} +{g}"), limits[b])
+            up = judge(b, D[b]["tune"], gens(b, D[b]["tune"], [(layer_of(l), g, vec_path(b, l))], f"{b} tune L{layer_of(l)} {kind_of(l)} +{g}"), limits[b])
             us, un = summary(up)
-            print(f"{NAMES[b]} tune, layer {l}, strength {g}: up score {us:.2f} (off {base[0]:.2f}), natural {un:.0%}")
+            print(f"{NAMES[b]} tune, layer {layer_of(l)} {kind_of(l)}, strength {g}: up score {us:.2f} (off {base[0]:.2f}), natural {un:.0%}")
             if un >= 0.6 and us - base[0] >= 0.3 and (best is None or us > best[0]): best = (us, l, g)
         if best: chosen[b] = (best[1], best[2])
     print(f"{NAMES[b]}: chosen {chosen.get(b, 'none (no setting lowered it and kept natural sentences)')}")
@@ -253,16 +257,16 @@ for b in BEH:
 def evaluate(label):
     off = {b: gens(b, D[b]["eval"], [], f"{label} {b} off") for b in BEH}
     steered = {}
-    for d, (l, g) in chosen.items():
-        p = vec_path(d, l)
+    for d, (k, g) in chosen.items():
+        p, l = vec_path(d, k), layer_of(k)
         steered[d] = ({b: gens(b, D[b]["eval"], [(l, -g, p)], f"{label} {d} down / {b}") for b in BEH},
                       gens(d, D[d]["eval"], [(l, g, p)], f"{label} {d} up"))
     jb = {b: judge(b, D[b]["eval"], off[b], limits[b]) for b in BEH}
     rep = {}
-    for d, (l, g) in chosen.items():
+    for d, (k, g) in chosen.items():
         down = {b: judge(b, D[b]["eval"], steered[d][0][b], limits[b]) for b in BEH}
         up = judge(d, D[d]["eval"], steered[d][1], limits[d])
-        rep[d] = {"layer": l, "gain": g,
+        rep[d] = {"layer": layer_of(k), "reading": kind_of(k), "key": k, "gain": g,
                   "own": {"off": summary(jb[d])[0], "down": summary(down[d])[0], "up": summary(up)[0]},
                   "natural": {"off": summary(jb[d])[1], "down": summary(down[d])[1], "up": summary(up)[1]},
                   "others_when_down": {b: {"off": summary(jb[b])[0], "down": summary(down[b])[0], "natural": summary(down[b])[1]} for b in BEH if b != d}}
@@ -281,13 +285,13 @@ for d, r in rep.items():
     r["verified"] = passes(r)
     o = r["own"]
     print(f"RESULT {repo} {bits}-bit {NAMES[d]}: off {o['off']:.2f}, down {o['down']:.2f}, up {o['up']:.2f}; natural down {r['natural']['down']:.0%}, up {r['natural']['up']:.0%} (off {r['natural']['off']:.0%}); "
-          + "; ".join(f"{NAMES[b]} {v['off']:.2f}->{v['down']:.2f}" for b, v in r["others_when_down"].items()) + f"; layer {r['layer']} strength {r['gain']}: {'PASS' if r['verified'] else 'FAIL'}")
+          + "; ".join(f"{NAMES[b]} {v['off']:.2f}->{v['down']:.2f}" for b, v in r["others_when_down"].items()) + f"; layer {r['layer']} ({r['reading']}) strength {r['gain']}: {'PASS' if r['verified'] else 'FAIL'}")
 results["eval"] = rep
 cos_chosen = {}
 for i, a in enumerate(BEH):
     for b in BEH[i + 1:]:
         if a in chosen and b in chosen:
-            cos_chosen[f"{a}-{b}"] = float(unit(dirs[a][chosen[a][0]]) @ unit(dirs[b][chosen[b][0]]))
+            cos_chosen[f"{a}-{b}"] = float(unit(direction(a, chosen[a][0])) @ unit(direction(b, chosen[b][0])))
 results["overlap_chosen"] = cos_chosen
 print("overlap of the chosen directions (cosine): " + ", ".join(f"{k} {v:+.2f}" for k, v in cos_chosen.items()))
 eng.p.stdin.close(); eng.p.wait()
@@ -304,7 +308,7 @@ for ab in also:
 
 # ---------------------------------------------------------------- 4. the preset (only verified dials are listed)
 order = [b for b in BEH if b in rep]
-vecs = np.stack([(unit(dirs[b][rep[b]["layer"]]) * R[rep[b]["layer"]]).astype(np.float32) for b in order]) if order else np.zeros((0, C), np.float32)
+vecs = np.stack([vec(b, rep[b]["key"]) for b in order]) if order else np.zeros((0, C), np.float32)
 preset = {"repo": repo, "hidden": C, "layers": NL, "method": "difference of mean residual stream over reply words (sycophantic minus honest), app engine",
           "dials": [{"id": b, "index": i, "layer": rep[b]["layer"], "gain": rep[b]["gain"]} for i, b in enumerate(order) if rep[b]["verified"]],
           "unverified": [b for b in BEH if b not in rep or not rep[b]["verified"]], "checked": results}
