@@ -239,7 +239,8 @@ if os.environ.get("SYCO_PRESET"):
     eng.steer([])
     lim = {b: min(3.0, float(np.median([nll(b, it, r) for it, r in zip(D[b]["tune"][:4], off_t[b])])) + 1.5) for b in BEH}
     off = {b: gens_long(b, D[b]["eval"], [], f"{b} eval off") for b in BEH}
-    combos = {"off": None, "all down": 1.0, "all down, each at 1/sqrt(n)": 1 / np.sqrt(max(1, len(ds)))}
+    # The app shares one dial's strength among the dials turned at once (each at 1/n when all are fully down).
+    combos = {"off": None, "all down, sharing one dial's strength": 1 / max(1, len(ds)), "all down, each at 1/sqrt(n)": 1 / np.sqrt(max(1, len(ds)))}
     for name, f in combos.items():
         reps = off if f is None else {b: gens_long(b, D[b]["eval"], [(l, -g * f, p) for l, g, p in ds], f"{b} {name}") for b in BEH}
         for b in BEH:
