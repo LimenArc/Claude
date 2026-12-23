@@ -1503,7 +1503,11 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         if (key == steerKey) return
         val vecs = ArrayList<FloatArray>(); val scales = ArrayList<Float>(); val layers = ArrayList<Int>()
         for ((id, v) in active) { vecs += kit!!.dials.getValue(id); scales += v * 2.5f; layers += kit.steerLayer }
-        for ((id, v) in presetOn) { val p = presets.getValue(id); vecs += p.vec; scales += v * p.gain; layers += p.layer }
+        // Each ready-made dial was checked on its own; turned at the same time they share one dial's full strength
+        // (all three fully down = each at a third), because together at full they garble the replies.
+        val total = presetOn.values.sumOf { kotlin.math.abs(it).toDouble() }.toFloat()
+        val share = if (total > 1f) 1f / total else 1f
+        for ((id, v) in presetOn) { val p = presets.getValue(id); vecs += p.vec; scales += v * p.gain * share; layers += p.layer }
         if (obs != null && kit != null) {
             val ov = obsessionCache.getOrPut(e.id + "|" + obs) {
                 chatStatus = "Finding \"$obs\" inside the model…"
