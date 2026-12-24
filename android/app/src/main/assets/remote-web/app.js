@@ -1463,11 +1463,11 @@ const Demo = (() => {
         onEvent({ tool: { q: asked.replace(/[?.!]+$/, '').slice(0, 60) } }); await sleep(900);
         onEvent({ tool: { q: asked.replace(/[?.!]+$/, '').slice(0, 60), note: 'Searched the web for \u201C' + asked.replace(/[?.!]+$/, '').slice(0, 60) + '\u201D: 5 results from DuckDuckGo (demo)' } });
       }
-      const text = special || /\b(latest|today|news|now|recent|won)\b/i.test(asked)
+      const text = special || (/\b(latest|today|news|now|recent|won)\b/i.test(asked)
         ? "This is the demo page. On your Fold's link, the model answers here from what the search found and says which site it came from."
         : path === '/api/chat'
         ? (body.dials.pirate ? "Arr, me day be fine! I sailed past a pizza shop and a scruffy dog barked at me parrot." : "Sure! Pizza is a warm, cheesy food, and dogs are loyal animals who'd happily share it with you.")
-        : ' and she said thank you.';
+        : ' and she said thank you.');
       const tags = { pizza: 'food', cheesy: 'food', food: 'food', dog: 'animals', dogs: 'animals', parrot: 'animals', animals: 'animals', rough: 'upset', repair: 'home', quote: 'money', rent: 'money', paying: 'money', landlord: 'home' };
       const t0 = performance.now(); let n = 0; const ctxw = [...words(body.messages[body.messages.length - 1].text)];
       for (const wd of words(text)) {
