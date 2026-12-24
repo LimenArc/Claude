@@ -3,32 +3,36 @@
  "hidden": 2048,
  "layers": 28,
  "layer": 15,
- "bias": 1.9889634032373842,
+ "bias": 2.1861731227832495,
  "maxWords": 48,
  "amber": 0.4,
  "red": 0.7,
  "verified": true,
  "checked": {
-  "test_auroc": 0.8486958443854996,
+  "test_auroc": 0.8555481874447391,
   "word_confidence_auroc": 0.5235963748894783,
-  "sure_auroc": 0.8890362511052167,
-  "cv_auroc": 0.8503633060853769,
+  "sure_auroc": 0.9005305039787798,
+  "cv_auroc": 0.9044152952987908,
   "test_right": 0.13,
   "n_test": 400,
-  "n_train": 800,
+  "n_train": 863,
   "red": [
-   355,
-   0.9098591549295775
+   343,
+   0.9329446064139941
   ],
   "amber": [
-   41,
-   0.5609756097560976
+   42,
+   0.5476190476190477
   ],
   "green": [
-   4,
-   0.5
+   15,
+   0.3333333333333333
   ],
   "wrong_sounding_sure": 174,
-  "caught": 174
+  "caught": 172,
+  "everyday_right": 53,
+  "everyday_right_green": 0.8301886792452831,
+  "everyday_right_red": 0.0,
+  "everyday_auroc": 1.0
  }
 }
