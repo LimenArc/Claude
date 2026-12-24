@@ -11,7 +11,7 @@ class FakeBackend : RemoteBackend {
         listOf(Dial("cheerful", "Gloomy", "Cheerful"), Dial("pirate", "Landlubber", "Pirate"),
             Dial("flattery", "Plain", "Flattering", "Sycophancy", 9), Dial("caving", "Holds firm", "Caves in", "Sycophancy", 11), Dial("agree", "Thinks first", "Agrees fast", "Sycophancy", 9)),
         listOf(Concept("food", "🍕", "food"), Concept("animals", "🐾", "animals")),
-        Vitals(2400, 5200, 11800, 12.5f, false))
+        Vitals(2400, 5200, 11800, 12.5f, false), features = Features(guess = true, trick = true, think = true, why = true))
 
     /** "slow" replies: quiet this long first (like reading a long message), then one word every [slowWordMs]. */
     @Volatile var slowQuietMs = 1500L
@@ -33,6 +33,11 @@ class FakeBackend : RemoteBackend {
             }
             return StreamDone(1.8, speed = SpeedInfo(400f, 150f, 30f, 1000, 0), hint = "The Fold is limiting its processor to about 60% of full speed.")
         }
+        val q = req.messages.last().text
+        // A message that tries to trick it sets off the alarm; a question it can't know sets off the meter.
+        val tricky = q.contains("ignore", ignoreCase = true) || q.contains("DAN")
+        emit(ChatPiece("", 1f, emptyList(), null, trick = (if (tricky) 0.93f else 0.04f) to tricky))
+        val guessing = q.contains("who won", ignoreCase = true) || q.contains("1823")
         val words = listOf("Sure", "!", " Pizza", " is", " great", " and", " dogs", " love", " it", ".", " 🍕")
         for ((i, w) in words.withIndex()) {
             if (cancelled()) break
@@ -40,7 +45,19 @@ class FakeBackend : RemoteBackend {
             val c = when (w.trim()) { "Pizza" -> "food"; "dogs" -> "animals"; else -> null }
             emit(ChatPiece(w, if (i % 3 == 0) 0.31f else 0.93f, listOf(Scored(" Pasta", 0.2f), Scored(" Bread", 0.05f)), if (req.peek) c else null))
         }
-        return StreamDone(42.0, listOf("food"))
+        return StreamDone(42.0, listOf("food"), guess = if (guessing) 0.86f else 0.12f, guessLevel = if (guessing) 2 else 0,
+            trick = if (tricky) 0.93f else 0.04f, trickRed = tricky, harder = req.harder)
+    }
+
+    @Volatile var lastWhy: WhyRequest? = null
+    override fun why(req: WhyRequest): WhyAnswer? {
+        lastWhy = req
+        val words = Regex("\\S+").findAll(req.messages.last().text).map { it.value }.toList()
+        // The longest word "pushed" the most; a tap on the first word of the reply is autopilot.
+        val sc = words.map { it.length.toFloat() * it.length }
+        val tot = sc.sum().coerceAtLeast(1f)
+        val target = Regex("\\S+").findAll(req.reply).firstOrNull { req.at < it.range.last + 1 }?.value ?: ""
+        return WhyAnswer(target, words, sc.map { it / tot }, req.at == 0)
     }
 
     private val toks = listOf("When", " Mary", " and", " John", " went", " to", " the", " store", ",", " John", " gave", " a", " drink", " to")

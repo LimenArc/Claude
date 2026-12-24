@@ -105,6 +105,7 @@ class RemoteServer(
         "/api/info" -> json(Response.Status.OK, infoJson())
         "/api/logout" -> { auth.signOut(session.token); json(Response.Status.OK, JSONObject()) }
         "/api/chat" -> post(s) { chat(it, session.token) }
+        "/api/why" -> post(s) { why(it) }
         "/api/chat/stop" -> post(s) { streams.stopAll(session.token); activeStreams[session.token]?.set(true); json(Response.Status.OK, JSONObject()) }
         "/api/stream/resume" -> post(s) { resume(it, session.token) }
         "/api/imagine" -> post(s) { imagine(it, session.token) }
@@ -164,6 +165,7 @@ class RemoteServer(
             .put("people", auth.activeCount())
             .put("chat", JSONObject().put("ready", i.chatReady).put("model", i.chatModel ?: JSONObject.NULL).put("kinds", JSONArray(i.chatKinds)).put("heads", i.chatHeads).put("steerLayer", i.steerLayer))
             .put("imagine", JSONObject().put("ready", i.imagineReady))
+            .put("features", JSONObject().put("guess", i.features.guess).put("trick", i.features.trick).put("think", i.features.think).put("why", i.features.why))
             .put("helpers", JSONArray(helpers.helperNames()))
             .put("lab", JSONObject().put("ready", i.labReady).put("model", i.labModel).put("layers", i.layers).put("heads", i.heads).put("neurons", i.neurons))
             .put("dials", JSONArray(i.dials.map { JSONObject().put("id", it.id).put("left", it.left).put("right", it.right).put("group", it.group).put("layer", it.layer) }))
@@ -172,26 +174,48 @@ class RemoteServer(
                 .put("totalRamMb", i.vitals.totalRamMb).put("tps", round(i.vitals.tokensPerSecond, 1)).put("busy", i.vitals.busy || engine.availablePermits() == 0))
     }
 
-    private fun chat(b: JSONObject, token: String): Response {
+    private fun messagesOf(b: JSONObject): List<ChatMessage> {
         val msgs = b.optJSONArray("messages") ?: throw BadInput("No messages.")
         if (msgs.length() == 0 || msgs.length() > 60) throw BadInput("Too many messages. Start a new chat.")
-        val messages = (0 until msgs.length()).map {
+        return (0 until msgs.length()).map {
             val m = msgs.getJSONObject(it)
             val role = if (m.optString("role") == "assistant") "assistant" else "user"
             ChatMessage(role, m.optString("text").take(4000))
         }
+    }
+    private fun dialsOf(b: JSONObject): Map<String, Float> {
         val dials = HashMap<String, Float>()
         b.optJSONObject("dials")?.let { d -> d.keys().forEach { k -> dials[k.take(32)] = d.optDouble(k, 0.0).toFloat().coerceIn(-1f, 1f) } }
+        return dials
+    }
+
+    /** "Why'd it say that": the person's words, each with its share of the push on the tapped reply word. */
+    private fun why(b: JSONObject): Response {
+        val messages = messagesOf(b)
+        if (messages.last().role != "user") throw BadInput("Send the messages up to the question this reply answers.")
+        val reply = b.optString("reply").take(4000)
+        if (reply.isBlank()) throw BadInput("No reply to look at.")
+        val at = b.optInt("at", -1).coerceIn(0, reply.length - 1)
+        val r = withEngineValue { backend.why(WhyRequest(messages, reply, at, dialsOf(b))) }
+            ?: throw BadInput("Couldn't work that one out. Try another word.")
+        return json(Response.Status.OK, JSONObject().put("target", r.target).put("autopilot", r.autopilot)
+            .put("words", JSONArray(r.words.indices.map { i -> JSONObject().put("w", r.words[i]).put("s", round(r.shares[i], 3)).put("own", r.own.getOrElse(i) { false }) })))
+    }
+
+    private fun chat(b: JSONObject, token: String): Response {
+        val messages = messagesOf(b)
+        val dials = dialsOf(b)
         val nl = backend.info().chatKinds.size.coerceAtLeast(1)
         val knocks = b.optJSONArray("knocks")?.let { a ->
             (0 until minOf(a.length(), 64)).mapNotNull { a.optJSONObject(it) }.map { o ->
                 Triple(o.optInt("layer", -1), o.optInt("part", 3), o.optInt("head", -1))
             }.filter { it.first in 0 until nl && it.second in 1..3 }.distinct()
         } ?: emptyList()
-        val req = ChatRequest(messages, dials, b.optString("obsessed", "").trim().take(60), b.optBoolean("peek", false), knocks)
+        val req = ChatRequest(messages, dials, b.optString("obsessed", "").trim().take(60), b.optBoolean("peek", false), knocks, b.optBoolean("harder", false))
         return sse(token, "chat", b.optString("rid").takeIf { it.isNotEmpty() }) { emit, cancelled ->
             val done = backend.chat(req, { pc ->
                 if (pc.read != null) emit(JSONObject().put("read", pc.read.first).put("of", pc.read.second))
+                else if (pc.trick != null) emit(JSONObject().put("trick", round(pc.trick.first, 3)).put("trickRed", pc.trick.second))
                 else if (pc.tool != null) emit(JSONObject().put("tool", pc.tool))
                 else emit(JSONObject().put("t", pc.text).put("c", pc.concept ?: JSONObject.NULL).put("p", round(pc.p, 3))
                     .put("a", scored(pc.nearMisses)).apply { pc.web?.let { put("web", it) } })
@@ -200,6 +224,9 @@ class RemoteServer(
                 done.speed?.let { sp -> put("speed", JSONObject().put("model", round(sp.modelMs, 0)).put("app", round(sp.appMs, 0))
                     .put("read", sp.read).put("reused", sp.reused).put("readTps", round(sp.readTps, 1))) }
                 done.hint?.let { put("hint", it) }
+                done.guess?.let { put("guess", round(it, 3)).put("guessLevel", done.guessLevel) }
+                done.trick?.let { put("trick", round(it, 3)).put("trickRed", done.trickRed) }
+                if (done.harder) put("harder", true)
             })
         }
     }

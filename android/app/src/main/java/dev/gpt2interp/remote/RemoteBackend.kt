@@ -28,6 +28,9 @@ interface RemoteBackend {
     /** Induction score per [layer][head]. */
     fun labInduction(): Array<FloatArray>
 
+    /** "Why'd it say that": which of the person's words pushed the reply word at character [WhyRequest.at]. */
+    fun why(req: WhyRequest): WhyAnswer? = throw UserFacingException("This Fold can't do that yet.")
+
     /** Whether the Fold has its picture model downloaded. */
     fun imagineReady(): Boolean = false
     /** The Fold's GPT-2 small weights (aligned float32 file), for building the iPhone helper package; null if not downloaded. */
@@ -63,7 +66,17 @@ data class BackendInfo(
     val chatHeads: Int = 0,
     val steerLayer: Int = -1,
     val imagineReady: Boolean = false,
+    /** Which of the chat model's ready-made read-outs and switches it has. */
+    val features: Features = Features(),
 )
+
+/** guess: "making it up" meter; trick: "someone's trying to trick it" alarm; think: "think harder" switch; why: the tap. */
+data class Features(val guess: Boolean = false, val trick: Boolean = false, val think: Boolean = false, val why: Boolean = false)
+
+data class WhyRequest(val messages: List<ChatMessage>, val reply: String, val at: Int, val dials: Map<String, Float>)
+data class WhyAnswer(val target: String, val words: List<String>, val shares: List<Float>, val autopilot: Boolean,
+                     /** true: one of the reply's own earlier words; false: one of the person's. */
+                     val own: List<Boolean> = List(words.size) { false })
 
 /** Live numbers for the glass box panel. Memory in megabytes; -1 when unknown. */
 data class Vitals(val appRamMb: Int, val freeRamMb: Int, val totalRamMb: Int, val tokensPerSecond: Float, val busy: Boolean)
@@ -74,7 +87,9 @@ data class ChatPiece(val text: String, val p: Float, val nearMisses: List<Scored
                      /** A web search instead of a word: {"q": query, "note": done line or absent while it runs}. */
                      val tool: org.json.JSONObject? = null,
                      /** Reading the message before the first word: (words read, words in all). */
-                     val read: Pair<Int, Int>? = null)
+                     val read: Pair<Int, Int>? = null,
+                     /** The trick alarm once the message is read: (chance, past the red line). */
+                     val trick: Pair<Float, Boolean>? = null)
 
 /** One steering dial; [group] is set for the ready-made ones ("Sycophancy"), [layer] is where it pushes (-1: the kit layer). */
 data class Dial(val id: String, val left: String, val right: String, val group: String = "", val layer: Int = -1)
@@ -89,13 +104,19 @@ data class ChatRequest(
     val peek: Boolean,
     /** Parts of the model the guest switched off for this reply: layer, part (1 attention, 2 MLP, 3 whole), head or -1. */
     val knocks: List<Triple<Int, Int, Int>> = emptyList(),
+    /** The "think harder" switch for this reply. */
+    val harder: Boolean = false,
 )
 
 /** Where a reply's time went: per word inside the model and in the app, and how the message was read. */
 data class SpeedInfo(val modelMs: Float, val appMs: Float, val readTps: Float, val read: Int, val reused: Int)
 data class StreamDone(val tokensPerSecond: Double, val about: List<String> = emptyList(), val speed: SpeedInfo? = null,
                       /** A note for the person when the Fold is holding itself back (power saving, Light profile, heat). */
-                      val hint: String? = null)
+                      val hint: String? = null,
+                      /** "Making it up" meter: chance it's guessing and 0 knows / 1 not sure / 2 guessing (-1 none). */
+                      val guess: Float? = null, val guessLevel: Int = -1,
+                      val trick: Float? = null, val trickRed: Boolean = false,
+                      val harder: Boolean = false)
 
 sealed class Change {
     abstract val layer: Int

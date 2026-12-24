@@ -3,7 +3,7 @@ name: Read-outs and switches that ship with each model
 # that" attribution, found and checked for every model the app offers in the app's own engine (python/studies.py).
 on:
   push:
-    branches: [claude/foldlink-studies]
+    branches: [claude/foldlink-studies, claude/foldlink-studies-why]
 concurrency:
   group: studies-${{ github.ref }}
   cancel-in-progress: true
@@ -43,6 +43,7 @@ jobs:
           g++ -O3 -fopenmp -ffp-contract=fast -std=c++17 -I $C python/sycokit.cpp $C/lm.cpp $C/gpt2.cpp lm_q8.o -o sycokit
       - name: Run the study
         run: |
+          if [ "${{ github.ref_name }}" = claude/foldlink-studies-why ] && [ "${{ matrix.study }}" != why ]; then echo "only the why study on this branch"; mkdir -p out; exit 0; fi
           pip install --quiet "transformers>=5.26" huggingface_hub tokenizers jinja2 numpy pandas pyarrow scikit-learn
           B=16; case "${{ matrix.repo }}" in *4B|*9B) B=4;; esac
           python python/studies.py ${{ matrix.study }} "$RUNNER_TEMP/st" "$PWD/sycokit" ${{ matrix.repo }} "$RUNNER_TEMP/prompts.json" $B out

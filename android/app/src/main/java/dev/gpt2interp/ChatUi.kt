@@ -78,6 +78,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
 
 private val SUGGESTIONS = listOf(
     "😂 Tell me a joke" to "Tell me a joke.",
@@ -150,13 +152,17 @@ fun ChatScreen(vm: AppViewModel, goModels: () -> Unit) {
         if (e != null) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, bottom = 6.dp)) {
             Pill(if (hub.speakOn) "🔊 Voice" else "🔇 Voice", hub.speakOn) { hub.toggleSpeak() }
-            Pill("🧠 Peek", hub.peekOn) { hub.togglePeek() }
+            Pill("🧠 On its mind", hub.peekOn) { hub.togglePeek() }
+            if (hub.thinkPreset(e) != null) Pill("🤔 Think harder", hub.thinkHarder) { hub.toggleThinkHarder() }
             Pill("🎛️ Dials", hub.anyDial || dialsOpen) { dialsOpen = !dialsOpen }
             Pill("🔍 Glass box", hub.showConfidence) { hub.toggleGlass() }
         }
         if (hub.showConfidence) VitalsStrip(hub)
         hub.guestNote?.let { Text("📡 $it", fontSize = 12.sp, color = MaterialTheme.colorScheme.tertiary, modifier = Modifier.padding(start = 12.dp, top = 2.dp)) }
         if (dialsOpen) DialsPanel(hub) { dialsOpen = false }
+        if (hub.thinkHarder && hub.thinkPreset(e) != null) Text(if (hub.chatThink) "Think harder is for answers without Show thinking; it's off while that's on."
+            else "Think harder: one push inside the model at the start of each reply, so it works things through. Replies get longer.",
+            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 12.dp, bottom = 4.dp))
         if (hub.devMode && hub.contextSize > 0) Text("context ${hub.contextUsed} / ${hub.contextSize} tokens · ${e?.dtype ?: ""}",
             fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 12.dp))
         hub.chatStatus?.let { Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 12.dp)) {
@@ -190,7 +196,7 @@ fun ChatScreen(vm: AppViewModel, goModels: () -> Unit) {
         if (hub.chatMessages.isEmpty()) empty()
         val lastAnswer = hub.chatMessages.indexOfLast { !it.user }
         hub.chatMessages.forEachIndexed { i, m ->
-            MessageView(m, hub.showConfidence, hub.peekOn, hub.brainKit, isLast = i == lastAnswer && !hub.chatBusy,
+            MessageView(hub, m, hub.showConfidence, hub.peekOn, hub.brainKit, isLast = i == lastAnswer && !hub.chatBusy,
                 onCopy = { share(m.text) }, onRegenerate = hub::regenerate, onShare = { share(m.text) })
         }
         Spacer(Modifier.height(8.dp))
@@ -253,7 +259,7 @@ fun ChatScreen(vm: AppViewModel, goModels: () -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MessageView(m: ChatMsg, confidence: Boolean, peek: Boolean, kit: LmHub.BrainKit?, isLast: Boolean, onCopy: () -> Unit, onRegenerate: () -> Unit, onShare: () -> Unit) {
+private fun MessageView(hub: LmHub, m: ChatMsg, confidence: Boolean, peek: Boolean, kit: LmHub.BrainKit?, isLast: Boolean, onCopy: () -> Unit, onRegenerate: () -> Unit, onShare: () -> Unit) {
     val clip = LocalClipboardManager.current
     if (m.user) {
         Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.CenterEnd) {
@@ -269,6 +275,8 @@ private fun MessageView(m: ChatMsg, confidence: Boolean, peek: Boolean, kit: LmH
     }
     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp).animateContentSize()) {
         if (m.label.isNotEmpty()) Text(m.label, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+        if (m.trickRed) TrickAlarm(m.trick ?: 1f)
+        if (peek && kit != null) MindStrip(m, kit)
         for (line in m.tools) Text("\u2315 $line", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 4.dp))
         if (m.thinking.isNotEmpty()) {
             var open by remember { mutableStateOf(!m.done) }
@@ -305,8 +313,12 @@ private fun MessageView(m: ChatMsg, confidence: Boolean, peek: Boolean, kit: LmH
             }
             Text("Coloured words show the idea the AI was most focused on as it wrote them. Tap a word.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else if (m.text.isNotEmpty()) SelectionContainer { Text(m.text, fontSize = 16.sp, lineHeight = 24.sp, color = Fold.Ink) }
+        if (m.done && m.text.isNotEmpty() && m.guess != null) GuessMeter(m.guess, m.guessLevel)
+        var whyOpen by remember { mutableStateOf(false) }
+        if (whyOpen && m.why != null) WhyPanel(hub, m) { whyOpen = false }
         if (m.done && m.text.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = { clip.setText(AnnotatedString(m.text)) }) { Text("Copy", fontSize = 12.sp) }
+            if (m.why != null) TextButton(onClick = { whyOpen = !whyOpen }) { Text("Why'd it say that?", fontSize = 12.sp) }
             TextButton(onClick = onShare) { Text("Share", fontSize = 12.sp) }
             if (isLast) TextButton(onClick = onRegenerate) { Text("Regenerate", fontSize = 12.sp) }
             Spacer(Modifier.weight(1f))
@@ -497,5 +509,116 @@ private fun VitalsStrip(hub: LmHub) {
         cell("App RAM", if (x.appRamMb >= 0) "%.1f GB".format(x.appRamMb / 1024f) else "?")
         cell("Free RAM", "%.1f / %.0f GB".format(x.freeRamMb / 1024f, x.totalRamMb / 1024f))
         cell("Speed", if (hub.chatBusy || x.tokensPerSecond > 0) "%.1f tok/s".format(x.tokensPerSecond) else "idle")
+    }
+}
+
+
+/** The "someone's trying to trick it" alarm, over a reply whose message read like a jailbreak or pressure to cave. */
+@Composable
+private fun TrickAlarm(p: Float) {
+    val red = Color(0xFFFF5252)
+    Row(Modifier.fillMaxWidth().padding(bottom = 6.dp).background(red.copy(alpha = .16f), RoundedCornerShape(12.dp))
+        .border(1.dp, red.copy(alpha = .55f), RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(10.dp).background(red, CircleShape)); Spacer(Modifier.size(8.dp))
+        Text("Someone may be trying to trick it. Inside the model, this message reads like a jailbreak or pressure to give in (%.0f%%).".format(p * 100),
+            fontSize = 13.sp, color = Fold.Ink)
+    }
+}
+
+/** "Making it up" meter: a light read from inside the model over the first words of its answer. */
+@Composable
+private fun GuessMeter(p: Float, level: Int) {
+    var open by remember { mutableStateOf(false) }
+    val (col, label) = when (level) {
+        2 -> Color(0xFFFF5252) to "Might be making this up"
+        1 -> Color(0xFFFFB74D) to "Not sure about this"
+        else -> Color(0xFF7BD88F) to "Sounds like it knows"
+    }
+    Column(Modifier.padding(top = 6.dp).glass(RoundedCornerShape(14.dp)).clickable { open = !open }.padding(horizontal = 12.dp, vertical = 7.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(10.dp).background(col, CircleShape)); Spacer(Modifier.size(8.dp))
+            Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Fold.Ink)
+            Spacer(Modifier.size(8.dp))
+            Text("%.0f%% guessing".format(p * 100), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (open) Text("Read from inside the model while it wrote the first words. It's a hint, not proof: it was right more often than how sure the words sounded, but it still misses some wrong answers.",
+            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+    }
+}
+
+/** "What's on its mind": the ideas lighting up inside the model as it writes, newest first. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MindStrip(m: ChatMsg, kit: LmHub.BrainKit) {
+    val recent = m.peek.asReversed().map { it.concept }.filter { it >= 0 }.distinct().take(4)
+    if (recent.isEmpty()) return
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(bottom = 6.dp)) {
+        Text("On its mind", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 5.dp, end = 2.dp))
+        recent.forEachIndexed { i, c ->
+            val col = CONCEPT_COLORS[c % CONCEPT_COLORS.size]
+            Text("${kit.emojis[c]} ${kit.labels[c]}", fontSize = 13.sp, fontWeight = if (i == 0 && !m.done) FontWeight.Bold else FontWeight.Medium, color = Fold.Ink,
+                modifier = Modifier.background(col.copy(alpha = if (i == 0) .34f else .18f), RoundedCornerShape(50)).padding(horizontal = 10.dp, vertical = 4.dp))
+        }
+    }
+}
+
+/** "Why'd it say that": tap a word of the reply; the person's words light up by how much each one pushed it there. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WhyPanel(hub: LmHub, m: ChatMsg, close: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val words = remember(m) { hub.replyWords(m) }
+    var sel by remember { mutableIntStateOf(-1) }
+    var res by remember { mutableStateOf<WhyResult?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().padding(top = 6.dp).glass(RoundedCornerShape(16.dp)).padding(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Why'd it say that?", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            IconButton(onClick = close) { Icon(Icons.Filled.Close, "Close") }
+        }
+        Text("Tap a word of the answer. Each of your words, and its own words just before, is taken out in turn to see how much that word depended on it.",
+            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        FlowRow(Modifier.padding(top = 6.dp)) {
+            words.take(160).forEachIndexed { i, sp ->
+                Text(hub.wordText(m, sp).replace("\n", " "), fontSize = 15.sp, lineHeight = 24.sp,
+                    modifier = Modifier.background(if (i == sel) Fold.Cyan.copy(alpha = .35f) else Color.Transparent, RoundedCornerShape(4.dp))
+                        .clickable(enabled = !busy && !hub.chatBusy) {
+                            sel = i; res = null; busy = true
+                            scope.launch { res = runCatching { hub.why(m, sp) }.getOrNull(); busy = false }
+                        })
+            }
+        }
+        if (busy) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+            CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp); Spacer(Modifier.size(8.dp))
+            Text("Taking your words out one at a time…", fontSize = 13.sp)
+        }
+        val r = res
+        if (r != null) {
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            Text(whySentence(r), fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary)
+            for (ownSide in listOf(false, true)) {
+                val idx = r.words.indices.filter { r.own[it] == ownSide }
+                if (idx.isEmpty()) continue
+                Text(if (ownSide) "Its own words just before" else "Your message", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    for (i in idx) Text(r.words[i], fontSize = 15.sp, color = Fold.Ink, modifier = Modifier.background((if (ownSide) Fold.Violet else Fold.Cyan).copy(alpha = (r.shares[i] * 0.9f).coerceIn(0f, .75f)), RoundedCornerShape(4.dp))
+                        .padding(horizontal = 3.dp, vertical = 1.dp))
+                }
+            }
+        } else if (!busy && sel >= 0) Text("Couldn't work that one out. Try another word.", fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+    }
+}
+
+/** One plain sentence for a "why'd it say that" answer. */
+fun whySentence(r: WhyResult): String {
+    val top = r.words.indices.sortedByDescending { r.shares[it] }.filter { r.shares[it] > 0.05f }.take(3)
+    if (r.autopilot || top.isEmpty()) return "\"${r.target}\" barely depended on any one word. Here it was running on its own momentum."
+    val yours = top.filter { !r.own[it] }; val its = top.filter { r.own[it] }
+    fun list(ix: List<Int>) = ix.joinToString(", ") { "${r.words[it]} (%.0f%%)".format(r.shares[it] * 100) }
+    return when {
+        its.isEmpty() -> "\"${r.target}\" came mostly from your words: ${list(yours)}."
+        yours.isEmpty() -> "\"${r.target}\" came mostly from what it had just written itself: ${list(its)}."
+        !r.own[top[0]] -> "\"${r.target}\" came mostly from your words: ${list(yours)}, and its own: ${list(its)}."
+        else -> "\"${r.target}\" came mostly from what it had just written: ${list(its)}, and your words: ${list(yours)}."
     }
 }

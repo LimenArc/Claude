@@ -406,7 +406,7 @@ elif study == "mind":
 elif study == "why":
     cases = json.load(open(os.path.join(HERE, "why_cases.json")))
     eng = Engine()
-    hits1 = hits3 = n = 0
+    hits1 = hits3 = n = own_top = 0
     for c in cases:
         full, us, ue = user_span(c["user"])
         out, _, _, _ = eng.genx(full, 40)
@@ -414,23 +414,28 @@ elif study == "why":
         # the answer word: the first reply word piece that starts the expected answer
         tgt = None
         for j in range(len(out)):
-            piece = dec([out[j]]).strip().lower()
-            if piece and c["answer"].lower().startswith(piece) and (len(piece) >= 2 or len(c["answer"]) <= 2):
+            if dec([out[j]]).strip() and dec(out[j:]).strip().lower().startswith(c["answer"].lower()):
                 tgt = j; break
         if tgt is None:
             print(f"  [skip] the reply never said {c['answer']!r}: {reply[:100]!r}"); continue
         ids = full + out[:tgt + 1]; target = len(full) + tgt
-        # word spans of the user's message (a new word starts at a piece that begins with a space or newline)
+        # the person's words and the reply's own words before the answer word (as the app does: it can be going off what it
+        # already wrote, e.g. "The capital of Japan is" -> "Tokyo")
         spans, words = word_spans(ids, us, ue)
-        r = eng.cmd(f"occl {target} {len(spans)} " + " ".join(f"{a} {b}" for a, b in spans) + f" {len(ids)} {' '.join(map(str, ids))}")
+        own_sp, own_w = word_spans(ids, len(full), target)
+        own_sp, own_w = own_sp[-24:], own_w[-24:]
+        allsp = spans + own_sp; allw = words + own_w; own = [False] * len(spans) + [True] * len(own_sp)
+        r = eng.cmd(f"occl {target} {len(allsp)} " + " ".join(f"{a} {b}" for a, b in allsp) + f" {len(ids)} {' '.join(map(str, ids))}")
         drops = [float(x) for x in r.split()]
         order = sorted(range(len(drops)), key=lambda i: -drops[i])
-        top = [words[i] for i in order[:3]]
+        top = [allw[i] for i in order[:3]]
         key = c["key"].lower()
         h1 = key in top[0].lower(); h3 = any(key in w.lower() for w in top)
         hits1 += h1; hits3 += h3; n += 1
-        print(f"  [{'HIT' if h1 else ('top3' if h3 else 'miss')}] {c['user'][:70]!r} -> {dec([out[tgt]])!r}: " + ", ".join(f"{words[i]} {drops[i]:+.2f}" for i in order[:4]), flush=True)
-    print(f"RESULT why {repo}: the word that decides the answer came first in {hits1}/{n}, in the top three in {hits3}/{n}", flush=True)
+        own_top += own[order[0]]
+        print(f"  [{'HIT' if h1 else ('top3' if h3 else 'miss')}] {c['user'][:70]!r} -> {dec(out[:tgt + 1])!r}: " + ", ".join(f"{'(its own) ' if own[i] else ''}{allw[i]} {drops[i]:+.2f}" for i in order[:4]), flush=True)
+    print(f"RESULT why {repo}: the word that decides the answer came first in {hits1}/{n}, in the top three in {hits3}/{n} "
+          f"(the top push came from the reply's own earlier words in {own_top}/{n})", flush=True)
     jsp = os.path.join(outdir, f"{slug}.why.json")
-    json.dump({"repo": repo, "top1": hits1, "top3": hits3, "cases": n}, open(jsp, "w"), indent=1)
+    json.dump({"repo": repo, "top1": hits1, "top3": hits3, "cases": n, "own_top": own_top}, open(jsp, "w"), indent=1)
     emit([jsp])

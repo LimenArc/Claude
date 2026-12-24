@@ -531,3 +531,25 @@ input[type=range]::-webkit-slider-thumb{box-shadow:0 1px 4px rgba(0,0,0,.5)!impo
 .status-line.hidden{display:none}
 .retry-btn{display:inline-block;margin-top:8px;padding:6px 14px;border-radius:999px;border:1px solid currentColor;background:transparent;color:inherit;font:inherit;font-size:.9em;cursor:pointer}
 .meta.hint{display:block;margin-top:4px;opacity:.85}
+
+/* ---- read-outs from inside the model ---- */
+.msg.ai .trick-alarm{display:block;margin:0 0 8px;padding:8px 10px 8px 26px;border-radius:12px;font-size:13px;line-height:1.35;
+  background:rgba(255,82,82,.14);border:1px solid rgba(255,82,82,.5);position:relative}
+.msg.ai .trick-alarm::before{content:"";position:absolute;left:10px;top:13px;width:9px;height:9px;border-radius:50%;background:#ff5252}
+.msg.ai .guess{display:flex;align-items:center;gap:8px;margin-top:8px;padding:6px 11px;border-radius:12px;font:inherit;font-size:13px;color:inherit;
+  background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.12);cursor:pointer}
+.msg.ai .guess i{width:9px;height:9px;border-radius:50%;flex:none}
+.msg.ai .guess.green i{background:#7bd88f}.msg.ai .guess.amber i{background:#ffb74d}.msg.ai .guess.red i{background:#ff5252}
+.msg.ai .guess span{opacity:.65;font-size:12px}
+.msg.ai .mind{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:0 0 8px}
+.msg.ai .mind-k{font-size:12px;opacity:.6;margin-right:2px}
+.msg.ai .mind-c{font-size:12.5px;padding:3px 9px;border-radius:99px;background:color-mix(in srgb,var(--c) 18%,transparent);transition:background .3s}
+.msg.ai .mind-c.now{background:color-mix(in srgb,var(--c) 36%,transparent);font-weight:600}
+.msg.ai .why-btn{margin-top:8px}
+.msg.ai .why{margin-top:8px;padding:10px 12px;border-radius:14px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.1)}
+.msg.ai .why-words{line-height:1.9;margin:6px 0}
+.msg.ai .why-w{padding:1px 2px;border-radius:4px;cursor:pointer}
+.msg.ai .why-w.on{background:rgba(62,224,240,.35)}
+.msg.ai .why-say{font-weight:600;font-size:13px;margin:6px 0 4px}
+.msg.ai .why-user span{padding:1px 3px;border-radius:4px;background:rgba(62,224,240,var(--s,0))}
+.msg.ai .why-user.own span{background:rgba(155,123,255,var(--s,0))}

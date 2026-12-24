@@ -47,7 +47,22 @@ data class PeekTok(val text: String, val concept: Int)
 data class ChatMsg(val user: Boolean, val thinking: String, val text: String, val stats: String = "", val done: Boolean = true,
                    val label: String = "", val tokens: List<TokInfo> = emptyList(), val peek: List<PeekTok> = emptyList(),
                    /** Web searches made for this reply, one line each ("Searched the web for …"). */
-                   val tools: List<String> = emptyList())
+                   val tools: List<String> = emptyList(),
+                   /** "Making it up" meter: chance the model is guessing (0 to 1), and 0 knows / 1 not sure / 2 guessing; -1 none. */
+                   val guess: Float? = null, val guessLevel: Int = -1,
+                   /** "Someone's trying to trick it" alarm for the message this replies to: chance, and whether it's past the red line. */
+                   val trick: Float? = null, val trickRed: Boolean = false,
+                   /** What "why'd it say that" needs: the words the model read and wrote. */
+                   val why: WhyCtx? = null,
+                   /** Written with the "think harder" push on. */
+                   val harder: Boolean = false)
+/** The model's whole input and reply for one answer: reply words start at [replyFrom]; the person's words are [userFrom, userTo). */
+class WhyCtx(val ids: IntArray, val replyFrom: Int, val userFrom: Int, val userTo: Int)
+/** Which of the person's words pushed one reply word: each word's share of the push (0 to 1) and the drop in the word's
+ *  log-chance when it's taken out. [autopilot]: no single word mattered much. */
+class WhyResult(val target: String, val words: List<String>, val shares: List<Float>, val drops: List<Float>, val autopilot: Boolean,
+                /** Per word: true for the reply's own earlier words (it can be going off what it already wrote), false for the person's. */
+                val own: List<Boolean> = List(words.size) { false })
 /** One part of the model switched off: [part] 1 = attention, 2 = MLP, 3 = whole layer; [head] >= 0 = one attention head. */
 data class Knock(val layer: Int, val part: Int, val head: Int = -1) {
     val label: String get() = when {
@@ -837,7 +852,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                                  think: Boolean, maxNew: Int, brain: Boolean,
                                  guest: GuestSink? = null, prefix: List<Int> = emptyList(),
                                  tools: Boolean = false, toolNotes: List<String> = emptyList(), lead: String = "",
-                                 head: Int = 0): List<Int> {
+                                 head: Int = 0, harder: Readouts.Think? = null, firstRound: Boolean = true): List<Int> {
         guest?.sent = ""
         if (guest == null) guestKv = null
         val stops = (e.eos + listOfNotNull(endToken(e, t))).toSet()
@@ -855,6 +870,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         var prefillMs = 0.0
         val slowHint = runCatching { SpeedLimits.hint(app) }.getOrNull()
         var engineNs = 0L   // time inside the model for the words written so far (the rest is the app's own work per word)
+        var guessP: Float? = null; var guessLvl = -1; var trickP: Float? = null; var trickRed = false; var whyCtx: WhyCtx? = null
         fun show(done: Boolean) {
             val s = (System.nanoTime() - t0) / 1e9 - prefillMs / 1000
             val rate = gen.size / maxOf(s, 1e-3)
@@ -877,7 +893,8 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
             chatMessages[index] = ChatMsg(false, th, ans, "${gen.size} tokens · %.1f tok/s · prompt %.1f s%s".format(gen.size / maxOf(s, 1e-3), prefillMs / 1000,
                     (lastSpeed?.takeIf { gen.isNotEmpty() }?.let { " · %.0f ms model + %.0f ms app per word".format(it.modelMs, it.appMs) } ?: "") +
                     (if (done) slowHint?.let { "\n$it" } ?: "" else "")),
-                done, label, shown, peekToks.toList().take(shown.size.takeIf { tools } ?: peekToks.size), toolNotes)
+                done, label, shown, peekToks.toList().take(shown.size.takeIf { tools } ?: peekToks.size), toolNotes,
+                guessP, guessLvl, trickP, trickRed, whyCtx, harder != null)
         }
         eng.capture(brain)
         // The neural web: trace every word (layer sizes, busiest neurons, attention) and attribute it to layers.
@@ -895,6 +912,23 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         }
         // Read the prompt in pieces, so the screen and the iPhone can show how far it got. A new conversation starts from
         // the kept system prompt when it's the same one (with the tools that's about a thousand words, read once).
+        // Read-outs that come with the model: the trick alarm over the person's words, the "making it up" meter over the
+        // first words of the reply; and the "think harder" push at the last word of the prompt and the first words after it.
+        val replyAt = start + prompt.size
+        val gProbe = if (!think) guessProbe(e) else null
+        val tProbe = if (firstRound) trickProbe(e) else null
+        val usRel = userHead(e, t)?.let { Readouts.userStart(prompt, it) } ?: -1
+        val pl = ArrayList<Int>(); val pv = ArrayList<FloatArray>(); val pf = ArrayList<Int>(); val pt = ArrayList<Int>(); val pm = ArrayList<Int>()
+        var ti = -1; var gi = -1
+        if (tProbe != null && usRel >= 0) { ti = pl.size; pl += tProbe.layer; pv += tProbe.v; pf += start + usRel; pt += replyAt; pm += tProbe.maxWords + 16 }
+        if (gProbe != null) { gi = pl.size; pl += gProbe.layer; pv += gProbe.v; pf += replyAt; pt += replyAt + gProbe.maxWords; pm += gProbe.maxWords }
+        fun flat(vs: List<FloatArray>): FloatArray { val c = eng.hidden; val f = FloatArray(vs.size * c); vs.forEachIndexed { i, v -> System.arraycopy(v, 0, f, i * c, c) }; return f }
+        eng.setProbes(pl.toIntArray(), flat(pv), pf.toIntArray(), pt.toIntArray(), pm.toIntArray())
+        if (harder != null) {
+            val (bl, bv, bs) = baseSteer; val n = bl.size
+            eng.setSteersW(bl + harder.layer, bv + harder.v, bs + harder.gain, IntArray(n) { -1 } + (replyAt - 1), IntArray(n) { -1 } + (replyAt + harder.words))
+        }
+        if (firstRound) lastWhyUser = whyUserSpan(e, t, seq)
         var from = if (start == 0 && head > 0) eng.snapLoad(prompt) else 0
         reusedCount = from; readCount = prompt.size - from
         var logits = FloatArray(0)
@@ -915,6 +949,13 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
             if (guest != null && guest.cancelled()) return emptyList()
         }
         prefillMs = (System.nanoTime() - t0) / 1e6
+        if (ti >= 0) {
+            val r = eng.probeRead()
+            trickP = tProbe!!.chance(r[2 * ti].toDouble(), r[2 * ti + 1].toInt())
+            trickRed = (trickP ?: 0f) >= tProbe.red
+            trickP?.let { p -> guest?.trick = p; guest?.trickRed = trickRed; guest?.onTrick?.invoke(p, trickRed) }
+            if (guest == null && index >= 0 && index < chatMessages.size) chatMessages[index] = chatMessages[index].copy(trick = trickP, trickRed = trickRed)
+        }
         snap()
         grab(prompt.last())
         var pos = start + prompt.size
@@ -962,8 +1003,97 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
             }
             if (callDone) break
         }
+        if (gi >= 0) {
+            val r = eng.probeRead()
+            guessP = gProbe!!.chance(r[2 * gi].toDouble(), r[2 * gi + 1].toInt())
+            guessLvl = guessP?.let { gProbe.level(it) } ?: -1
+            guest?.guess = guessP; guest?.guessLevel = guessLvl
+        }
+        if (pl.isNotEmpty()) eng.setProbes(IntArray(0), FloatArray(0), IntArray(0), IntArray(0), IntArray(0))
+        if (harder != null) { val (bl, bv, bs) = baseSteer; eng.setSteers(bl, bv, bs) }
+        lastWhyUser?.let { (a, b) -> whyCtx = WhyCtx(seq.toIntArray(), replyAt, a, b) }
         show(true)
         return gen
+    }
+
+    // ================================================================ read-outs that come with each model
+    private val readoutCache = HashMap<String, Any?>()
+    private fun <T> readout(e: ModelEntry, name: String, parse: (String, ByteArray) -> T?): T? = synchronized(readoutCache) {
+        @Suppress("UNCHECKED_CAST")
+        readoutCache.getOrPut(e.id + "|" + name) {
+            runCatching {
+                val base = Readouts.fileBase(e.repo, name)
+                parse(app.assets.open("$base.json").reader().readText(), app.assets.open("$base.bin").readBytes())
+            }.getOrNull()
+        } as T?
+    }
+    /** The "making it up" meter for this model, if one was found and checked for it. */
+    fun guessProbe(e: ModelEntry?): Readouts.Probe? = e?.let { m -> readout(m, "guess") { j, b -> Readouts.parseProbe(j, b, m.hidden, m.layers) } }
+    /** The "someone's trying to trick it" alarm for this model, if one was found and checked for it. */
+    fun trickProbe(e: ModelEntry?): Readouts.Probe? = e?.let { m -> readout(m, "trick") { j, b -> Readouts.parseProbe(j, b, m.hidden, m.layers) } }
+    /** The "think harder" push for this model, if it was found to help. */
+    fun thinkPreset(e: ModelEntry?): Readouts.Think? = e?.let { m -> readout(m, "think") { j, b -> Readouts.parseThink(j, b, m.hidden, m.layers) } }
+    var thinkHarder by mutableStateOf(prefs.getBoolean("thinkHarder", false))
+    fun toggleThinkHarder() { thinkHarder = !thinkHarder; prefs.edit().putBoolean("thinkHarder", thinkHarder).apply() }
+
+    /** The chat template's header just before the person's words. */
+    private fun userHead(e: ModelEntry, t: TextTokenizer): IntArray? = when (e.template) {
+        "chatml" -> t.encode("<|im_start|>user\n"); "llama3" -> t.encode("<|start_header_id|>user<|end_header_id|>\n\n"); else -> t.encode("User:")
+    }.takeIf { it.isNotEmpty() }
+    /** The person's own words in [seq]: the last user turn that isn't a tool's results, up to its end token. */
+    private var lastWhyUser: Pair<Int, Int>? = null
+    private fun whyUserSpan(e: ModelEntry, t: TextTokenizer, seq: List<Int>): Pair<Int, Int>? {
+        val h = userHead(e, t) ?: return null
+        val ids = seq.toIntArray()
+        var end = ids.size
+        while (end > 0) {
+            val us = Readouts.userStart(ids.copyOfRange(0, end), h)
+            if (us < 0) return null
+            val peekText = t.decode(ids.copyOfRange(us, minOf(ids.size, us + 4)))
+            if (!peekText.trimStart().startsWith("<tool_response")) {
+                val endId = endToken(e, t)
+                var ue = us
+                while (ue < ids.size && ids[ue] != endId && !(e.template == "plain" && t.tokenText(ids[ue]).contains("\n"))) ue++
+                return if (ue > us) us to ue else null
+            }
+            end = us - h.size
+        }
+        return null
+    }
+
+    /** "Why'd it say that": takes each of the person's words out in turn and sees how much less likely the reply word gets. */
+    private suspend fun whyCore(e: ModelEntry, eng: LmEngine, t: TextTokenizer, ids: IntArray, userFrom: Int, userTo: Int, replyFrom: Int, target: Int): WhyResult? {
+        if (target <= userTo || target >= ids.size) return null
+        var spans = Readouts.wordSpans(userFrom, userTo) { t.tokenText(ids[it]) }
+        if (spans.isEmpty()) return null
+        // Long messages: neighbouring words are taken out together, so it stays quick (fewer for the hybrid model, which re-reads more).
+        val cap = if (e.hybrid) 24 else 64
+        if (spans.size > cap) { val per = (spans.size + cap - 1) / cap; spans = spans.chunked(per).map { it.first().first to it.last().second } }
+        // and the reply's own words just before it (up to 24), since it can be going off what it already wrote
+        val own = Readouts.wordSpans(maxOf(replyFrom, userTo), target) { t.tokenText(ids[it]) }.takeLast(if (e.hybrid) 12 else 24)
+        val all = spans + own
+        val drops = eng.occlusion(ids.copyOfRange(0, target + 1), target, IntArray(all.size) { all[it].first }, IntArray(all.size) { all[it].second }) ?: return null
+        kvLen = 0; guestKv = null   // the cache now holds the trial runs; the conversation is re-read next time
+        val words = all.map { (a, b) -> t.decode(ids.copyOfRange(a, b)).trim() }
+        val sh = Readouts.shares(drops)
+        return WhyResult(t.decode(ids.copyOfRange(target, target + 1)).trim(), words, sh.toList(), drops.toList(), (drops.maxOrNull() ?: 0f) < 0.5f,
+            List(all.size) { it >= spans.size })
+    }
+
+    /** The reply's words (token spans, absolute) for tapping, after any thinking. */
+    fun replyWords(m: ChatMsg): List<Pair<Int, Int>> {
+        val w = m.why ?: return emptyList(); val t = tok ?: return emptyList()
+        var from = w.replyFrom
+        for (i in w.replyFrom until w.ids.size) if (t.tokenText(w.ids[i]).contains("</think>")) { from = i + 1; break }
+        return Readouts.wordSpans(from, w.ids.size) { t.tokenText(w.ids[it]) }.filter { (a, b) -> !t.decode(w.ids.copyOfRange(a, b)).contains("<tool_call") }
+    }
+    fun wordText(m: ChatMsg, span: Pair<Int, Int>): String = tok?.decode(m.why!!.ids.copyOfRange(span.first, span.second)) ?: ""
+
+    suspend fun why(m: ChatMsg, word: Pair<Int, Int>): WhyResult? = lock.withLock {
+        val e = chatEntry() ?: return@withLock null; val w = m.why ?: return@withLock null
+        val eng = ensureLoaded(e); val t = tok!!
+        chatStatus = "Checking which of your words it used…"
+        try { whyCore(e, eng, t, w.ids, w.userFrom, w.userTo, w.replyFrom, word.first) } finally { chatStatus = null }
     }
 
     /** Re-encodes the visible conversation (used after opening a saved chat or regenerating). */
@@ -1016,7 +1146,8 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                     convTokens.addAll(prompt.toList())
                     lastPromptIds = convTokens.toList(); lastPrompt = t.decode(convTokens.toIntArray())
                     chatMessages += ChatMsg(false, "", "", done = false, label = agent?.name ?: "")
-                    val maxNew = minOf(if (maxTokens > 0) maxTokens else if (think) 3000 else 800, eng.ctx - convTokens.size - 2)
+                    val push = if (thinkHarder && !think) thinkPreset(e) else null
+                    val maxNew = minOf(if (maxTokens > 0) maxTokens else if (think) 3000 else if (push != null) 2000 else 800, eng.ctx - convTokens.size - 2)
                     stripOldTraces()
                     // The reply, with up to 3 web searches: a valid call runs the search and the model answers from the results;
                     // a broken call is written again quietly (twice at most).
@@ -1032,7 +1163,8 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                         val gen = generate(e, eng, t, feedIds, kvLen, chatMessages.lastIndex,
                             agent?.name ?: "", think, room, showBrain, prefix = convTokens.subList(0, kvLen).toList(),
                             tools = useTools, toolNotes = notes.toList(), lead = lead,
-                            head = if (kvLen == 0) headLen(e, t, sysMain, feedIds) else 0)
+                            head = if (kvLen == 0) headLen(e, t, sysMain, feedIds) else 0,
+                            harder = push.takeIf { lead.isEmpty() }, firstRound = rounds == 0)
                         val call = if (useTools && rounds < 3)
                             ToolCalls.parse(lead + splitThinking((if (think && e.hybrid) "<think>" else "") + t.decode(gen.toIntArray())).second)
                         else ToolCalls.Parsed.None
@@ -1128,6 +1260,10 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         var onRead: ((Int, Int) -> Unit)? = null
         /** A web search for this reply: (query, null) when it starts, (query, note) when it is done. */
         var onTool: ((String, String?) -> Unit)? = null
+        /** The trick alarm once the message is read: (chance, past the red line). */
+        var onTrick: ((Float, Boolean) -> Unit)? = null
+        var trick: Float? = null; var trickRed = false
+        var guess: Float? = null; var guessLevel = -1
     }
 
     /** Speed of the reply being written right now (phone or guest), for the glass box panel. */
@@ -1238,8 +1374,37 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         OneAnswer(text, gen.size, sink.tokensPerSecond, if (ps.isEmpty()) 0f else ps.average().toFloat(), System.currentTimeMillis() - t0)
     }
 
+    /** "Why'd it say that" for a reply on the iPhone page: [at] is a character in [reply], the answer to the last user message. */
+    suspend fun guestWhy(history: List<Pair<Boolean, String>>, reply: String, at: Int, dials: Map<String, Float>): WhyResult? {
+        val e = chatEntry() ?: throw IllegalStateException("No chat model on the Fold yet.")
+        val eng = ensureLoaded(e); val t = tok!!
+        prepareBrain(e, eng, dials, "", 0f, false)
+        val sys = if (canUseTools(e)) withTools(e, null) else null
+        val out = ArrayList<Int>(); var first = true; val end = endToken(e, t)
+        var i = 0
+        val h = history.takeLast(24)
+        while (i < h.size) {
+            val (user, text) = h[i]
+            if (user) {
+                out.addAll(t.encode(turnText(e, first, sys, text, false)).toList()); first = false
+                if (i + 1 < h.size && !h[i + 1].first) { out.addAll(t.encode(h[i + 1].second).toList()); end?.let { out += it }; i++ }
+            }
+            i++
+        }
+        val span = whyUserSpan(e, t, out) ?: return null
+        val replyAt = out.size
+        val r = t.encode(reply)
+        if (r.isEmpty() || out.size + r.size + 4 > eng.ctx) return null
+        var c = 0; var target = r.size - 1
+        for (k in r.indices) { val n = t.tokenText(r[k]).length; if (at < c + n) { target = k; break }; c += n }
+        // the word's first piece
+        while (target > 0 && !t.tokenText(r[target]).let { it.startsWith(" ") || it.startsWith("\n") }) target--
+        val ids = (out + r.toList()).toIntArray()
+        return whyCore(e, eng, t, ids, span.first, span.second, replyAt, replyAt + target)
+    }
+
     suspend fun guestReply(history: List<Pair<Boolean, String>>, dials: Map<String, Float>, obsessionText: String,
-                           sink: GuestSink, guestKnocks: List<Knock> = emptyList()) {
+                           sink: GuestSink, guestKnocks: List<Knock> = emptyList(), harder: Boolean = false) {
         val e = chatEntry() ?: throw IllegalStateException("No chat model on the Fold yet. Download one in the app first.")
         guestNote = "Someone on your link is chatting"
         try {
@@ -1253,7 +1418,8 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
             val useTools = canUseTools(e)
             val guestSystem = if (useTools) withTools(e, null) else null
             // Build the prompt from the newest turns that fit, keeping room for the reply.
-            val maxNew = 400
+            val push = if (harder) thinkPreset(e) else null
+            val maxNew = if (push != null) 1200 else 400
             var turns = history.takeLast(24)
             fun build(h: List<Pair<Boolean, String>>): IntArray {
                 val out = ArrayList<Int>(); var first = true; val end = endToken(e, t)
@@ -1290,7 +1456,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                 val room = minOf(maxNew, eng.ctx - start - feed.size - 2)
                 if (room < 16) break
                 val gen = generate(e, eng, t, feed, start, -1, "", false, room, false, sink, prefix = all.subList(0, start).toList(), tools = useTools, lead = lead,
-                    head = if (start == 0) headLen(e, t, guestSystem, feed) else 0)
+                    head = if (start == 0) headLen(e, t, guestSystem, feed) else 0, harder = push.takeIf { rounds == 0 }, firstRound = rounds == 0)
                 lastGen = gen
                 val call = if (useTools && rounds < 3) ToolCalls.parse(lead + t.decode(gen.toIntArray())) else ToolCalls.Parsed.None
                 if (call is ToolCalls.Parsed.Bad && retries < 2) { retries++; continue }
@@ -1369,6 +1535,8 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
     var obsession by mutableStateOf("")
     var obsessionLevel by mutableFloatStateOf(0f)
     private var steerKey = ""
+    /** The dial pushes as they are set, so "think harder" can add its own for one reply and then put them back. */
+    private var baseSteer = Triple(IntArray(0), FloatArray(0), FloatArray(0))
     private val obsessionCache = HashMap<String, FloatArray>()
     val anyDial: Boolean get() = dialValues.values.any { kotlin.math.abs(it) > 0.02f } || (obsession.isNotBlank() && obsessionLevel > 0.02f)
 
@@ -1403,6 +1571,18 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         val emojis = List(defs.length()) { defs.getJSONObject(it).getString("emoji") }
         val c = eng.hidden
         val f = kitFile(e)
+        // The concept kit (Peek / "what's on its mind" and the style dials) ships ready-made for each model the app offers,
+        // built on a computer the same way the phone would (python/studies.py), so nothing has to be set up after download.
+        // A kit from an older version with another list of concepts is set aside for the new one.
+        if (f.exists()) runCatching {
+            val h12 = ByteArray(12); f.inputStream().use { it.read(h12) }; val hd = ByteBuffer.wrap(h12).order(ByteOrder.LITTLE_ENDIAN)
+            if (!(hd.int == 0x4B4E5242 && hd.int == c && hd.int == defs.length())) f.delete()
+        }
+        if (!f.exists()) runCatching {
+            val b = app.assets.open(Readouts.fileBase(e.repo, "brainkit") + ".bin").readBytes()
+            val bb = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
+            if (bb.int == 0x4B4E5242 && bb.int == c && bb.int == defs.length()) withContext(Dispatchers.IO) { f.writeBytes(b) }
+        }
         if (f.exists()) runCatching {
             val bb = ByteBuffer.wrap(f.readBytes()).order(ByteOrder.LITTLE_ENDIAN)
             require(bb.int == 0x4B4E5242 && bb.int == c && bb.int == defs.length())
@@ -1489,6 +1669,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         val anyDial = dials.values.any { kotlin.math.abs(it) > 0.02f } || (obsessionText.isNotBlank() && obsessionAmount > 0.02f)
         if (!wantPeek && !anyDial) {
             if (steerKey.isNotEmpty()) { eng.setSteers(IntArray(0), FloatArray(0), FloatArray(0)); steerKey = ""; convTokens.clear(); kvLen = 0; guestKv = null }
+            baseSteer = Triple(IntArray(0), FloatArray(0), FloatArray(0))
             return
         }
         // Ready-made dials need nothing built on the phone; the kit is only built for peek, style dials and obsession.
@@ -1523,6 +1704,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         val c = eng.hidden
         val flat = FloatArray(vecs.size * c); vecs.forEachIndexed { i, v -> System.arraycopy(v, 0, flat, i * c, c) }
         eng.setSteers(layers.toIntArray(), flat, scales.toFloatArray())
+        baseSteer = Triple(layers.toIntArray(), flat, scales.toFloatArray())
         steerKey = key
         convTokens.clear(); kvLen = 0; guestKv = null   // earlier words were computed with other dial settings
     }

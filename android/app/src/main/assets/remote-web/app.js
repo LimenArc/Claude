@@ -204,6 +204,7 @@ async function refreshInfo() {
     const phone = INFO.phone || 'Fold';
     chip.lastChild.textContent = q > 0 ? `${phone} · busy, ${q} waiting` : `${phone} · ready`;
     if (INFO.vitals) paintVitals(INFO.vitals, null);
+    $('#harderBtn').classList.toggle('hidden', !(INFO.features && INFO.features.think));
     Net.ok();
     if (INFO.chat) { $('#modelName').textContent = INFO.chat.model || 'No chat model'; if (INFO.chat.kinds && INFO.chat.kinds.length) { $('#lgLin').classList.toggle('hidden', !INFO.chat.kinds.includes(1)); Web3D.setKinds(INFO.chat.kinds, INFO.chat.heads || 0); paintSteer(); if (!Web3D.trace) setCaption(); } }
   } catch (e) {
@@ -236,7 +237,7 @@ function switchTab(name) {
 }
 
 /* ================= Chat ================= */
-const chat = { messages: [], busy: false, ctrl: null, peek: false, glass: true, dials: {}, obsessed: '', live: null, knocks: [] };
+const chat = { messages: [], busy: false, ctrl: null, peek: false, glass: true, dials: {}, obsessed: '', live: null, knocks: [], harder: false };
 const CONCEPT_COLORS = ['#ff9f5a', '#3ee0f0', '#9b7bff', '#ff6fae', '#5ee6a8', '#ffd166', '#7aa7ff', '#f97373', '#c084fc', '#34d399', '#fbbf24', '#60a5fa', '#f472b6', '#a3e635', '#fb7185'];
 function conceptOf(id) {
   const list = (INFO && INFO.concepts) || [];
@@ -325,10 +326,12 @@ async function sendChat(text) {
   const userMsg = addMsg('user', text);
   const bubble = addMsg('ai');
   const about = el('span', { class: 'about hidden' });
+  const mind = el('span', { class: 'mind hidden' });
   const body = el('span');
   const status = el('span', { class: 'status-line hidden' });
   const cur = el('span', { class: 'cursor' });
-  bubble.append(about, status, body, cur);
+  bubble.append(mind, about, status, body, cur);
+  const recent = [];
   const setStatus = t => { status.textContent = t || ''; status.classList.toggle('hidden', !t); };
   let failed = false;
   let reply = '';
@@ -338,9 +341,12 @@ async function sendChat(text) {
   bubble.classList.toggle('glassy', chat.glass);
   liveStart(); chat.wordsLive = 0; $('#liveDot').classList.add('on'); Web3D.setBusy(true);
   try {
-    await streamRun('/api/chat', { messages: chat.messages, dials: chat.dials, obsessed: chat.obsessed, peek: chat.peek, knocks: chat.knocks }, ev => {
+    const asked = chat.messages.slice();
+    const harder = chat.harder && !!(INFO && INFO.features && INFO.features.think);
+    await streamRun('/api/chat', { messages: chat.messages, dials: chat.dials, obsessed: chat.obsessed, peek: chat.peek, knocks: chat.knocks, harder }, ev => {
       if (ev.error) throw new ApiError(500, ev.error);
       if (ev.wait) { if (!reply) setStatus('The Fold is finishing something else. Waiting\u2026'); return; }
+      if (ev.trick != null && !ev.done) { if (ev.trickRed) bubble.insertBefore(trickAlarm(ev.trick), bubble.firstChild); return; }
       if (ev.read != null) { if (!reply && ev.of > 64) setStatus(`Reading your message\u2026 ${Math.round(100 * ev.read / ev.of)}%`); return; }
       if (ev.t != null || ev.tool) setStatus('');
       if (ev.tool) {
@@ -361,7 +367,7 @@ async function sendChat(text) {
       if (ev.t != null) {
         reply += ev.t;
         const c = chat.peek && ev.c ? conceptOf(ev.c) : null;
-        if (c) seen.set(c.id, (seen.get(c.id) || 0) + 1);
+        if (c) { seen.set(c.id, (seen.get(c.id) || 0) + 1); paintMind(mind, recent, c); }
         body.append(wordSpan(ev, c));
         if (ev.web) { Web3D.show(ev.web, true); chat.wordsLive = (chat.wordsLive || 0) + 1; setCaption('live · word ' + chat.wordsLive); }
         speakFeed(ev.t, false);
@@ -377,6 +383,8 @@ async function sendChat(text) {
         if (ev.tps) bubble.append(el('span', { class: 'meta', text: `${ev.tps.toFixed(1)} tok/s on the Fold` +
           (ev.speed && ev.speed.model ? ` \u00b7 ${Math.round(ev.speed.model)} ms model + ${Math.round(ev.speed.app)} ms app per word` : '') }));
         if (ev.hint) bubble.append(el('span', { class: 'meta hint', text: ev.hint }));
+        if (ev.guess != null) bubble.append(guessMeter(ev.guess, ev.guessLevel));
+        if (INFO && INFO.features && INFO.features.why && reply.trim()) bubble.append(whyButton(bubble, asked, () => reply));
         setStatus('');
       }
     }, chat.ctrl.signal, (st, n) => setStatus(st === 'reconnect' ? `Connection dropped. Picking the reply back up\u2026${n > 2 ? ` (try ${n})` : ''}` : ''));
@@ -407,6 +415,79 @@ async function sendChat(text) {
     chat.ctrl = null;
   }
 }
+/* ---- the read-outs from inside the model: trick alarm, "making it up" meter, what's on its mind, why'd it say that ---- */
+function trickAlarm(p) {
+  return el('span', { class: 'trick-alarm', text: `Someone may be trying to trick it. Inside the model, this message reads like a jailbreak or pressure to give in (${Math.round(p * 100)}%).` });
+}
+function guessMeter(p, level) {
+  const [cls, label] = level === 2 ? ['red', 'Might be making this up'] : level === 1 ? ['amber', 'Not sure about this'] : ['green', 'Sounds like it knows'];
+  const b = el('button', { class: 'guess ' + cls, type: 'button' }, el('i'), el('b', { text: label }), el('span', { text: `${Math.round(p * 100)}% guessing` }));
+  b.addEventListener('click', () => toast('Read from inside the model while it wrote the first words. A hint, not proof: it still misses some wrong answers.'));
+  return b;
+}
+function paintMind(box, recent, c) {
+  const i = recent.findIndex(x => x.id === c.id);
+  if (i >= 0) recent.splice(i, 1);
+  recent.unshift(c); recent.length = Math.min(recent.length, 4);
+  box.textContent = '';
+  box.append(el('span', { class: 'mind-k', text: 'On its mind' }));
+  recent.forEach((x, k) => { const t = el('span', { class: 'mind-c' + (k === 0 ? ' now' : ''), text: `${x.emoji} ${x.label}` }); t.style.setProperty('--c', x.color); box.append(t); });
+  box.classList.remove('hidden');
+}
+function whyButton(bubble, asked, replyText) {
+  const b = el('button', { class: 'chip sm why-btn', type: 'button', text: 'Why\u2019d it say that?' });
+  b.addEventListener('click', () => {
+    const open = bubble.querySelector('.why');
+    if (open) { open.remove(); return; }
+    const text = replyText();
+    const box = el('div', { class: 'why' });
+    box.append(el('p', { class: 'muted sm', text: 'Tap a word of the answer. Each of your words, and its own words just before, is taken out in turn to see how much that word depended on it.' }));
+    const words = el('p', { class: 'why-words' });
+    const out = el('div', { class: 'why-out' });
+    for (const m of text.matchAll(/\S+/g)) {
+      const w = el('span', { class: 'why-w', text: m[0] });
+      w.addEventListener('click', async () => {
+        if (chat.busy) { toast('Wait for the reply to finish.'); return; }
+        box.querySelectorAll('.why-w.on').forEach(x => x.classList.remove('on')); w.classList.add('on');
+        out.textContent = 'Taking your words out one at a time\u2026';
+        try {
+          const r = await api('/api/why', { messages: asked, reply: text, at: m.index, dials: chat.dials });
+          out.textContent = '';
+          out.append(el('p', { class: 'why-say', text: whySentence(r) }));
+          for (const own of [false, true]) {
+            const ws = r.words.filter(x => !!x.own === own);
+            if (!ws.length) continue;
+            out.append(el('p', { class: 'muted sm', text: own ? 'Its own words just before' : 'Your message' }));
+            const line = el('p', { class: 'why-user' + (own ? ' own' : '') });
+            for (const x of ws) { const s = el('span', { text: x.w }); s.style.setProperty('--s', Math.min(0.75, x.s * 0.9).toFixed(3)); line.append(s, ' '); }
+            out.append(line);
+          }
+        } catch (e) { out.textContent = e.message || 'Couldn\u2019t work that one out. Try another word.'; }
+      });
+      words.append(w, ' ');
+    }
+    box.append(words, out);
+    bubble.append(box);
+  });
+  return b;
+}
+function whySentence(r) {
+  const q = `\u201C${r.target}\u201D`;
+  const top = r.words.filter(x => x.s > 0.05).sort((a, b) => b.s - a.s).slice(0, 3);
+  if (r.autopilot || !top.length) return `${q} barely depended on any one word. Here it was running on its own momentum.`;
+  const list = xs => xs.map(x => `${x.w} (${Math.round(x.s * 100)}%)`).join(', ');
+  const yours = top.filter(x => !x.own), its = top.filter(x => x.own);
+  if (!its.length) return `${q} came mostly from your words: ${list(yours)}.`;
+  if (!yours.length) return `${q} came mostly from what it had just written itself: ${list(its)}.`;
+  return top[0].own ? `${q} came mostly from what it had just written: ${list(its)}, and your words: ${list(yours)}.`
+    : `${q} came mostly from your words: ${list(yours)}, and its own: ${list(its)}.`;
+}
+function setHarder(on) {
+  chat.harder = on;
+  $('#harderBtn').setAttribute('aria-pressed', String(on));
+  toast(on ? 'Think harder is on: one push inside the model at the start of each reply, so it works things through. Replies get longer.' : 'Think harder is off.');
+}
+
 function initChat() {
   const inp = $('#chatInput');
   const grow = () => { inp.style.height = 'auto'; inp.style.height = Math.min(inp.scrollHeight, 140) + 'px'; };
@@ -420,6 +501,7 @@ function initChat() {
   $$('.starter').forEach(b => b.addEventListener('click', () => sendChat(b.dataset.say)));
   initVoice();
   $('#peekBtn').addEventListener('click', () => setPeek(!chat.peek));
+  $('#harderBtn').addEventListener('click', () => setHarder(!chat.harder));
   $('#glassBtn').addEventListener('click', () => setGlass(!chat.glass));
   $('#wordClose').addEventListener('click', () => { closeSheet('#wordSheet'); Web3D.select(-1); $$('.w.sel').forEach(x => x.classList.remove('sel')); });
   $('#wordSheet').addEventListener('click', e => { if (e.target.id === 'wordSheet') $('#wordClose').click(); });
@@ -582,7 +664,7 @@ function paintVitals(v, tps) {
 function setPeek(on) {
   chat.peek = on;
   $('#peekBtn').setAttribute('aria-pressed', String(on));
-  toast(on ? 'Peek is on: words light up by the idea the model is focused on.' : 'Peek is off.');
+  toast(on ? 'On its mind: the ideas lighting up inside the model pop up as it writes, and words light up by the idea it was focused on.' : 'Off.');
 }
 
 /* ---- dials ---- */

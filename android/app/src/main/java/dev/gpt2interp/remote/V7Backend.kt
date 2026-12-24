@@ -65,6 +65,7 @@ class V7Backend(
             chatHeads = hub.chatEntry()?.heads ?: 0,
             steerLayer = hub.brainKit?.takeIf { it.modelId == hub.chatEntry()?.id }?.steerLayer ?: -1,
             imagineReady = imagineReady(),
+            features = hub.chatEntry().let { e -> Features(hub.guessProbe(e) != null, hub.trickProbe(e) != null, hub.thinkPreset(e) != null, e != null) },
         )
     }
 
@@ -80,13 +81,14 @@ class V7Backend(
             queue.put(ChatPiece(piece, info.p, info.alts.map { Scored(it.first, it.second) }, concept, trace?.toJson()))
         }
         sink.onRead = { d, n -> queue.put(ChatPiece("", 1f, emptyList(), null, read = d to n)) }
+        sink.onTrick = { p, red -> queue.put(ChatPiece("", 1f, emptyList(), null, trick = p to red)) }
         sink.onTool = { q, note ->
             queue.put(ChatPiece("", 1f, emptyList(), null, null, org.json.JSONObject().put("q", q).apply { if (note != null) put("note", note) }))
         }
         val history = req.messages.map { (it.role == "user") to it.text }
         // Off the main thread: on the main thread every word waited for the Fold to draw its screen (the live web) first.
         val job = CoroutineScope(Dispatchers.Default).launch {
-            try { lock.withLock { hub.guestReply(history, req.dials, req.obsessed, sink, req.knocks.map { dev.gpt2interp.Knock(it.first, it.second, it.third) }) }; queue.put(done) }
+            try { lock.withLock { hub.guestReply(history, req.dials, req.obsessed, sink, req.knocks.map { dev.gpt2interp.Knock(it.first, it.second, it.third) }, req.harder) }; queue.put(done) }
             catch (t: Throwable) { queue.put(t) }
         }
         try {
@@ -104,7 +106,15 @@ class V7Backend(
         val sp = sink.speed
         return StreamDone(sink.tokensPerSecond.toDouble(), counts.entries.sortedByDescending { it.value }.take(3).map { it.key },
             sp?.let { SpeedInfo(it.modelMs, it.appMs, it.readTps, it.read, it.reused) },
-            runCatching { dev.gpt2interp.SpeedLimits.hint(ctx) }.getOrNull())
+            runCatching { dev.gpt2interp.SpeedLimits.hint(ctx) }.getOrNull(),
+            sink.guess, sink.guessLevel, sink.trick, sink.trickRed, req.harder && hub.thinkPreset(hub.chatEntry()) != null)
+    }
+
+    override fun why(req: WhyRequest): WhyAnswer? {
+        if (hub.guestModelLabel() == null) throw UserFacingException("No chat model on the Fold yet.")
+        val history = req.messages.map { (it.role == "user") to it.text }
+        val r = runBlocking(Dispatchers.Default) { lock.withLock { hub.guestWhy(history, req.reply, req.at, req.dials) } } ?: return null
+        return WhyAnswer(r.target, r.words, r.shares, r.autopilot, r.own)
     }
 
     override fun labRun(prompt: String, changes: List<Change>) = runBlocking { lab.run(prompt, changes) }
