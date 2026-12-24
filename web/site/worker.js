@@ -400,7 +400,7 @@ async function chat(id, req) {
 const STOP = new Set(('a an the is are was were be been am of in on at to for from by with and or but as it its this that these those what which ' +
   'who whom whose where when why how do does did i me my you your we our they their he she his her him there here has have had ' +
   'will would can could should so than then too very just s').split(' '));
-const normWord = w => { let x = w.toLowerCase().replace(/^[.,!?;:'"()[\]]+|[.,!?;:'"()[\]]+$/g, ''); return x.endsWith("'s") ? x.slice(0, -2) : x; };
+const normWord = w => { let x = w.toLowerCase().replace(/[*_`]/g, '').replace(/^[.,!?;:'"()[\]]+|[.,!?;:'"()[\]]+$/g, ''); return x.endsWith("'s") ? x.slice(0, -2) : x; };
 function wordSpans(ids, from, to) {
   const out = []; let j = from;
   const piece = i => T.tokenText(ids[i]);
@@ -421,7 +421,7 @@ function why(req) {
   const words = wordSpans(all, span[0], span[1]).map(sp => [T.decode(all.slice(sp[0], sp[1])).trim(), sp, false])
     .concat(wordSpans(all, replyAt, tg).slice(-24).map(sp => [T.decode(all.slice(sp[0], sp[1])).trim(), sp, true]));
   const units = new Map();
-  for (const [w, sp, own] of words) { const k = normWord(w); if (!k || STOP.has(k)) continue; if (!units.has(k)) units.set(k, { label: w.replace(/^[.,!?;:'"()]+|[.,!?;:'"()]+$/g, ''), own, spans: [] }); units.get(k).spans.push(sp); }
+  for (const [w, sp, own] of words) { const k = normWord(w); if (!k || STOP.has(k)) continue; if (!units.has(k)) units.set(k, { label: w.replace(/[*_`]/g, '').replace(/^[.,!?;:'"()]+|[.,!?;:'"()]+$/g, ''), own, spans: [] }); units.get(k).spans.push(sp); }
   const us = [...units.values()].slice(-64);
   if (!us.length) return null;
   const st = [], en = [], gr = [];
@@ -432,7 +432,7 @@ function why(req) {
   if (!p) return null;
   const drops = Array.from(E.HEAPF32.subarray(p >> 2, (p >> 2) + us.length));
   const pos = drops.map(d => Math.max(0, d)), sum = pos.reduce((a, b) => a + b, 0);
-  return { target: T.decode(r.slice(target, wEnd)).trim().replace(/[.,!?"':;]+$/, ''), autopilot: Math.max(...drops) < 0.5,
+  return { target: T.decode(r.slice(target, wEnd)).trim().replace(/[*_`]/g, '').replace(/[.,!?"':;]+$/, ''), autopilot: Math.max(...drops) < 0.5,
     words: us.map((u, i) => ({ w: u.label, s: sum > 1e-6 ? pos[i] / sum : 0, own: u.own })) };
 }
 
