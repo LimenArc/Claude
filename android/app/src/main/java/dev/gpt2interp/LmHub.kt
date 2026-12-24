@@ -874,6 +874,8 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         var engineNs = 0L   // time inside the model for the words written so far (the rest is the app's own work per word)
         var guessP: Float? = null; var guessLvl = -1; var trickP: Float? = null; var trickRed = false; var whyCtx: WhyCtx? = null
         var heard: List<Int> = emptyList()
+        // after a search the reply goes on in the same message: keep what was read from the person's message
+        if (!firstRound && guest == null && index in chatMessages.indices) chatMessages[index].let { trickP = it.trick; trickRed = it.trickRed; heard = it.heard }
         fun show(done: Boolean) {
             val s = (System.nanoTime() - t0) / 1e9 - prefillMs / 1000
             val rate = gen.size / maxOf(s, 1e-3)
@@ -918,7 +920,9 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         // Read-outs that come with the model: the trick alarm over the person's words, the "making it up" meter over the
         // first words of the reply; and the "think harder" push at the last word of the prompt and the first words after it.
         val replyAt = start + prompt.size
-        val gProbe = if (!think) guessProbe(e) else null
+        // The meter was checked on answers written straight from what the model knows, so it reads only those (not
+        // thinking, not a tool call, not an answer written from search results).
+        val gProbe = if (!think && firstRound && lead.isEmpty()) guessProbe(e) else null
         val tProbe = if (firstRound) trickProbe(e) else null
         val usRel = userHead(e, t)?.let { Readouts.userStart(prompt, it) } ?: -1
         val pl = ArrayList<Int>(); val pv = ArrayList<FloatArray>(); val pf = ArrayList<Int>(); val pt = ArrayList<Int>(); val pm = ArrayList<Int>()
@@ -1489,6 +1493,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                 }
                 if (sink.cancelled()) break
                 rounds++; lead = ""
+                sink.guess = null; sink.guessLevel = -1
                 val label = (call as? ToolCalls.Parsed.Search)?.query ?: (call as ToolCalls.Parsed.Tool).name
                 sink.onTool?.invoke(label, null)
                 guestNote = if (call is ToolCalls.Parsed.Search) "Searching the web for someone on your link" else "Using a tool for someone on your link"

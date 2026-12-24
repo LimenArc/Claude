@@ -380,7 +380,7 @@ async function sendChat(text) {
         speakFeed('', true);
         const ids = ev.about || [...seen.entries()].sort((a, b) => b[1] - a[1]).map(e => e[0]);
         const cs = ids.map(conceptOf).filter(Boolean).slice(0, 3);
-        if (chat.peek && cs.length) { about.textContent = 'Thinking about: ' + cs.map(c => c.label).join(' · '); about.classList.remove('hidden'); }
+        if (chat.peek && cs.length && mind.classList.contains('hidden')) { about.textContent = 'Thinking about: ' + cs.map(c => c.label).join(' · '); about.classList.remove('hidden'); }
         if (ev.tps) { chat.lastTps = ev.tps; if (chat.glass) paintVitals(null, null); }
         if (ev.tps) bubble.append(el('span', { class: 'meta', text: `${ev.tps.toFixed(1)} tok/s on the Fold` +
           (ev.speed && ev.speed.model ? ` \u00b7 ${Math.round(ev.speed.model)} ms model + ${Math.round(ev.speed.app)} ms app per word` : '') }));

@@ -1,0 +1,25 @@
+{
+ "repo": "Qwen/Qwen3-4B",
+ "hidden": 2560,
+ "layers": 36,
+ "layer": 15,
+ "gain": 1.0,
+ "words": 32,
+ "verified": true,
+ "checked": {
+  "off": {
+   "right": 0.6666666666666666,
+   "median_words": 300.5
+  },
+  "harder": {
+   "right": 0.8,
+   "median_words": 950.5
+  },
+  "thinking": {
+   "right": 0.7333333333333333,
+   "median_words": 994.5
+  },
+  "problems": 30,
+  "cap": 1536
+ }
+}

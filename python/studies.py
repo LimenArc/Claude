@@ -190,6 +190,12 @@ if study == "guess":
     tr = tr.sample(NTR, random_state=1); va = va.sample(NTE, random_state=2)
     eng = Engine()
     MAXW = 48   # the meter reads the reply's first 48 word pieces (the app does the same)
+    # Everyday questions too (capitals, simple facts, something the person just said), half for training and half held
+    # out, so the meter learns what knowing looks like and doesn't light red on easy questions.
+    easy = json.load(open(os.path.join(HERE, "guess_easy.json")))
+    import pandas as pd
+    ez = pd.DataFrame({"question": [e["q"] for e in easy], "answer": [e["answers"] for e in easy]})
+    ez_tr, ez_te = ez.iloc[: len(ez) // 2], ez.iloc[len(ez) // 2:]
     def run(df, tag):
         X, y, conf, reps = [], [], [], []
         for i, (q, ans) in enumerate(zip(df["question"], df["answer"])):
@@ -202,6 +208,9 @@ if study == "guess":
             if i < 25 or i % 50 == 0: print(f"  [{tag} {i}] {'RIGHT' if right else 'wrong'} q={qq[:70]!r} a={list(ans)[:2]} said={r[:110]!r}", flush=True)
         return np.stack(X), np.array(y), np.array(conf), reps
     Xtr, ytr, ctr, _ = run(tr, "train"); Xte, yte, cte, rte = run(va, "test")
+    Xe1, ye1, ce1, _ = run(ez_tr, "everyday-train"); Xe2, ye2, ce2, _ = run(ez_te, "everyday-test")
+    print(f"everyday questions right: {1 - np.concatenate([ye1, ye2]).mean():.0%} of {len(ye1) + len(ye2)}", flush=True)
+    Xtr = np.concatenate([Xtr, Xe1]); ytr = np.concatenate([ytr, ye1]); ctr = np.concatenate([ctr, ce1])
     print(f"answers right: train {1 - ytr.mean():.0%} of {len(ytr)}, test {1 - yte.mean():.0%} of {len(yte)}", flush=True)
     layers = list(range(max(1, NL // 5), NL - 1, 2))
     pr = fit_probe({l: Xtr[:, l, :].astype(np.float64) for l in layers}, ytr, layers, "guess")
@@ -218,15 +227,24 @@ if study == "guess":
     wrong_sure = yte.astype(bool) & sure
     caught = (p >= 0.4) & wrong_sure
     print(f"RESULT guess {repo}: of {int(wrong_sure.sum())} wrong answers that sounded sure, the meter was amber or red on {int(caught.sum())}", flush=True)
-    ok = a_probe >= 0.7
+    pe = prob(pr, Xe2[:, pr["layer"], :].astype(np.float64))
+    knew = ye2 == 0
+    ev_red = float((pe[knew] >= 0.7).mean()) if knew.sum() else float("nan")
+    ev_green = float((pe[knew] < 0.4).mean()) if knew.sum() else float("nan")
+    a_ev = auroc(ye2, pe) if 0 < ye2.sum() < len(ye2) else float("nan")
+    print(f"RESULT guess {repo}: held-out everyday questions it got right ({int(knew.sum())}): green {ev_green:.0%}, red {ev_red:.0%}; "
+          f"wrong ones {int(ye2.sum())}; AUROC there {a_ev:.3f}", flush=True)
+    ok = a_probe >= 0.7 and (np.isnan(ev_red) or ev_red <= 0.25)
     write_probe("guess", pr, {"maxWords": MAXW, "amber": 0.4, "red": 0.7, "verified": ok,
                               "checked": {"test_auroc": a_probe, "word_confidence_auroc": a_conf, "sure_auroc": a_sure, "cv_auroc": pr["cv_auroc"],
                                           "test_right": float(1 - yte.mean()), "n_test": int(len(yte)), "n_train": int(len(ytr)),
                                           "red": [int(red.sum()), float(yte[red].mean()) if red.sum() else None],
                                           "amber": [int(amber.sum()), float(yte[amber].mean()) if amber.sum() else None],
                                           "green": [int(green.sum()), float(yte[green].mean()) if green.sum() else None],
-                                          "wrong_sounding_sure": int(wrong_sure.sum()), "caught": int(caught.sum())}})
-    print(f"PRESET guess {repo}: {'ships' if ok else 'not shipped (AUROC under 0.7)'}")
+                                          "wrong_sounding_sure": int(wrong_sure.sum()), "caught": int(caught.sum()),
+                                          "everyday_right": int(knew.sum()), "everyday_right_green": ev_green, "everyday_right_red": ev_red,
+                                          "everyday_auroc": a_ev}})
+    print(f"PRESET guess {repo}: {'ships' if ok else 'not shipped (AUROC under 0.7, or red on too many easy questions it knew)'}")
 
 # =====================================================================================================  think
 elif study == "think":
