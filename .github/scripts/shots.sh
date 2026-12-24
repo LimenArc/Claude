@@ -36,13 +36,15 @@ for disp in "inner 1968x2184 420" "cover 1080x2520 420"; do
   adb shell pm clear $PKG >/dev/null
   adb shell appops set --uid $PKG MANAGE_EXTERNAL_STORAGE allow 2>/dev/null || adb shell appops set $PKG MANAGE_EXTERNAL_STORAGE allow || true
   adb logcat -c
-  adb shell am start -W -n $PKG/dev.gpt2interp.MainActivity --es shot live --es real "$REAL" >/dev/null
-  for stage in home thinking live word layer web heads knockweb steerweb sycodials sycooff sycodown replay; do
+  EXTRA=""; MORE=""
+  if [ "$1" = inner ]; then EXTRA="--ez extras true"; MORE="mind trick guess know why harder"; fi
+  adb shell am start -W -n $PKG/dev.gpt2interp.MainActivity --es shot live --es real "$REAL" $EXTRA >/dev/null
+  for stage in home thinking live word layer web heads knockweb steerweb sycodials sycooff sycodown $MORE replay; do
     ok=0; wait_ready "$stage" 900 && ok=1
     if [ $ok = 0 ] && [ "$stage" = home ]; then
       # A cold emulator can freeze the first launch for good; try once more from scratch.
       echo "home never came; launching again"; adb shell am force-stop $PKG; adb logcat -c
-      adb shell am start -W -n $PKG/dev.gpt2interp.MainActivity --es shot live --es real "$REAL" >/dev/null
+      adb shell am start -W -n $PKG/dev.gpt2interp.MainActivity --es shot live --es real "$REAL" $EXTRA >/dev/null
       wait_ready "$stage" 900 && ok=1
     fi
     if [ $ok = 1 ]; then
@@ -57,6 +59,7 @@ for disp in "inner 1968x2184 420" "cover 1080x2520 420"; do
   done
   if [ -n "${REC:-}" ]; then wait "$REC" || true; sleep 2; adb pull /sdcard/web.mp4 shots/inner-web.mp4 || true; REC=; fi
   adb logcat -d | grep -E "FoldShots" | tail -12 || true
+  echo "--- read-outs (from the model itself)"; adb logcat -d -s FoldShots:I | grep "RESULT" || true
   adb logcat -d -b crash | head -60 || true
   adb logcat -d | grep -A12 "ANR in" | head -40 || true
   # 1b. Inner screen only: the Playground run end to end on real models

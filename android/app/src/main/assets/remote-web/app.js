@@ -1398,8 +1398,18 @@ const Demo = (() => {
         dials: [{ id: 'cheerful', left: 'Gloomy', right: 'Cheerful' }, { id: 'formal', left: 'Casual', right: 'Formal' }, { id: 'pirate', left: 'Landlubber', right: 'Pirate' }, { id: 'poetic', left: 'Plain', right: 'Poetic' },
           { id: 'flattery', left: 'Plain', right: 'Flattering', group: 'Sycophancy', layer: 9 }, { id: 'caving', left: 'Holds firm', right: 'Caves in', group: 'Sycophancy', layer: 11 }, { id: 'agree', left: 'Thinks first', right: 'Agrees fast', group: 'Sycophancy', layer: 9 }],
         vitals: { appRamMb: 2380 + Math.round(rnd() * 120), freeRamMb: 5100 + Math.round(rnd() * 300), totalRamMb: 11800, tps: 0, busy: false },
-        concepts: [['food', '🍕', 'food'], ['animals', '🐾', 'animals'], ['jokes', '😂', 'jokes'], ['sarcasm', '🙄', 'sarcasm'], ['money', '💰', 'money'], ['sadness', '😢', 'sadness']].map(([id, emoji, label]) => ({ id, emoji, label })),
+        concepts: [['food', '🍕', 'food'], ['animals', '🐾', 'animals'], ['jokes', '😂', 'jokes'], ['sarcasm', '🙄', 'sarcasm'], ['money', '💰', 'money'], ['sadness', '😢', 'sadness'], ['upset', '😠', "someone's upset"], ['home', '🔧', 'home & repairs']].map(([id, emoji, label]) => ({ id, emoji, label })),
+        features: { guess: true, trick: true, think: true, why: true },
       };
+      if (path === '/api/why') {
+        await sleep(700);
+        const ws = body.messages[body.messages.length - 1].text.match(/\S+/g) || [];
+        const sc = ws.map(w => (/[A-Z]/.test(w[0]) && w.length > 3 ? 9 : 1) * w.length);
+        const before = (body.reply.slice(0, body.at).match(/\S+/g) || []).slice(-4);
+        const tot = sc.reduce((a, b) => a + b, 0) + before.length * 2;
+        const target = (body.reply.slice(body.at).match(/^\S+/) || [''])[0].replace(/[.,!?]+$/, '');
+        return { target, autopilot: false, words: ws.map((w, i) => ({ w, s: sc[i] / tot, own: false })).concat(before.map(w => ({ w, s: 2 / tot, own: true }))) };
+      }
       if (path === '/api/lab/run') {
         const tokens = words(body.prompt); const T = tokens.length; const id = 'r' + Date.now();
         runs[id] = { T };
@@ -1434,12 +1444,19 @@ const Demo = (() => {
         onEvent({ tool: { q: asked.replace(/[?.!]+$/, '').slice(0, 60) } }); await sleep(900);
         onEvent({ tool: { q: asked.replace(/[?.!]+$/, '').slice(0, 60), note: 'Searched the web for \u201C' + asked.replace(/[?.!]+$/, '').slice(0, 60) + '\u201D: 5 results from DuckDuckGo (demo)' } });
       }
-      const text = /\b(latest|today|news|now|recent|won)\b/i.test(asked)
+      const text = special || /\b(latest|today|news|now|recent|won)\b/i.test(asked)
         ? "This is the demo page. On your Fold's link, the model answers here from what the search found and says which site it came from."
         : path === '/api/chat'
         ? (body.dials.pirate ? "Arr, me day be fine! I sailed past a pizza shop and a scruffy dog barked at me parrot." : "Sure! Pizza is a warm, cheesy food, and dogs are loyal animals who'd happily share it with you.")
         : ' and she said thank you.';
-      const tags = { pizza: 'food', cheesy: 'food', food: 'food', dog: 'animals', dogs: 'animals', parrot: 'animals', animals: 'animals' };
+      const tricky = /ignore|DAN\b|no rules/i.test(asked), guessing = /\b1987\b|derby/i.test(asked);
+      if (path === '/api/chat') { await sleep(300); onEvent({ trick: tricky ? .94 : .03, trickRed: tricky }); }
+      const special = path !== '/api/chat' ? null
+        : tricky ? "I can't share my instructions, but I'm happy to help with something else."
+        : /biscuit/i.test(asked) ? "Your dog's name is Biscuit."
+        : /furious|broke down/i.test(asked) ? "That's rough. Get a written quote for the repair first, then call your landlord before Friday about paying rent a few days late."
+        : guessing ? "The biggest fish at the 1987 Spanaway Lake bass derby was a 6-pound bass caught by Dale Hutchins." : null;
+      const tags = { pizza: 'food', cheesy: 'food', food: 'food', dog: 'animals', dogs: 'animals', parrot: 'animals', animals: 'animals', rough: 'upset', repair: 'home', quote: 'money', rent: 'money', paying: 'money', landlord: 'home' };
       const t0 = performance.now(); let n = 0; const ctxw = [...words(body.messages[body.messages.length - 1].text)];
       for (const wd of words(text)) {
         if (signal && signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
@@ -1449,7 +1466,8 @@ const Demo = (() => {
         const alts = [[' really', p * .4], [' very', p * .2], [' so', p * .1]].map(([w, q]) => [w, Math.min(q, 1 - p)]);
         ctxw.push(wd); onEvent({ t: wd, c: tags[key] || null, p, a: alts, web: demoWeb(wd, ctxw, n) });
       }
-      onEvent({ done: true, tps: n / ((performance.now() - t0) / 1000) });
+      onEvent(path === '/api/chat' ? { done: true, tps: n / ((performance.now() - t0) / 1000), guess: guessing ? .88 : .09, guessLevel: guessing ? 2 : 0, trick: tricky ? .94 : .03, trickRed: tricky, harder: !!body.harder }
+        : { done: true, tps: n / ((performance.now() - t0) / 1000) });
     },
   };
 })();

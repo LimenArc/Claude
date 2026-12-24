@@ -515,7 +515,7 @@ private fun VitalsStrip(hub: LmHub) {
 
 /** The "someone's trying to trick it" alarm, over a reply whose message read like a jailbreak or pressure to cave. */
 @Composable
-private fun TrickAlarm(p: Float) {
+internal fun TrickAlarm(p: Float) {
     val red = Color(0xFFFF5252)
     Row(Modifier.fillMaxWidth().padding(bottom = 6.dp).background(red.copy(alpha = .16f), RoundedCornerShape(12.dp))
         .border(1.dp, red.copy(alpha = .55f), RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -527,7 +527,7 @@ private fun TrickAlarm(p: Float) {
 
 /** "Making it up" meter: a light read from inside the model over the first words of its answer. */
 @Composable
-private fun GuessMeter(p: Float, level: Int) {
+internal fun GuessMeter(p: Float, level: Int) {
     var open by remember { mutableStateOf(false) }
     val (col, label) = when (level) {
         2 -> Color(0xFFFF5252) to "Might be making this up"
@@ -549,7 +549,7 @@ private fun GuessMeter(p: Float, level: Int) {
 /** "What's on its mind": the ideas lighting up inside the model as it writes, newest first. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MindStrip(m: ChatMsg, kit: LmHub.BrainKit) {
+internal fun MindStrip(m: ChatMsg, kit: LmHub.BrainKit) {
     val recent = m.peek.asReversed().map { it.concept }.filter { it >= 0 }.distinct().take(4)
     if (recent.isEmpty()) return
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(bottom = 6.dp)) {
@@ -565,12 +565,27 @@ private fun MindStrip(m: ChatMsg, kit: LmHub.BrainKit) {
 /** "Why'd it say that": tap a word of the reply; the person's words light up by how much each one pushed it there. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun WhyPanel(hub: LmHub, m: ChatMsg, close: () -> Unit) {
+internal fun WhyPanel(hub: LmHub, m: ChatMsg, close: () -> Unit) {
     val scope = rememberCoroutineScope()
     val words = remember(m) { hub.replyWords(m) }
     var sel by remember { mutableIntStateOf(-1) }
     var res by remember { mutableStateOf<WhyResult?>(null) }
     var busy by remember { mutableStateOf(false) }
+    fun pick(i: Int) {
+        sel = i; res = null; busy = true
+        scope.launch {
+            res = runCatching { hub.why(m, words[i]) }.getOrNull(); busy = false
+            if (DebugShots.real) {
+                res?.let { r -> android.util.Log.i("FoldShots", "RESULT why \"${r.target}\": " + whySentence(r)) }
+                DebugShots.whyDone = true
+            }
+        }
+    }
+    LaunchedEffect(words) {
+        val w = DebugShots.whyWord ?: return@LaunchedEffect
+        val i = words.indexOfFirst { hub.wordText(m, it).trim().trim('.', ',', '!', '?', '"').equals(w, true) }
+        if (i >= 0) pick(i) else DebugShots.whyDone = true
+    }
     Column(Modifier.fillMaxWidth().padding(top = 6.dp).glass(RoundedCornerShape(16.dp)).padding(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Why'd it say that?", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
@@ -582,10 +597,7 @@ private fun WhyPanel(hub: LmHub, m: ChatMsg, close: () -> Unit) {
             words.take(160).forEachIndexed { i, sp ->
                 Text(hub.wordText(m, sp).replace("\n", " "), fontSize = 15.sp, lineHeight = 24.sp,
                     modifier = Modifier.background(if (i == sel) Fold.Cyan.copy(alpha = .35f) else Color.Transparent, RoundedCornerShape(4.dp))
-                        .clickable(enabled = !busy && !hub.chatBusy) {
-                            sel = i; res = null; busy = true
-                            scope.launch { res = runCatching { hub.why(m, sp) }.getOrNull(); busy = false }
-                        })
+                        .clickable(enabled = !busy && !hub.chatBusy) { pick(i) })
             }
         }
         if (busy) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {

@@ -34,11 +34,18 @@ object DebugShots {
     fun ready(name: String) = android.util.Log.i("FoldShots", "READY $name")
     /** CI: the live run asks the replay control to play the last answer. */
     var replayNow by androidx.compose.runtime.mutableStateOf(false)
+    /** CI: the inner-screen run also shows the five read-outs (mind, trick, guess, why, think harder). */
+    var extras = false; private set
+    /** CI: open "why'd it say that" on the last answer and tap this word; [whyDone] once the answer is back. */
+    var whyOpen by androidx.compose.runtime.mutableStateOf(false)
+    var whyWord: String? = null
+    var whyDone by androidx.compose.runtime.mutableStateOf(false)
 
     fun read(a: Activity) {
         if (a.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) return
         shot = a.intent?.getStringExtra("shot")
         realRepo = a.intent?.getStringExtra("real")
+        extras = a.intent?.getBooleanExtra("extras", false) == true
     }
 
     /** A stand-in model entry (no weights) so the chat screen can be drawn without a 2 GB download. */
