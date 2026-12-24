@@ -1501,7 +1501,7 @@ async function startLocal() {
   sub.textContent = 'The interpretability app, running in this browser. No Fold, nothing to install.';
   gate.append(bar, line);
   const mb = n => (n / 1048576).toFixed(0);
-  const shown = { engine: 'Starting the engine\u2026', tokenizer: 'Reading the word list\u2026', starting: 'Getting the model ready\u2026' };
+  const shown = { engine: 'Starting the engine\u2026', tokenizer: 'Reading the word list\u2026', starting: 'Getting the model ready\u2026', lite: 'This browser ran short of memory for Qwen3 0.6B, so it\u2019s switching to the smaller SmolLM2 360M\u2026' };
   try {
     await Local.load(ev => {
       if (ev.load === 'model') { bar.firstChild.style.width = (100 * ev.done / ev.total).toFixed(1) + '%'; line.textContent = `Downloading the model: ${mb(ev.done)} of ${mb(ev.total)} MB. It stays in this browser, so this only happens once.`; }

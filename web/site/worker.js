@@ -56,7 +56,7 @@ async function load(id, base) {
   CONCEPTS = JSON.parse(new TextDecoder().decode(await fetchBytes(base + 'concepts.json')));
   const cfg = E._malloc(4 * META.cfg.length); E.HEAPF32.set(META.cfg, cfg >> 2);
   status('starting', 0, 1);
-  if (!E._lw_load(ptr, total, cfg, META.cfg.length, META.ctx || 2048)) throw new Error('engine: ' + E.UTF8ToString(E._lw_error()));
+  if (!E._lw_load(ptr, total, cfg, META.cfg.length, META.ctx || 1536)) throw new Error('engine: ' + E.UTF8ToString(E._lw_error()));
   META.L = E._lw_info(0); META.C = E._lw_info(1);
   for (const name of META.presets) {
     if (name === 'brainkit') KIT = parseKit(await fetchBytes(base + 'brainkit.bin'));
@@ -140,7 +140,11 @@ function prepare(dials) {
   // ready-made dials turned together share one dial's strength
   const total = presetOn.reduce((a, [, v]) => a + Math.abs(v), 0), share = total > 1 ? 1 / total : 1;
   for (const [p, v] of presetOn) list.push({ layer: p.layer, v: PRE.syco.vec.subarray(p.index * META.C, (p.index + 1) * META.C), scale: v * p.gain * share });
-  const key = JSON.stringify(list.map(s => [s.layer, s.scale.toFixed(3), s.v[0]]));
+  // The dials push from the first word after the system prompt, so the system prompt read once stays good for every
+  // setting (in the browser it is the slowest part; the dials were found on replies, which this still covers).
+  const from = headLen();
+  for (const st of list) st.from = from;
+  const key = JSON.stringify(list.map(s => [s.layer, s.scale.toFixed(3), s.v[0], s.from]));
   if (key !== steerKey) { setSteers(list); steerKey = key; cache = []; }
   baseSteer = list;
 }
@@ -167,7 +171,8 @@ function buildPrompt(history) {
   }
   return out;
 }
-function headLen() { const s = system(); return s ? T.encode(`<|im_start|>system\n${s}<|im_end|>\n`).length : 0; }
+let HEADN = null;
+function headLen() { if (HEADN === null) { const s = system(); HEADN = s ? T.encode(`<|im_start|>system\n${s}<|im_end|>\n`).length : 0; } return HEADN; }
 function userSpan(ids) {   // the person's last message: [start, end)
   const head = T.encode('<|im_start|>user\n');
   for (let i = ids.length - head.length; i >= 0; i--) {

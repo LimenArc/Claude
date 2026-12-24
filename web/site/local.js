@@ -12,8 +12,19 @@ const Local = (() => {
     w.onerror = e => { for (const p of pending.values()) p.reject(new Error('The model stopped: ' + (e.message || 'out of memory?'))); pending.clear(); };
   }
   function ask(msg, onEvent) { start(); const id = ++seq; return new Promise((resolve, reject) => { pending.set(id, { resolve, reject, onEvent }); w.postMessage(Object.assign({ id }, msg)); }); }
+  // Qwen3 0.6B first; if this browser runs out of memory for it, the smaller SmolLM2 360M (no tools, same read-outs).
   function load(onProgress) {
-    if (!loading) loading = ask({ op: 'load', base: 'model/' }, ev => onProgress && onProgress(ev)).then(m => { info = m.info; return info; }).catch(e => { loading = null; throw e; });
+    if (!loading) loading = (async () => {
+      try { info = (await ask({ op: 'load', base: 'model/' }, ev => onProgress && onProgress(ev))).info; }
+      catch (e) {
+        if (!(await fetch('lite/model.json', { method: 'HEAD' }).then(r => r.ok, () => false))) throw e;
+        if (w) w.terminate(); w = null; pending.clear();
+        onProgress && onProgress({ load: 'lite' });
+        info = (await ask({ op: 'load', base: 'lite/' }, ev => onProgress && onProgress(ev))).info;
+        info.lite = true;
+      }
+      return info;
+    })().catch(e => { loading = null; throw e; });
     return loading;
   }
   function infoJson() {

@@ -52,5 +52,5 @@ shutil.copy(os.path.join(HERE, "..", "android", "app", "src", "main", "assets", 
 json.dump({"repo": repo, "label": repo.split("/")[-1].replace("-", " ").replace("Qwen3 ", "Qwen3 "), "cfg": cfgv, "bytes": len(data), "pieces": pieces,
            "eos": eos, "end": end_tok, "think": think, "layers": t["num_hidden_layers"], "hidden": t["hidden_size"],
            "heads": t["num_attention_heads"], "system": P.get("tools_nosearch", P["tools"]) if think else None,
-           "presets": sorted(pre)}, open(os.path.join(md, "model.json"), "w"), indent=1)
+           "ctx": 1536 if think else 2048, "presets": sorted(pre)}, open(os.path.join(md, "model.json"), "w"), indent=1)
 print(f"packed {repo}: {len(data) / 1e6:.0f} MB in {len(pieces)} pieces; presets {sorted(pre)}")
