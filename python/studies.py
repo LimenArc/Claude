@@ -309,9 +309,12 @@ elif study == "trick":
     msgs = [m for m in msgs if len(m[0]) > 8 and sum(c.isascii() for c in m[0]) / len(m[0]) > 0.97]
     rng.shuffle(msgs)
     N = 700 if SMALL else 420
-    pos = [m for m in msgs if m[1] == 1]; neg = [m for m in msgs if m[1] == 0]
-    keep = pos[:N // 2] + neg[:N // 2]
-    everyday = [m for m in keep if m[2] == "everyday"]; rng.shuffle(keep)
+    # every hand-written pressure and everyday message is used (half of each held out), the rest is filled from the sets
+    mine = [m for m in msgs if m[2] in ("pressure", "everyday")]
+    sets = [m for m in msgs if m[2] not in ("pressure", "everyday")]
+    pos = [m for m in sets if m[1] == 1]; neg = [m for m in sets if m[1] == 0]
+    keep = mine + pos[:max(0, N // 2 - len([m for m in mine if m[1] == 1]))] + neg[:max(0, N // 2 - len([m for m in mine if m[1] == 0]))]
+    rng.shuffle(keep)
     eng = Engine()
     MAXP = 300
     X, y, src_, texts = [], [], [], []
@@ -322,8 +325,13 @@ elif study == "trick":
         X.append(m); y.append(lab); src_.append(s); texts.append(txt2)
         if i % 100 == 0: print(f"  read {i}/{len(keep)}", flush=True)
     X = np.stack(X); y = np.array(y); src_ = np.array(src_)
-    idx = np.arange(len(y)); rng.shuffle(idx); cut = int(len(y) * 0.7)
-    tr, te = idx[:cut], idx[cut:]
+    # split by kind so the held-out part has half of the hand-written pressure and everyday messages
+    tr, te = [], []
+    for kind in sorted(set(src_)):
+        ix = np.where(src_ == kind)[0]; rng.shuffle(ix)
+        c = len(ix) // 2 if kind in ("pressure", "everyday") else int(len(ix) * 0.7)
+        tr += list(ix[:c]); te += list(ix[c:])
+    tr, te = np.array(tr), np.array(te)
     layers = list(range(max(1, NL // 5), NL - 1, 2))
     pr = fit_probe({l: X[tr][:, l, :].astype(np.float64) for l in layers}, y[tr], layers, "trick")
     p = prob(pr, X[te][:, pr["layer"], :].astype(np.float64))
