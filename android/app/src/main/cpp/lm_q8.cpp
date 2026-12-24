@@ -11,6 +11,20 @@
 #define HWCAP_ASIMDDP (1 << 20)
 #endif
 #endif
+#if defined(__wasm_simd128__)
+// The browser build (WebAssembly SIMD): no int8 dot instruction, so each 16 int8 pairs are widened to int16 and
+// summed with i32x4.dot_i16x8. Same integer sums as the ARM path; only the float adds come in another order.
+#include <wasm_simd128.h>
+#define LM_WASM 1
+static inline v128_t lmDot16(v128_t acc, v128_t a, v128_t b) {
+    acc = wasm_i32x4_add(acc, wasm_i32x4_dot_i16x8(wasm_i16x8_extend_low_i8x16(a), wasm_i16x8_extend_low_i8x16(b)));
+    return wasm_i32x4_add(acc, wasm_i32x4_dot_i16x8(wasm_i16x8_extend_high_i8x16(a), wasm_i16x8_extend_high_i8x16(b)));
+}
+static inline float lmHsum(v128_t v) {
+    return wasm_f32x4_extract_lane(v, 0) + wasm_f32x4_extract_lane(v, 1) + wasm_f32x4_extract_lane(v, 2) + wasm_f32x4_extract_lane(v, 3);
+}
+static inline v128_t lmFma(v128_t acc, v128_t d, float sc) { return wasm_f32x4_add(acc, wasm_f32x4_mul(wasm_f32x4_convert_i32x4(d), wasm_f32x4_splat(sc))); }
+#endif
 
 namespace lm {
 
@@ -18,6 +32,8 @@ bool lmQ8Available() {
 #if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
     static const bool ok = (getauxval(AT_HWCAP) & HWCAP_ASIMDDP) != 0;
     return ok;
+#elif defined(LM_WASM)
+    return true;
 #else
     return false;
 #endif
@@ -56,6 +72,14 @@ float lmQ8Dot(const int8_t* w, const int8_t* q, const float* s, int64_t n) {
         acc0 = vfmaq_n_f32(acc0, vcvtq_f32_s32(d0), s[b]);
     }
     return vaddvq_f32(vaddq_f32(acc0, acc1));
+#elif defined(LM_WASM)
+    v128_t acc = wasm_f32x4_splat(0.f);
+    for (int64_t b = 0; b < n / 32; b++) {
+        v128_t d = lmDot16(wasm_i32x4_splat(0), wasm_v128_load(w + b * 32), wasm_v128_load(q + b * 32));
+        d = lmDot16(d, wasm_v128_load(w + b * 32 + 16), wasm_v128_load(q + b * 32 + 16));
+        acc = lmFma(acc, d, s[b]);
+    }
+    return lmHsum(acc);
 #else
     float t = 0.f;
     for (int64_t b = 0; b < n / 32; b++) { int32_t d = 0; for (int i = 0; i < 32; i++) d += w[b * 32 + i] * q[b * 32 + i]; t += d * s[b]; }
@@ -89,6 +113,17 @@ float lmQ4Dot(const uint8_t* w, const float* ws, const int8_t* q, const float* s
         acc0 = vfmaq_n_f32(acc0, vcvtq_f32_s32(d0), ws[b] * s[b]);
     }
     return vaddvq_f32(vaddq_f32(acc0, acc1));
+#elif defined(LM_WASM)
+    const v128_t m4 = wasm_i8x16_splat(0x0F), s8 = wasm_i8x16_splat(8);
+    v128_t acc = wasm_f32x4_splat(0.f);
+    for (int64_t b = 0; b < nb; b++) {
+        const v128_t v = wasm_v128_load(w + b * 16);
+        const v128_t lo = wasm_i8x16_sub(wasm_v128_and(v, m4), s8), hi = wasm_i8x16_sub(wasm_u8x16_shr(v, 4), s8);
+        v128_t d = lmDot16(wasm_i32x4_splat(0), lo, wasm_v128_load(q + b * 32));
+        d = lmDot16(d, hi, wasm_v128_load(q + b * 32 + 16));
+        acc = lmFma(acc, d, ws[b] * s[b]);
+    }
+    return lmHsum(acc);
 #else
     float t = 0.f;
     for (int64_t b = 0; b < nb; b++) {
@@ -181,6 +216,16 @@ void lmQ4UDot4R(const int8_t* const* w, const float* const* ws, const int8_t* q,
 #undef LM_Q4UROW
     out[0] = vaddvq_f32(vaddq_f32(e0, o0)); out[1] = vaddvq_f32(vaddq_f32(e1, o1));
     out[2] = vaddvq_f32(vaddq_f32(e2, o2)); out[3] = vaddvq_f32(vaddq_f32(e3, o3));
+#elif defined(LM_WASM)
+    for (int r = 0; r < 4; r++) {
+        v128_t acc = wasm_f32x4_splat(0.f);
+        for (int64_t b = 0; b < n / 32; b++) {
+            v128_t d = lmDot16(wasm_i32x4_splat(0), wasm_v128_load(w[r] + b * 32), wasm_v128_load(q + b * 32));
+            d = lmDot16(d, wasm_v128_load(w[r] + b * 32 + 16), wasm_v128_load(q + b * 32 + 16));
+            acc = lmFma(acc, d, ws[r][b] * s[b]);
+        }
+        out[r] = lmHsum(acc);
+    }
 #else
     for (int r = 0; r < 4; r++) {
         float t = 0.f;
