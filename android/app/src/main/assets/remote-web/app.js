@@ -5,6 +5,8 @@
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
 const DEMO = /[?&]demo\b/.test(location.search);
+/** The browser version: the model runs in this browser (local.js), no Fold. */
+const LOCAL = !DEMO && typeof window !== 'undefined' && !!window.FOLDLAB_LOCAL;
 /* Smooth mode: lighter drawing for low-memory phones. On by default in Chrome on Android
    (a Galaxy A15 has 4 GB and a 90 Hz screen), off on iPhone and iPad. ?lite=1 or ?lite=0 forces it. */
 const IS_ANDROID = /Android/i.test(navigator.userAgent);
@@ -58,6 +60,7 @@ class ApiError extends Error { constructor(status, msg, data) { super(msg); this
 
 async function api(path, body, method) {
   if (DEMO) return Demo.call(path, body);
+  if (LOCAL) return Local.call(path, body);
   const opts = { method: method || (body === undefined ? 'GET' : 'POST'), headers: {}, cache: 'no-store' };
   if (store.token) opts.headers['X-Lab-Token'] = store.token;
   if (body !== undefined) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
@@ -73,6 +76,7 @@ async function api(path, body, method) {
 /** POST that streams Server-Sent Events back; onEvent gets each parsed JSON event. onOpen runs once the Fold has answered. */
 async function stream(path, body, onEvent, signal, onOpen) {
   if (DEMO) return Demo.stream(path, body, onEvent, signal);
+  if (LOCAL) return Local.stream(path, body, onEvent, signal);
   let res;
   try {
     res = await fetch(path, {
@@ -115,6 +119,7 @@ function newRid() { return Array.from(crypto.getRandomValues(new Uint8Array(12))
  */
 async function streamRun(path, body, onEvent, signal, onState) {
   if (DEMO) return Demo.stream(path, body, onEvent, signal);
+  if (LOCAL) return Local.stream(path, body, onEvent, signal);
   body.rid = body.rid || newRid();
   let last = -1, finished = false, opened = false, tries = 0, resent = false;
   const handle = ev => {
@@ -382,7 +387,7 @@ async function sendChat(text) {
         const cs = ids.map(conceptOf).filter(Boolean).slice(0, 3);
         if (chat.peek && cs.length && mind.classList.contains('hidden')) { about.textContent = 'Thinking about: ' + cs.map(c => c.label).join(' · '); about.classList.remove('hidden'); }
         if (ev.tps) { chat.lastTps = ev.tps; if (chat.glass) paintVitals(null, null); }
-        if (ev.tps) bubble.append(el('span', { class: 'meta', text: `${ev.tps.toFixed(1)} tok/s on the Fold` +
+        if (ev.tps) bubble.append(el('span', { class: 'meta', text: `${ev.tps.toFixed(1)} tok/s ${LOCAL ? 'in this browser' : 'on the Fold'}` +
           (ev.speed && ev.speed.model ? ` \u00b7 ${Math.round(ev.speed.model)} ms model + ${Math.round(ev.speed.app)} ms app per word` : '') }));
         if (ev.hint) bubble.append(el('span', { class: 'meta hint', text: ev.hint }));
         if (ev.guess != null) bubble.append(guessMeter(ev.guess, ev.guessLevel));
@@ -1484,6 +1489,34 @@ const Demo = (() => {
   };
 })();
 
+/* ================= The browser version: download the model, then open the app ================= */
+async function startLocal() {
+  store.token = 'local';
+  for (const t of ['imagine', 'lab', 'brain']) { const b = $(`.tabbar button[data-tab="${t}"]`); if (b) b.classList.add('hidden'); }
+  const gate = $('#gate'); gate.classList.remove('hidden'); $('#app').classList.add('hidden');
+  $('#codeForm').classList.add('hidden');
+  const sub = gate.querySelector('.sub');
+  const bar = el('div', { class: 'load-bar' }, el('i'));
+  const line = el('p', { class: 'muted sm load-line', text: 'Starting\u2026' });
+  sub.textContent = 'The interpretability app, running in this browser. No Fold, nothing to install.';
+  gate.append(bar, line);
+  const mb = n => (n / 1048576).toFixed(0);
+  const shown = { engine: 'Starting the engine\u2026', tokenizer: 'Reading the word list\u2026', starting: 'Getting the model ready\u2026' };
+  try {
+    await Local.load(ev => {
+      if (ev.load === 'model') { bar.firstChild.style.width = (100 * ev.done / ev.total).toFixed(1) + '%'; line.textContent = `Downloading the model: ${mb(ev.done)} of ${mb(ev.total)} MB. It stays in this browser, so this only happens once.`; }
+      else if (ev.load) line.textContent = shown[ev.load] || '';
+    });
+    gate.classList.add('hidden'); bar.remove(); line.remove();
+    await enterApp();
+  } catch (e) {
+    line.textContent = 'The model couldn\u2019t start in this browser: ' + e.message;
+    const again = el('button', { class: 'btn primary', type: 'button', text: 'Try again' });
+    again.addEventListener('click', () => location.reload());
+    gate.append(again);
+  }
+}
+
 /* ================= Boot ================= */
 function boot() {
   $$('.tabbar button').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
@@ -1505,6 +1538,7 @@ function boot() {
   if (!chat.messages.length && innerWidth < 900) { $('#stage').classList.add('full'); $('#stage').dataset.home = '1'; }
   $('#wordSheet').addEventListener('click', e => { if (e.target.id === 'wordSheet') Web3D.select(-1); });
   if (DEMO) document.body.append(el('div', { class: 'demo-banner', text: 'DEMO · sample numbers, not a real model · code 123456' }));
+  if (LOCAL) { startLocal(); return; }
   // A QR code or shared link can carry the code after #code=
   const m = location.hash.match(/code=(\d{6})/);
   if (m) { history.replaceState(null, '', location.pathname + location.search); tryLogin(m[1]); return; }

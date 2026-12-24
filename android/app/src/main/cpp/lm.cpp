@@ -278,15 +278,31 @@ std::string Model::load(const std::vector<std::string>& files, int ctx, const st
         std::map<std::string, gpt2::StEntry> h;
         uint64_t ds = 0;
         std::string err;
-        if (!gpt2::readSafetensorsHeader(path, h, ds, err)) return err;
-        int fd = open(path.c_str(), O_RDONLY);
-        if (fd < 0) return "cannot open " + path;
         struct stat sb {};
-        fstat(fd, &sb);
-        void* m = mmap(nullptr, (size_t)sb.st_size, PROT_READ, MAP_SHARED, fd, 0);
-        close(fd);
-        if (m == MAP_FAILED) return "mmap failed for " + path;
-        maps_.push_back({m, (size_t)sb.st_size});
+        void* m = nullptr;
+        if (path.rfind("mem:", 0) == 0) {
+            // Weights already in memory (the browser build fetches them straight into the heap): "mem:<address>:<bytes>".
+            // The safetensors header is copied to a small file and read as usual.
+            unsigned long long addr = 0, bytes = 0;
+            if (sscanf(path.c_str() + 4, "%llu:%llu", &addr, &bytes) != 2 || bytes < 8) return "bad memory weights";
+            m = (void*)(uintptr_t)addr; sb.st_size = (off_t)bytes;
+            uint64_t hl = 0; memcpy(&hl, m, 8);
+            if (hl + 8 > bytes) return "bad memory weights header";
+            const std::string hp = "/tmp/lm_header.safetensors";
+            FILE* f = fopen(hp.c_str(), "wb"); if (!f) return "cannot write header";
+            fwrite(m, 1, (size_t)(8 + hl), f); fclose(f);
+            if (!gpt2::readSafetensorsHeader(hp, h, ds, err)) return err;
+            remove(hp.c_str());
+        } else {
+            if (!gpt2::readSafetensorsHeader(path, h, ds, err)) return err;
+            int fd = open(path.c_str(), O_RDONLY);
+            if (fd < 0) return "cannot open " + path;
+            fstat(fd, &sb);
+            m = mmap(nullptr, (size_t)sb.st_size, PROT_READ, MAP_SHARED, fd, 0);
+            close(fd);
+            if (m == MAP_FAILED) return "mmap failed for " + path;
+            maps_.push_back({m, (size_t)sb.st_size});
+        }
         for (auto& [name, e] : h) {
             if (ds + e.end > (uint64_t)sb.st_size) return "file truncated: " + path;
             const char* p = (const char*)m + ds + e.begin;

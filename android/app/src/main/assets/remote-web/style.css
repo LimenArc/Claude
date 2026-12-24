@@ -554,3 +554,8 @@ input[type=range]::-webkit-slider-thumb{box-shadow:0 1px 4px rgba(0,0,0,.5)!impo
 .msg.ai .why-say{font-weight:600;font-size:13px;margin:6px 0 4px}
 .msg.ai .why-user span{padding:1px 3px;border-radius:4px;background:rgba(62,224,240,var(--s,0))}
 .msg.ai .why-user.own span{background:rgba(155,123,255,var(--s,0))}
+
+/* browser version: model download */
+.load-bar{width:min(320px,80vw);height:6px;border-radius:3px;background:rgba(255,255,255,.08);overflow:hidden;margin:18px auto 8px}
+.load-bar i{display:block;height:100%;width:0;background:var(--accent,#7aa7ff);transition:width .3s}
+.load-line{text-align:center;max-width:340px;margin:0 auto}

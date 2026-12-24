@@ -12,3 +12,5 @@ android/keystore/
 *.jks
 *.keystore
 keystore.properties
+web/site/lm.js
+web/site/lm.wasm

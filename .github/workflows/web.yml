@@ -1,0 +1,71 @@
+name: Fold Lab in the browser
+# Builds the app's engine for the browser (WebAssembly), packs each model with its read-outs, runs the browser
+# version's own worker on the real model in Node, and keeps the packed site on a branch of its own for publishing.
+on:
+  push:
+    branches: [claude/foldlink-web]
+concurrency:
+  group: web-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: write
+jobs:
+  pack:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        repo: [Qwen/Qwen3-0.6B, HuggingFaceTB/SmolLM2-360M-Instruct]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: The app's own system prompt (from the app's Kotlin)
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -sSfL --retry 4 -o kc.zip https://github.com/JetBrains/kotlin/releases/download/v2.1.0/kotlin-compiler-2.1.0.zip && unzip -q kc.zip
+          curl -sSfL --retry 4 -o json.jar https://repo1.maven.org/maven2/org/json/json/20240303/json-20240303.jar
+          cd "$GITHUB_WORKSPACE"; S=android/app/src/main/java/dev/gpt2interp
+          "$RUNNER_TEMP/kotlinc/bin/kotlinc" $S/ToolCalls.kt $S/LocalTools.kt $S/AgentCore.kt python/PromptDump.kt -cp "$RUNNER_TEMP/json.jar" -include-runtime -d "$RUNNER_TEMP/p.jar" 2>&1 | grep -v "^warning" || true
+          java -cp "$RUNNER_TEMP/p.jar:$RUNNER_TEMP/json.jar" PromptDumpKt python/agent_fixtures.json "$RUNNER_TEMP/prompts.json"
+      - name: Build the app's engine (for packing) and the browser engine
+        run: |
+          C=android/app/src/main/cpp
+          g++ -O3 -march=armv8.2-a+dotprod -std=c++17 -c $C/lm_q8.cpp -o lm_q8.o
+          g++ -O3 -fopenmp -ffp-contract=fast -std=c++17 -I $C python/lmcheck.cpp $C/lm.cpp $C/gpt2.cpp lm_q8.o -o lmcheck
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install latest >/dev/null && "$RUNNER_TEMP/emsdk/emsdk" activate latest >/dev/null
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh" >/dev/null 2>&1
+          bash web/build.sh
+      - name: Pack the model
+        run: |
+          pip install --quiet huggingface_hub
+          S="$RUNNER_TEMP/site"; mkdir -p "$S"
+          cp -r android/app/src/main/assets/remote-web/* "$S/"
+          cp web/site/* "$S/"
+          sed -i 's#<script src="web3d.js"></script>#<script src="local.js"></script>\n<script src="web3d.js"></script>#' "$S/index.html"
+          grep -c 'local.js' "$S/index.html"
+          python python/web_pack.py ${{ matrix.repo }} "$RUNNER_TEMP/prompts.json" "$PWD/lmcheck" "$S"
+          ls -la "$S" "$S/model"
+      - name: Run the browser version on the real model
+        run: |
+          cd "$RUNNER_TEMP"
+          /usr/bin/time -v node "$GITHUB_WORKSPACE/web/test_node.js" "$RUNNER_TEMP/site" 2> time.txt; cat time.txt | grep -E "Maximum resident|Elapsed" || true
+          cat web-test.json
+      - name: Keep the packed site on its own branch
+        run: |
+          B="claude/foldlink-web-site-$(echo '${{ matrix.repo }}' | tr '/A-Z.' '-a-z-')"
+          cd "$RUNNER_TEMP/site"; rm -rf ../_work
+          cp "$RUNNER_TEMP/web-test.json" .
+          git init -q -b "$B"; git config user.name Claude; git config user.email noreply@anthropic.com
+          git add -A; git commit -qm "Packed browser site for ${{ matrix.repo }}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" "$B"
