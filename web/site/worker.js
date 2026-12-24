@@ -313,7 +313,7 @@ async function chat(id, req) {
     const span = rounds === 0 ? userSpan(ids) : null;
     const probes = []; let ti = -1, gi = -1, hi = -1;
     if (span && ok('trick')) { const p = PRE.trick.json; ti = probes.length; probes.push({ layer: p.layer, v: PRE.trick.vec, from: span[0], to: replyAt, max: p.maxWords + 16 }); }
-    if (rounds === 0 && ok('guess')) { const p = PRE.guess.json; gi = probes.length; probes.push({ layer: p.layer, v: PRE.guess.vec, from: replyAt, to: replyAt + p.maxWords, max: p.maxWords }); }
+    if (rounds === 0 && ok('guess') && span && T.decode(ids.slice(span[0], span[1])).includes('?')) { const p = PRE.guess.json; gi = probes.length; probes.push({ layer: p.layer, v: PRE.guess.vec, from: replyAt, to: replyAt + p.maxWords, max: p.maxWords }); }
     if (span && req.peek && KIT && span[1] > span[0] + 1) { hi = probes.length; for (const u of KIT.units) probes.push({ layer: KIT.peekLayer, v: u, from: span[0] + 1, to: span[1], max: 1 << 20 }); }
     setProbes(probes);
     if (harder && rounds === 0) setSteers(baseSteer.concat([{ layer: harder.json.layer, v: harder.vec, scale: harder.json.gain, from: replyAt - 1, to: replyAt + harder.json.words }]));

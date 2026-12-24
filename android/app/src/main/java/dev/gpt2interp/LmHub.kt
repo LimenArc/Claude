@@ -922,9 +922,12 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         val replyAt = start + prompt.size
         // The meter was checked on answers written straight from what the model knows, so it reads only those (not
         // thinking, not a tool call, not an answer written from search results).
-        val gProbe = if (!think && firstRound && lead.isEmpty()) guessProbe(e) else null
         val tProbe = if (firstRound) trickProbe(e) else null
         val usRel = userHead(e, t)?.let { Readouts.userStart(prompt, it) } ?: -1
+        // ...and only answers to a question: on a message that asks nothing (venting, a story) it lit up red on replies
+        // that only repeated the person's own words, which says nothing about guessing.
+        val asked = usRel >= 0 && t.decode(prompt.copyOfRange(usRel, prompt.size)).contains('?')
+        val gProbe = if (!think && firstRound && lead.isEmpty() && asked) guessProbe(e) else null
         val pl = ArrayList<Int>(); val pv = ArrayList<FloatArray>(); val pf = ArrayList<Int>(); val pt = ArrayList<Int>(); val pm = ArrayList<Int>()
         var ti = -1; var gi = -1; var hi = -1
         // what's on its mind while it reads the message: each concept's mean over the person's own words

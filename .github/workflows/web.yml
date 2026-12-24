@@ -59,8 +59,9 @@ jobs:
       - name: Run the browser version on the real model
         run: |
           cd "$RUNNER_TEMP"
-          /usr/bin/time -v node "$GITHUB_WORKSPACE/web/test_node.js" "$RUNNER_TEMP/site" 2> time.txt; cat time.txt | grep -E "Maximum resident|Elapsed" || true
-          cat web-test.json
+          /usr/bin/time -v -o time.txt node "$GITHUB_WORKSPACE/web/test_node.js" "$RUNNER_TEMP/site" && ok=1 || ok=0
+          grep -E "Maximum resident|Elapsed" time.txt || true
+          [ "$ok" = 1 ] && cat web-test.json
       - name: Keep the packed site on its own branch
         run: |
           B="claude/foldlink-web-site-$(echo '${{ matrix.repo }}' | tr '/A-Z.' '-a-z-')"

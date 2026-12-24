@@ -13,6 +13,7 @@ global.fetch = async url => {
   const b = fs.readFileSync(f);
   return { ok: true, status: 200, body: null, arrayBuffer: async () => b.buffer.slice(b.byteOffset, b.byteOffset + b.length) };
 };
+process.on('unhandledRejection', e => { console.error('UNHANDLED', e); process.exit(1); });
 const waiting = new Map(); let seq = 0;
 global.postMessage = m => { const w = waiting.get(m.id); if (!w) return; if (m.ev) w.evs.push(m.ev); if (m.end || m.error) { waiting.delete(m.id); m.error ? w.rej(new Error(m.error)) : w.res(Object.assign(m, { evs: w.evs })); } };
 importScripts('worker.js');
