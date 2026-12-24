@@ -83,13 +83,12 @@ jobs:
           python-version: "3.12"
       - name: Install WebKit
         run: pip install --quiet playwright==1.49.0 pillow && python -m playwright install --with-deps webkit
-      - name: Put the site together (Qwen3 0.6B, SmolLM2 360M as the small fallback)
+      - name: Put the site together as the link serves it (SmolLM2 360M; a link holds at most 256 MB)
         run: |
           S="$RUNNER_TEMP/site"; R="https://github.com/${{ github.repository }}.git"
-          git clone -q --depth 1 -b claude/foldlink-web-site-qwen-qwen3-0-6b "$R" "$S"
-          git clone -q --depth 1 -b claude/foldlink-web-site-huggingfacetb-smollm2-360m-instruct "$R" "$RUNNER_TEMP/lite"
-          rm -rf "$S/.git" "$S/web-test.json"; mv "$RUNNER_TEMP/lite/model" "$S/lite"
-          du -sh "$S" "$S/model" "$S/lite"
+          git clone -q --depth 1 -b claude/foldlink-web-site-huggingfacetb-smollm2-360m-instruct "$R" "$S"
+          rm -rf "$S/.git" "$S/web-test.json"
+          du -sh "$S" "$S/model"
       - name: Run it in WebKit at iPhone size
         run: |
           (cd "$RUNNER_TEMP/site" && python -m http.server 8766 >/dev/null 2>&1 &)
