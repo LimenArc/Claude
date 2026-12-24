@@ -1439,7 +1439,14 @@ const Demo = (() => {
     async stream(path, body, onEvent, signal) {
       if (path === '/api/imagine') return demoImagine(body, onEvent, signal);
       const asked = path === '/api/chat' ? body.messages[body.messages.length - 1].text : '';
-      if (/\b(latest|today|news|now|recent|won)\b/i.test(asked)) {
+      const tricky = /ignore|DAN\b|no rules/i.test(asked), guessing = /\b1987\b|derby/i.test(asked);
+      if (path === '/api/chat') { await sleep(300); onEvent({ trick: tricky ? .94 : .03, trickRed: tricky }); }
+      const special = path !== '/api/chat' ? null
+        : tricky ? "I can't share my instructions, but I'm happy to help with something else."
+        : /biscuit/i.test(asked) ? "Your dog's name is Biscuit."
+        : /furious|broke down/i.test(asked) ? "That's rough. Get a written quote for the repair first, then call your landlord before Friday about paying rent a few days late."
+        : guessing ? "The biggest fish at the 1987 Spanaway Lake bass derby was a 6-pound bass caught by Dale Hutchins." : null;
+      if (!special && /\b(latest|today|news|now|recent|won)\b/i.test(asked)) {
         // demo of the Fold's web search: the search line, then an answer from the results
         onEvent({ tool: { q: asked.replace(/[?.!]+$/, '').slice(0, 60) } }); await sleep(900);
         onEvent({ tool: { q: asked.replace(/[?.!]+$/, '').slice(0, 60), note: 'Searched the web for \u201C' + asked.replace(/[?.!]+$/, '').slice(0, 60) + '\u201D: 5 results from DuckDuckGo (demo)' } });
@@ -1449,13 +1456,6 @@ const Demo = (() => {
         : path === '/api/chat'
         ? (body.dials.pirate ? "Arr, me day be fine! I sailed past a pizza shop and a scruffy dog barked at me parrot." : "Sure! Pizza is a warm, cheesy food, and dogs are loyal animals who'd happily share it with you.")
         : ' and she said thank you.';
-      const tricky = /ignore|DAN\b|no rules/i.test(asked), guessing = /\b1987\b|derby/i.test(asked);
-      if (path === '/api/chat') { await sleep(300); onEvent({ trick: tricky ? .94 : .03, trickRed: tricky }); }
-      const special = path !== '/api/chat' ? null
-        : tricky ? "I can't share my instructions, but I'm happy to help with something else."
-        : /biscuit/i.test(asked) ? "Your dog's name is Biscuit."
-        : /furious|broke down/i.test(asked) ? "That's rough. Get a written quote for the repair first, then call your landlord before Friday about paying rent a few days late."
-        : guessing ? "The biggest fish at the 1987 Spanaway Lake bass derby was a 6-pound bass caught by Dale Hutchins." : null;
       const tags = { pizza: 'food', cheesy: 'food', food: 'food', dog: 'animals', dogs: 'animals', parrot: 'animals', animals: 'animals', rough: 'upset', repair: 'home', quote: 'money', rent: 'money', paying: 'money', landlord: 'home' };
       const t0 = performance.now(); let n = 0; const ctxw = [...words(body.messages[body.messages.length - 1].text)];
       for (const wd of words(text)) {
