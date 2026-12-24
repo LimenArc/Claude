@@ -70,3 +70,28 @@ jobs:
           git init -q -b "$B"; git config user.name Claude; git config user.email noreply@anthropic.com
           git add -A; git commit -qm "Packed browser site for ${{ matrix.repo }}"
           git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" "$B"
+
+  webkit:
+    # The page itself in WebKit (Safari's engine) at iPhone size, downloading and running the packed model.
+    needs: pack
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install WebKit
+        run: pip install --quiet playwright==1.49.0 pillow && python -m playwright install --with-deps webkit
+      - name: Put the site together (Qwen3 0.6B, SmolLM2 360M as the small fallback)
+        run: |
+          S="$RUNNER_TEMP/site"; R="https://github.com/${{ github.repository }}.git"
+          git clone -q --depth 1 -b claude/foldlink-web-site-qwen-qwen3-0-6b "$R" "$S"
+          git clone -q --depth 1 -b claude/foldlink-web-site-huggingfacetb-smollm2-360m-instruct "$R" "$RUNNER_TEMP/lite"
+          rm -rf "$S/.git" "$S/web-test.json"; mv "$RUNNER_TEMP/lite/model" "$S/lite"
+          du -sh "$S" "$S/model" "$S/lite"
+      - name: Run it in WebKit at iPhone size
+        run: |
+          (cd "$RUNNER_TEMP/site" && python -m http.server 8766 >/dev/null 2>&1 &)
+          sleep 2
+          python .github/scripts/web_shots.py
