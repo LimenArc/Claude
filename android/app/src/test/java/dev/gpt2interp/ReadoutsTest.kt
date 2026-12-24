@@ -42,5 +42,10 @@ class ReadoutsTest {
         val sh = Readouts.shares(floatArrayOf(2f, -1f, 0f, 6f))
         assertEquals(0.25f, sh[0], 1e-6f); assertEquals(0f, sh[1], 1e-6f); assertEquals(0.75f, sh[3], 1e-6f)
         assertEquals(0f, Readouts.shares(floatArrayOf(-1f, 0f)).sum(), 1e-6f)
+        // the same word in the message and the reply is one unit; small words are left out
+        val u = Readouts.units(listOf(Triple("What", 0 to 1, false), Triple("is", 1 to 2, false), Triple("France?", 4 to 5, false),
+            Triple("The", 10 to 11, true), Triple("France", 13 to 14, true), Triple("dog's", 15 to 16, true)))
+        assertEquals(listOf("France", "dog's"), u.map { it.label })
+        assertEquals(listOf(4 to 5, 13 to 14), u[0].spans); assertFalse(u[0].own); assertTrue(u[1].own)
     }
 }

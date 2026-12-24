@@ -1064,20 +1064,22 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
     /** "Why'd it say that": takes each of the person's words out in turn and sees how much less likely the reply word gets. */
     private suspend fun whyCore(e: ModelEntry, eng: LmEngine, t: TextTokenizer, ids: IntArray, userFrom: Int, userTo: Int, replyFrom: Int, target: Int): WhyResult? {
         if (target <= userTo || target >= ids.size) return null
-        var spans = Readouts.wordSpans(userFrom, userTo) { t.tokenText(ids[it]) }
-        if (spans.isEmpty()) return null
-        // Long messages: neighbouring words are taken out together, so it stays quick (fewer for the hybrid model, which re-reads more).
-        val cap = if (e.hybrid) 24 else 64
-        if (spans.size > cap) { val per = (spans.size + cap - 1) / cap; spans = spans.chunked(per).map { it.first().first to it.last().second } }
-        // and the reply's own words just before it (up to 24), since it can be going off what it already wrote
-        val own = Readouts.wordSpans(maxOf(replyFrom, userTo), target) { t.tokenText(ids[it]) }.takeLast(if (e.hybrid) 12 else 24)
-        val all = spans + own
-        val drops = eng.occlusion(ids.copyOfRange(0, target + 1), target, IntArray(all.size) { all[it].first }, IntArray(all.size) { all[it].second }) ?: return null
+        val mine = Readouts.wordSpans(userFrom, userTo) { t.tokenText(ids[it]) }
+        if (mine.isEmpty()) return null
+        // and the reply's own words just before it, since it can be going off what it already wrote
+        val own = Readouts.wordSpans(maxOf(replyFrom, userTo), target) { t.tokenText(ids[it]) }.takeLast(24)
+        val text = { sp: Pair<Int, Int> -> t.decode(ids.copyOfRange(sp.first, sp.second)).trim() }
+        var units = Readouts.units(mine.map { Triple(text(it), it, false) } + own.map { Triple(text(it), it, true) })
+        if (units.isEmpty()) return null
+        // Long messages: fewer words checked so it stays quick (fewer still on the hybrid model, which re-reads more).
+        units = units.takeLast(if (e.hybrid) 24 else 64)
+        val st = ArrayList<Int>(); val en = ArrayList<Int>(); val gr = ArrayList<Int>()
+        units.forEachIndexed { g, u -> for ((a, b) in u.spans) { st += a; en += b; gr += g } }
+        val drops = eng.occlusion(ids.copyOfRange(0, target + 1), target, st.toIntArray(), en.toIntArray(), gr.toIntArray()) ?: return null
         kvLen = 0; guestKv = null   // the cache now holds the trial runs; the conversation is re-read next time
-        val words = all.map { (a, b) -> t.decode(ids.copyOfRange(a, b)).trim() }
         val sh = Readouts.shares(drops)
-        return WhyResult(t.decode(ids.copyOfRange(target, target + 1)).trim(), words, sh.toList(), drops.toList(), (drops.maxOrNull() ?: 0f) < 0.5f,
-            List(all.size) { it >= spans.size })
+        return WhyResult(t.decode(ids.copyOfRange(target, target + 1)).trim(), units.map { it.label }, sh.toList(), drops.toList(), (drops.maxOrNull() ?: 0f) < 0.5f,
+            units.map { it.own })
     }
 
     /** The reply's words (token spans, absolute) for tapping, after any thinking. */

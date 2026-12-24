@@ -15,7 +15,7 @@
 //   probes k (layer vecfile from to max)...  read-outs added up over positions [from, to), at most max of them
 //   genx maxNew meanout n id...              greedy reply with the mean residual over the reply's words after every
 //                                            layer -> meanout ("-": skip) -> "ok ids | probability of each | probe sum count ..."
-//   occl target k (a b)... n id...           drop in log-probability of ids[target] when each span [a, b) is taken out
+//   occl target k (a b g)... n id...         drop in log-probability of ids[target] when each unit g (its spans [a, b)) is taken out
 #include <cmath>
 #include <cstdio>
 #include <iostream>
@@ -114,7 +114,8 @@ int main() {
             }
         } else if (cmd == "occl") {
             int target, k; in >> target >> k;
-            std::vector<std::pair<int, int>> sp(k); for (auto& x : sp) in >> x.first >> x.second;
+            std::vector<std::vector<std::pair<int, int>>> sp;
+            for (int i = 0; i < k; i++) { int a, b, g; in >> a >> b >> g; if (g < 0 || g > 4096) { err = "bad unit"; break; } if ((int)sp.size() <= g) sp.resize(g + 1); sp[g].push_back({a, b}); }
             std::vector<int> ids; readIds(ids);
             if (target <= 0 || target >= (int)ids.size()) err = "bad target";
             else { auto o = m.occlusion(ids.data(), target, sp, err); for (float v : o) ok << " " << v; }

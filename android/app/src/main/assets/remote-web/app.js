@@ -441,7 +441,7 @@ function whyButton(bubble, asked, replyText) {
     if (open) { open.remove(); return; }
     const text = replyText();
     const box = el('div', { class: 'why' });
-    box.append(el('p', { class: 'muted sm', text: 'Tap a word of the answer. Each of your words, and its own words just before, is taken out in turn to see how much that word depended on it.' }));
+    box.append(el('p', { class: 'muted sm', text: 'Tap a word of the answer. Each of your words, and its own words just before, is taken out in turn to see how much that word depended on it. Small words like \u201Cthe\u201D and \u201Cis\u201D are left out.' }));
     const words = el('p', { class: 'why-words' });
     const out = el('div', { class: 'why-out' });
     for (const m of text.matchAll(/\S+/g)) {

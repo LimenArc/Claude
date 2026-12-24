@@ -591,7 +591,7 @@ internal fun WhyPanel(hub: LmHub, m: ChatMsg, close: () -> Unit) {
             Text("Why'd it say that?", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
             IconButton(onClick = close) { Icon(Icons.Filled.Close, "Close") }
         }
-        Text("Tap a word of the answer. Each of your words, and its own words just before, is taken out in turn to see how much that word depended on it.",
+        Text("Tap a word of the answer. Each of your words, and its own words just before, is taken out in turn to see how much that word depended on it. Small words like \"the\" and \"is\" are left out.",
             fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         FlowRow(Modifier.padding(top = 6.dp)) {
             words.take(160).forEachIndexed { i, sp ->

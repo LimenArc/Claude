@@ -52,7 +52,7 @@ object Native {
     external fun lmSetSteersW(h: Long, layers: IntArray, vecs: FloatArray, scales: FloatArray, froms: IntArray, tos: IntArray)
     external fun lmSetProbes(h: Long, layers: IntArray, vecs: FloatArray, froms: IntArray, tos: IntArray, maxs: IntArray)
     external fun lmProbeRead(h: Long): FloatArray
-    external fun lmOcclusion(h: Long, tokens: IntArray, target: Int, starts: IntArray, ends: IntArray): FloatArray?
+    external fun lmOcclusion(h: Long, tokens: IntArray, target: Int, starts: IntArray, ends: IntArray, groups: IntArray): FloatArray?
     external fun lmSetKnockouts(h: Long, layers: ByteArray, heads: ByteArray)
     external fun lmCaptureLayer(h: Long, layer: Int)
     external fun lmLastResid(h: Long): FloatArray
@@ -152,9 +152,9 @@ class LmEngine(private val handle: Long) {
         withContext(Engine.dispatcher) { Native.lmSetProbes(handle, layers, vecs, froms, tos, maxs) }
     /** [sum, count] per probe. */
     suspend fun probeRead(): FloatArray = withContext(Engine.dispatcher) { Native.lmProbeRead(handle) }
-    /** Drop in log-probability of tokens[target] when each span [starts[i], ends[i]) is taken out. */
-    suspend fun occlusion(tokens: IntArray, target: Int, starts: IntArray, ends: IntArray): FloatArray? =
-        withContext(Engine.dispatcher) { Native.lmOcclusion(handle, tokens, target, starts, ends) }
+    /** Drop in log-probability of tokens[target] when each unit is taken out: span i, [starts[i], ends[i]), belongs to unit groups[i]. */
+    suspend fun occlusion(tokens: IntArray, target: Int, starts: IntArray, ends: IntArray, groups: IntArray): FloatArray? =
+        withContext(Engine.dispatcher) { Native.lmOcclusion(handle, tokens, target, starts, ends, groups) }
     /** layers[l]: 1 = attention off, 2 = MLP off, 3 = both. heads[l * H + h] = 1: that head off. */
     suspend fun setKnockouts(layers: ByteArray, heads: ByteArray) = withContext(Engine.dispatcher) { Native.lmSetKnockouts(handle, layers, heads) }
     suspend fun captureLayer(layer: Int) = withContext(Engine.dispatcher) { Native.lmCaptureLayer(handle, layer) }

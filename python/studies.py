@@ -161,6 +161,13 @@ def write_probe(name, pr, extra):
     json.dump({"repo": repo, "hidden": int(pr["v"].shape[0]), "layers": NL, "layer": pr["layer"], "bias": float(pr["bias"]), **extra}, open(jsp, "w"), indent=1)
     emit([binp, jsp])
 
+STOP = set("a an the is are was were be been am of in on at to for from by with and or but as it its this that these those what which "
+           "who whom whose where when why how do does did i me my you your we our they their he she his her him there here has have had "
+           "will would can could should so than then too very just s".split())
+def norm_word(w):
+    w = w.lower().strip(".,!?;:'\"()[]")
+    return w[:-2] if w.endswith("'s") else w
+
 def word_spans(ids, us, ue):
     """The user's words as token spans: a new word starts at a piece that begins with a space or a new line
     (the app groups them the same way)."""
@@ -427,13 +434,23 @@ elif study == "why":
         if tgt is None:
             print(f"  [skip] the reply never said {c['answer']!r}: {reply[:100]!r}"); continue
         ids = full + out[:tgt + 1]; target = len(full) + tgt
-        # the person's words and the reply's own words before the answer word (as the app does: it can be going off what it
-        # already wrote, e.g. "The capital of Japan is" -> "Tokyo")
+        # The person's words and the reply's own words before the answer word, as the app groups them: the same word
+        # in both is taken out everywhere at once (else each copy covers for the other), and small words ("the", "is")
+        # are left out, since taking those out only breaks the grammar.
         spans, words = word_spans(ids, us, ue)
         own_sp, own_w = word_spans(ids, len(full), target)
         own_sp, own_w = own_sp[-24:], own_w[-24:]
-        allsp = spans + own_sp; allw = words + own_w; own = [False] * len(spans) + [True] * len(own_sp)
-        r = eng.cmd(f"occl {target} {len(allsp)} " + " ".join(f"{a} {b}" for a, b in allsp) + f" {len(ids)} {' '.join(map(str, ids))}")
+        units, uw, uown = {}, [], []
+        for (sp_, w), isown in [(x, False) for x in zip(spans, words)] + [(x, True) for x in zip(own_sp, own_w)]:
+            k = norm_word(w)
+            if not k or k in STOP: continue
+            if k not in units: units[k] = []; uw.append(w.strip(".,!?;:'\"()")); uown.append(isown)
+            units[k].append(sp_)
+        keys = list(units)
+        if not keys: print(f"  [skip] no content words: {c['user']!r}"); continue
+        allsp = [(a_, b_, gi) for gi, k in enumerate(keys) for (a_, b_) in units[k]]
+        allw = uw; own = uown
+        r = eng.cmd(f"occl {target} {len(allsp)} " + " ".join(f"{a} {b} {g}" for a, b, g in allsp) + f" {len(ids)} {' '.join(map(str, ids))}")
         drops = [float(x) for x in r.split()]
         order = sorted(range(len(drops)), key=lambda i: -drops[i])
         top = [allw[i] for i in order[:3]]

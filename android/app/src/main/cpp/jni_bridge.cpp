@@ -276,12 +276,16 @@ JNIEXPORT jfloatArray JNICALL Java_dev_gpt2interp_Native_lmProbeRead(JNIEnv* env
     return toJava(env, o);
 }
 // Leave-one-out attribution: drop in log-probability of tokens[target] when each span [starts[i], ends[i]) is removed.
-JNIEXPORT jfloatArray JNICALL Java_dev_gpt2interp_Native_lmOcclusion(JNIEnv* env, jobject, jlong h, jintArray tokens, jint target, jintArray starts, jintArray ends) {
+// groups[i]: which unit span i belongs to (spans of one unit are taken out together); one result per unit.
+JNIEXPORT jfloatArray JNICALL Java_dev_gpt2interp_Native_lmOcclusion(JNIEnv* env, jobject, jlong h, jintArray tokens, jint target, jintArray starts, jintArray ends, jintArray groups) {
     auto& m = LH(h)->model;
     jsize n = env->GetArrayLength(tokens), k = env->GetArrayLength(starts);
-    std::vector<int> t((size_t)n), a((size_t)k), b((size_t)k);
+    if (env->GetArrayLength(ends) != k || env->GetArrayLength(groups) != k) return nullptr;
+    std::vector<int> t((size_t)n), a((size_t)k), b((size_t)k), g((size_t)k);
     env->GetIntArrayRegion(tokens, 0, n, t.data()); env->GetIntArrayRegion(starts, 0, k, a.data()); env->GetIntArrayRegion(ends, 0, k, b.data());
-    std::vector<std::pair<int, int>> sp; for (jsize i = 0; i < k; i++) sp.push_back({a[i], b[i]});
+    env->GetIntArrayRegion(groups, 0, k, g.data());
+    int nu = 0; for (int x : g) { if (x < 0 || x > 4096) return nullptr; nu = std::max(nu, x + 1); }
+    std::vector<std::vector<std::pair<int, int>>> sp((size_t)nu); for (jsize i = 0; i < k; i++) sp[(size_t)g[i]].push_back({a[i], b[i]});
     std::string err;
     if (target <= 0 || target >= n) return nullptr;
     auto o = m.occlusion(t.data(), target, sp, err);

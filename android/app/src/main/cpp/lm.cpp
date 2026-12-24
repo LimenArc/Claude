@@ -792,19 +792,24 @@ static float logProb(const std::vector<float>& lg, int tok) {
     double z = 0; for (float v : lg) z += std::exp((double)v - mx);
     return (float)((double)lg[tok] - mx - std::log(z));
 }
-std::vector<float> Model::occlusion(const int* tokens, int target, const std::vector<std::pair<int, int>>& spans, std::string& err) {
-    std::vector<float> out(spans.size(), 0.f), lg;
+std::vector<float> Model::occlusion(const int* tokens, int target, const std::vector<std::vector<std::pair<int, int>>>& units, std::string& err) {
+    std::vector<float> out(units.size(), 0.f), lg;
     if (target <= 0) { err = "nothing before that word"; return out; }
     const int k0 = loadSnapshot(tokens, target);
     if (!(err = forward(tokens + k0, target - k0, k0, lg)).empty()) return out;
     const float base = logProb(lg, tokens[target]);
-    // Latest span first: each run only rewrites the cache from its own start, so earlier spans still find a good prefix.
-    std::vector<int> order(spans.size()); for (size_t i = 0; i < order.size(); i++) order[i] = (int)i;
-    std::sort(order.begin(), order.end(), [&](int x, int y) { return spans[x].first > spans[y].first; });
+    auto first = [&](int u) { int m = target; for (auto& s : units[u]) m = std::min(m, s.first); return m; };
+    // Latest unit first: each run only rewrites the cache from its own start, so earlier units still find a good prefix.
+    std::vector<int> order(units.size()); for (size_t i = 0; i < order.size(); i++) order[i] = (int)i;
+    std::sort(order.begin(), order.end(), [&](int x, int y) { return first(x) > first(y); });
     for (int i : order) {
-        const int a = spans[i].first, b = spans[i].second;
-        if (a < 0 || b <= a || b > target) continue;
-        std::vector<int> mod(tokens, tokens + a); mod.insert(mod.end(), tokens + b, tokens + target);
+        const int a = first(i);
+        bool okU = !units[i].empty();
+        std::vector<char> drop((size_t)target, 0);
+        for (auto& s : units[i]) { if (s.first < 0 || s.second <= s.first || s.second > target) { okU = false; break; } for (int p = s.first; p < s.second; p++) drop[p] = 1; }
+        if (!okU) continue;
+        std::vector<int> mod(tokens, tokens + a);
+        for (int p = a; p < target; p++) if (!drop[p]) mod.push_back(tokens[p]);
         if (mod.empty()) continue;
         int s0 = 0;
         if (!c_.hybrid && a > 0 && a <= len_ && (int)hist_.size() >= a) s0 = std::min(a, (int)mod.size() - 1);

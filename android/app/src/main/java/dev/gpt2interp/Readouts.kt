@@ -87,6 +87,28 @@ object Readouts {
         return out
     }
 
+    /** Small words left out of "why'd it say that": taking them out only breaks the grammar (python/studies.py uses the same list). */
+    val STOP = ("a an the is are was were be been am of in on at to for from by with and or but as it its this that these those what which " +
+        "who whom whose where when why how do does did i me my you your we our they their he she his her him there here has have had " +
+        "will would can could should so than then too very just s").split(" ").toSet()
+    fun normWord(w: String): String {
+        val x = w.lowercase().trim('.', ',', '!', '?', ';', ':', '\'', '"', '(', ')', '[', ']')
+        return if (x.endsWith("'s")) x.dropLast(2) else x
+    }
+    class Unit(val label: String, val own: Boolean, val spans: List<Pair<Int, Int>>)
+    /**
+     * Words grouped for "why'd it say that": the same word in the message and the reply is taken out everywhere at once
+     * (or each copy covers for the other); small words are left out. [words]: (text, span, is the reply's own) in order.
+     */
+    fun units(words: List<Triple<String, Pair<Int, Int>, Boolean>>): List<Unit> {
+        val m = LinkedHashMap<String, Triple<String, Boolean, MutableList<Pair<Int, Int>>>>()
+        for ((w, sp, own) in words) {
+            val k = normWord(w); if (k.isEmpty() || k in STOP) continue
+            m.getOrPut(k) { Triple(w.trim('.', ',', '!', '?', ';', ':', '\'', '"', '(', ')'), own, ArrayList()) }.third += sp
+        }
+        return m.values.map { Unit(it.first, it.second, it.third) }
+    }
+
     /** Leave-one-out scores to shares of the push (only words that made the reply word more likely count). */
     fun shares(drops: FloatArray): FloatArray {
         val pos = FloatArray(drops.size) { maxOf(0f, drops[it]) }

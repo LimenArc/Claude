@@ -70,7 +70,9 @@ public:
     std::vector<Probe> probes;
     // Leave-one-out attribution ("why'd it say that"): how much the log-probability of tokens[target] drops when
     // each span [a, b) of the earlier tokens is taken out. Leaves the conversation cache changed.
-    std::vector<float> occlusion(const int* tokens, int target, const std::vector<std::pair<int, int>>& spans, std::string& err);
+    // Leave-one-out attribution: the drop in log-probability of tokens[target] when each unit is taken out. A unit is one
+    // or more spans [a, b) taken out together (the same word in the message and in the reply).
+    std::vector<float> occlusion(const int* tokens, int target, const std::vector<std::vector<std::pair<int, int>>>& units, std::string& err);
     // Knock-outs: per layer, bit 1 removes the attention (or DeltaNet) output, bit 2 removes the MLP output.
     std::vector<uint8_t> koLayer;
     // Per layer and attention head (layers * heads): 1 zeroes that head's output (full-attention layers only).
