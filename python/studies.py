@@ -391,10 +391,16 @@ elif study == "mind":
             m, _ = eng.mean(ids, 1)        # rows 1..n-1 at every layer (the app skips the first word piece)
             acc += m[layer] * (len(ids) - 1); n += len(ids) - 1
         return acc / max(1, n)
-    def sent_mean(s, layer): return mean_resid([s], layer)
+    # The concepts are read as the app reads them: a sentence sent as a chat message (after the app's system prompt),
+    # averaged over the person's own words (skipping the first), so the kit fits what it sees in a chat.
+    def sent_mean(s, layer):
+        full, us, ue = user_span(s)
+        if ue - us < 2: return mean_resid([s], layer)
+        m, _ = eng.mean(full[:ue], us + 1)
+        return m[layer]
     neutral = defs["neutral"]; peek = defs["peek"]
-    mu0 = mean_resid(neutral, peekL)
     nrows = [sent_mean(s, peekL) for s in neutral]
+    mu0 = np.mean(nrows, 0)
     units, neu, pos = [], [], []
     for c in peek:
         rows = [sent_mean(s, peekL) for s in c["examples"]]
