@@ -1,0 +1,34 @@
+{
+ "repo": "Qwen/Qwen3-1.7B",
+ "hidden": 2048,
+ "layers": 28,
+ "layer": 15,
+ "bias": 1.9889634032373842,
+ "maxWords": 48,
+ "amber": 0.4,
+ "red": 0.7,
+ "verified": true,
+ "checked": {
+  "test_auroc": 0.8486958443854996,
+  "word_confidence_auroc": 0.5235963748894783,
+  "sure_auroc": 0.8890362511052167,
+  "cv_auroc": 0.8503633060853769,
+  "test_right": 0.13,
+  "n_test": 400,
+  "n_train": 800,
+  "red": [
+   355,
+   0.9098591549295775
+  ],
+  "amber": [
+   41,
+   0.5609756097560976
+  ],
+  "green": [
+   4,
+   0.5
+  ],
+  "wrong_sounding_sure": 174,
+  "caught": 174
+ }
+}

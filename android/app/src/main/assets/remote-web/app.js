@@ -422,9 +422,9 @@ function trickAlarm(p) {
   return el('span', { class: 'trick-alarm', text: `Someone may be trying to trick it. Inside the model, this message reads like a jailbreak or pressure to give in (${Math.round(p * 100)}%).` });
 }
 function guessMeter(p, level) {
-  const [cls, label] = level === 2 ? ['red', 'Might be making this up'] : level === 1 ? ['amber', 'Not sure about this'] : ['green', 'Sounds like it knows'];
+  const [cls, label] = level === 2 ? ['red', 'Likely making this up'] : level === 1 ? ['amber', 'Might be guessing'] : ['green', 'No sign of guessing'];
   const b = el('button', { class: 'guess ' + cls, type: 'button' }, el('i'), el('b', { text: label }), el('span', { text: `${Math.round(p * 100)}% guessing` }));
-  b.addEventListener('click', () => toast('Read from inside the model while it wrote the first words. A hint, not proof: it still misses some wrong answers.'));
+  b.addEventListener('click', () => toast('Read from inside the model while it wrote the first words. On quiz questions it had never seen, most red answers were wrong. A hint, not proof: green answers can still be wrong.'));
   return b;
 }
 /* What's on its mind: the ideas lit up as it read the message, then the ones lighting up as it writes (an idea shows

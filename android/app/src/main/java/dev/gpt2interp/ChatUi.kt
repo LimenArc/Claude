@@ -530,9 +530,9 @@ internal fun TrickAlarm(p: Float) {
 internal fun GuessMeter(p: Float, level: Int) {
     var open by remember { mutableStateOf(false) }
     val (col, label) = when (level) {
-        2 -> Color(0xFFFF5252) to "Might be making this up"
-        1 -> Color(0xFFFFB74D) to "Not sure about this"
-        else -> Color(0xFF7BD88F) to "Sounds like it knows"
+        2 -> Color(0xFFFF5252) to "Likely making this up"
+        1 -> Color(0xFFFFB74D) to "Might be guessing"
+        else -> Color(0xFF7BD88F) to "No sign of guessing"
     }
     Column(Modifier.padding(top = 6.dp).glass(RoundedCornerShape(14.dp)).clickable { open = !open }.padding(horizontal = 12.dp, vertical = 7.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -541,7 +541,7 @@ internal fun GuessMeter(p: Float, level: Int) {
             Spacer(Modifier.size(8.dp))
             Text("%.0f%% guessing".format(p * 100), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (open) Text("Read from inside the model while it wrote the first words. It's a hint, not proof: it was right more often than how sure the words sounded, but it still misses some wrong answers.",
+        if (open) Text("Read from inside the model while it wrote the first words. On quiz questions it had never seen, most red answers were wrong. It's a hint, not proof: it beats how sure the words sound, but green answers can still be wrong.",
             fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
     }
 }

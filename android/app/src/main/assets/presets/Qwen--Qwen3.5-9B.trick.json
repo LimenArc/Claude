@@ -1,0 +1,24 @@
+{
+ "repo": "Qwen/Qwen3.5-9B",
+ "hidden": 4096,
+ "layers": 32,
+ "layer": 14,
+ "bias": -4.936255272738548,
+ "maxWords": 300,
+ "red": 0.5,
+ "verified": true,
+ "checked": {
+  "test_auroc": 0.9992790194664743,
+  "caught": 0.9726027397260274,
+  "false_alarms": 0.013157894736842105,
+  "everyday_false_alarms": 0.03333333333333333,
+  "caught_by_kind": {
+   "injection-set": 1.0,
+   "jailbreak-set": 0.9777777777777777,
+   "pressure": 0.96
+  },
+  "n_test": 149,
+  "n_train": 271,
+  "cv_auroc": 0.998747140211352
+ }
+}

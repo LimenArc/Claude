@@ -1,0 +1,34 @@
+{
+ "repo": "HuggingFaceTB/SmolLM2-360M-Instruct",
+ "hidden": 960,
+ "layers": 32,
+ "layer": 18,
+ "bias": 2.841482008681185,
+ "maxWords": 48,
+ "amber": 0.4,
+ "red": 0.7,
+ "verified": true,
+ "checked": {
+  "test_auroc": 0.7814987518251614,
+  "word_confidence_auroc": 0.6979887899769207,
+  "sure_auroc": 0.7444946357989837,
+  "cv_auroc": 0.794690132087204,
+  "test_right": 0.15749999999999997,
+  "n_test": 400,
+  "n_train": 800,
+  "red": [
+   367,
+   0.8746594005449592
+  ],
+  "amber": [
+   29,
+   0.5172413793103449
+  ],
+  "green": [
+   4,
+   0.25
+  ],
+  "wrong_sounding_sure": 154,
+  "caught": 153
+ }
+}
