@@ -3,6 +3,8 @@
 'use strict';
 const fs = require('fs'), path = require('path'), vm = require('vm');
 const site = path.resolve(process.argv[2]);
+const home = process.cwd();
+process.chdir(site);   // the engine finds lm.wasm next to it, as the page does
 global.self = global;
 global.require = require; global.__dirname = site; global.__filename = path.join(site, 'lm.js');
 global.importScripts = (...f) => { for (const x of f) vm.runInThisContext(fs.readFileSync(path.join(site, x), 'utf8'), { filename: x }); };
@@ -56,5 +58,5 @@ const say = (k, v) => { out[k] = v; console.log('RESULT ' + k + ' ' + JSON.strin
   if (L.info.features.think) await turn('think_harder', [{ role: 'user', text: 'A shirt costs $25 after a 20% discount. What was the original price?' }], { harder: true });
   const w = await ask({ op: 'why', req: { messages: q1, reply: a1, at: Math.max(0, a1.indexOf('Paris')), dials: {} } });
   say('why', w.result ? { target: w.result.target, autopilot: w.result.autopilot, top: w.result.words.slice().sort((a, b) => b.s - a.s).slice(0, 4).map(x => [x.w, +x.s.toFixed(2), x.own]) } : null);
-  fs.writeFileSync(path.join(process.cwd(), 'web-test.json'), JSON.stringify(out, null, 1));
+  fs.writeFileSync(path.join(home, 'web-test.json'), JSON.stringify(out, null, 1));
 })().catch(e => { console.error('FAILED', e); process.exit(1); });
