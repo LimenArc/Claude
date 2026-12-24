@@ -109,6 +109,7 @@ class RemoteServerTest {
         assertEquals(0.31, words[0].getDouble("p"), 1e-6)
         assertEquals(" Pasta", words[0].getJSONArray("a").getJSONArray(0).getString(0))
         assertEquals("food", words[2].getString("c"))
+        assertEquals("food", ev.first { it.has("heard") }.getJSONArray("heard").getString(0))
         val done = ev.last()
         assertTrue(done.getBoolean("done")); assertEquals(42.0, done.getDouble("tps"), 1e-6)
         val req = backend.lastChat!!

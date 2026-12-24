@@ -82,6 +82,7 @@ class V7Backend(
         }
         sink.onRead = { d, n -> queue.put(ChatPiece("", 1f, emptyList(), null, read = d to n)) }
         sink.onTrick = { p, red -> queue.put(ChatPiece("", 1f, emptyList(), null, trick = p to red)) }
+        sink.onHeard = { ids -> queue.put(ChatPiece("", 1f, emptyList(), null, heard = ids.mapNotNull { concepts.getOrNull(it)?.id })) }
         sink.onTool = { q, note ->
             queue.put(ChatPiece("", 1f, emptyList(), null, null, org.json.JSONObject().put("q", q).apply { if (note != null) put("note", note) }))
         }

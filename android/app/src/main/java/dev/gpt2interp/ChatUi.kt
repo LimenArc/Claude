@@ -546,20 +546,27 @@ internal fun GuessMeter(p: Float, level: Int) {
     }
 }
 
-/** "What's on its mind": the ideas lighting up inside the model as it writes, newest first. */
+/** "What's on its mind": the ideas lit up inside the model as it read the message, and the ones lighting up as it
+ *  writes (an idea shows once it has lit up on at least two of the last 16 words, newest first). */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun MindStrip(m: ChatMsg, kit: LmHub.BrainKit) {
-    val recent = m.peek.asReversed().map { it.concept }.filter { it >= 0 }.distinct().take(4)
-    if (recent.isEmpty()) return
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(bottom = 6.dp)) {
-        Text("On its mind", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 5.dp, end = 2.dp))
-        recent.forEachIndexed { i, c ->
-            val col = CONCEPT_COLORS[c % CONCEPT_COLORS.size]
-            Text("${kit.emojis[c]} ${kit.labels[c]}", fontSize = 13.sp, fontWeight = if (i == 0 && !m.done) FontWeight.Bold else FontWeight.Medium, color = Fold.Ink,
-                modifier = Modifier.background(col.copy(alpha = if (i == 0) .34f else .18f), RoundedCornerShape(50)).padding(horizontal = 10.dp, vertical = 4.dp))
+    val recent = m.peek.takeLast(16).map { it.concept }.filter { it >= 0 }
+    val writing = recent.asReversed().distinct().filter { c -> recent.count { it == c } >= 2 }.take(4)
+    if (m.heard.isEmpty() && writing.isEmpty()) return
+    @Composable fun row(title: String, cs: List<Int>, live: Boolean) {
+        if (cs.isEmpty()) return
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(bottom = 6.dp)) {
+            Text(title, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 5.dp, end = 2.dp))
+            cs.forEachIndexed { i, c ->
+                val col = CONCEPT_COLORS[c % CONCEPT_COLORS.size]
+                Text("${kit.emojis.getOrElse(c) { "" }} ${kit.labels.getOrElse(c) { "?" }}", fontSize = 13.sp, fontWeight = if (i == 0 && live) FontWeight.Bold else FontWeight.Medium, color = Fold.Ink,
+                    modifier = Modifier.background(col.copy(alpha = if (i == 0) .34f else .18f), RoundedCornerShape(50)).padding(horizontal = 10.dp, vertical = 4.dp))
+            }
         }
     }
+    row("Reading you", m.heard, false)
+    row("On its mind", writing, !m.done)
 }
 
 /** "Why'd it say that": tap a word of the reply; the person's words light up by how much each one pushed it there. */

@@ -55,7 +55,9 @@ data class ChatMsg(val user: Boolean, val thinking: String, val text: String, va
                    /** What "why'd it say that" needs: the words the model read and wrote. */
                    val why: WhyCtx? = null,
                    /** Written with the "think harder" push on. */
-                   val harder: Boolean = false)
+                   val harder: Boolean = false,
+                   /** "What's on its mind" while it read the message: concept ids, strongest first. */
+                   val heard: List<Int> = emptyList())
 /** The model's whole input and reply for one answer: reply words start at [replyFrom]; the person's words are [userFrom, userTo). */
 class WhyCtx(val ids: IntArray, val replyFrom: Int, val userFrom: Int, val userTo: Int)
 /** Which of the person's words pushed one reply word: each word's share of the push (0 to 1) and the drop in the word's
@@ -871,6 +873,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         val slowHint = runCatching { SpeedLimits.hint(app) }.getOrNull()
         var engineNs = 0L   // time inside the model for the words written so far (the rest is the app's own work per word)
         var guessP: Float? = null; var guessLvl = -1; var trickP: Float? = null; var trickRed = false; var whyCtx: WhyCtx? = null
+        var heard: List<Int> = emptyList()
         fun show(done: Boolean) {
             val s = (System.nanoTime() - t0) / 1e9 - prefillMs / 1000
             val rate = gen.size / maxOf(s, 1e-3)
@@ -894,7 +897,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
                     (lastSpeed?.takeIf { gen.isNotEmpty() }?.let { " · %.0f ms model + %.0f ms app per word".format(it.modelMs, it.appMs) } ?: "") +
                     (if (done) slowHint?.let { "\n$it" } ?: "" else "")),
                 done, label, shown, peekToks.toList().take(shown.size.takeIf { tools } ?: peekToks.size), toolNotes,
-                guessP, guessLvl, trickP, trickRed, whyCtx, harder != null)
+                guessP, guessLvl, trickP, trickRed, whyCtx, harder != null, heard)
         }
         eng.capture(brain)
         // The neural web: trace every word (layer sizes, busiest neurons, attention) and attribute it to layers.
@@ -919,7 +922,13 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         val tProbe = if (firstRound) trickProbe(e) else null
         val usRel = userHead(e, t)?.let { Readouts.userStart(prompt, it) } ?: -1
         val pl = ArrayList<Int>(); val pv = ArrayList<FloatArray>(); val pf = ArrayList<Int>(); val pt = ArrayList<Int>(); val pm = ArrayList<Int>()
-        var ti = -1; var gi = -1
+        var ti = -1; var gi = -1; var hi = -1
+        // what's on its mind while it reads the message: each concept's mean over the person's own words
+        if (kitNow != null && usRel >= 0) {
+            val endId = endToken(e, t)
+            var ueRel = usRel; while (ueRel < prompt.size && prompt[ueRel] != endId) ueRel++
+            if (ueRel > usRel + 1) { hi = pl.size; for (u in kitNow.units) { pl += kitNow.peekLayer; pv += u; pf += start + usRel + 1; pt += start + ueRel; pm += 1 shl 20 } }
+        }
         if (tProbe != null && usRel >= 0) { ti = pl.size; pl += tProbe.layer; pv += tProbe.v; pf += start + usRel; pt += replyAt; pm += tProbe.maxWords + 16 }
         if (gProbe != null) { gi = pl.size; pl += gProbe.layer; pv += gProbe.v; pf += replyAt; pt += replyAt + gProbe.maxWords; pm += gProbe.maxWords }
         fun flat(vs: List<FloatArray>): FloatArray { val c = eng.hidden; val f = FloatArray(vs.size * c); vs.forEachIndexed { i, v -> System.arraycopy(v, 0, f, i * c, c) }; return f }
@@ -949,6 +958,13 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
             if (guest != null && guest.cancelled()) return emptyList()
         }
         prefillMs = (System.nanoTime() - t0) / 1e6
+        if (hi >= 0) {
+            val r = eng.probeRead(); val k = kitNow!!
+            val means = FloatArray(k.units.size) { i -> val c = r[2 * (hi + i) + 1]; if (c > 0) r[2 * (hi + i)] / c else 0f }
+            heard = k.strongest(means)
+            guest?.heard = heard; guest?.onHeard?.invoke(heard)
+            if (guest == null && index >= 0 && index < chatMessages.size) chatMessages[index] = chatMessages[index].copy(heard = heard)
+        }
         if (ti >= 0) {
             val r = eng.probeRead()
             trickP = tProbe!!.chance(r[2 * ti].toDouble(), r[2 * ti + 1].toInt())
@@ -1062,7 +1078,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
     }
 
     /** "Why'd it say that": takes each of the person's words out in turn and sees how much less likely the reply word gets. */
-    private suspend fun whyCore(e: ModelEntry, eng: LmEngine, t: TextTokenizer, ids: IntArray, userFrom: Int, userTo: Int, replyFrom: Int, target: Int): WhyResult? {
+    private suspend fun whyCore(e: ModelEntry, eng: LmEngine, t: TextTokenizer, ids: IntArray, userFrom: Int, userTo: Int, replyFrom: Int, target: Int, label: String): WhyResult? {
         if (target <= userTo || target >= ids.size) return null
         val mine = Readouts.wordSpans(userFrom, userTo) { t.tokenText(ids[it]) }
         if (mine.isEmpty()) return null
@@ -1078,7 +1094,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         val drops = eng.occlusion(ids.copyOfRange(0, target + 1), target, st.toIntArray(), en.toIntArray(), gr.toIntArray()) ?: return null
         kvLen = 0; guestKv = null   // the cache now holds the trial runs; the conversation is re-read next time
         val sh = Readouts.shares(drops)
-        return WhyResult(t.decode(ids.copyOfRange(target, target + 1)).trim(), units.map { it.label }, sh.toList(), drops.toList(), (drops.maxOrNull() ?: 0f) < 0.5f,
+        return WhyResult(label.trim().trim('.', ',', '!', '?', '"', ':', ';'), units.map { it.label }, sh.toList(), drops.toList(), (drops.maxOrNull() ?: 0f) < 0.5f,
             units.map { it.own })
     }
 
@@ -1095,7 +1111,7 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         val e = chatEntry() ?: return@withLock null; val w = m.why ?: return@withLock null
         val eng = ensureLoaded(e); val t = tok!!
         chatStatus = "Checking which of your words it used…"
-        try { whyCore(e, eng, t, w.ids, w.userFrom, w.userTo, w.replyFrom, word.first) } finally { chatStatus = null }
+        try { whyCore(e, eng, t, w.ids, w.userFrom, w.userTo, w.replyFrom, word.first, t.decode(w.ids.copyOfRange(word.first, word.second))) } finally { chatStatus = null }
     }
 
     /** Re-encodes the visible conversation (used after opening a saved chat or regenerating). */
@@ -1265,6 +1281,9 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         /** The trick alarm once the message is read: (chance, past the red line). */
         var onTrick: ((Float, Boolean) -> Unit)? = null
         var trick: Float? = null; var trickRed = false
+        /** "What's on its mind" while it read the message (concept ids). */
+        var onHeard: ((List<Int>) -> Unit)? = null
+        var heard: List<Int> = emptyList()
         var guess: Float? = null; var guessLevel = -1
     }
 
@@ -1401,8 +1420,10 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         for (k in r.indices) { val n = t.tokenText(r[k]).length; if (at < c + n) { target = k; break }; c += n }
         // the word's first piece
         while (target > 0 && !t.tokenText(r[target]).let { it.startsWith(" ") || it.startsWith("\n") }) target--
+        var wEnd = target + 1
+        while (wEnd < r.size && !t.tokenText(r[wEnd]).let { it.startsWith(" ") || it.startsWith("\n") }) wEnd++
         val ids = (out + r.toList()).toIntArray()
-        return whyCore(e, eng, t, ids, span.first, span.second, replyAt, replyAt + target)
+        return whyCore(e, eng, t, ids, span.first, span.second, replyAt, replyAt + target, t.decode(r.copyOfRange(target, wEnd)))
     }
 
     suspend fun guestReply(history: List<Pair<Boolean, String>>, dials: Map<String, Float>, obsessionText: String,
@@ -1491,6 +1512,10 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
     /** Concept detectors and dial directions for one model (difference of mean residual-stream activations). */
     class BrainKit(val modelId: String, val peekLayer: Int, val steerLayer: Int, val labels: List<String>, val emojis: List<String>,
                    val units: List<FloatArray>, val neu: FloatArray, val pos: FloatArray, val dials: Map<String, FloatArray>) {
+        /** Concepts clearly active in the mean of a stretch of words (scored as the held-out check scored them), strongest first. */
+        fun strongest(means: FloatArray, n: Int = 3): List<Int> =
+            units.indices.map { i -> i to (means[i] - neu[i]) / (pos[i] - neu[i]).coerceAtLeast(1e-6f) }.filter { it.second > 0.6f }
+                .sortedByDescending { it.second }.take(n).map { it.first }
         /** Index of the concept this residual vector is most about, or -1 if none is clearly active. */
         fun classify(r: FloatArray): Int {
             if (r.size != units.firstOrNull()?.size) return -1

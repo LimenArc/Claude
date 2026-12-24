@@ -215,6 +215,7 @@ class RemoteServer(
         return sse(token, "chat", b.optString("rid").takeIf { it.isNotEmpty() }) { emit, cancelled ->
             val done = backend.chat(req, { pc ->
                 if (pc.read != null) emit(JSONObject().put("read", pc.read.first).put("of", pc.read.second))
+                else if (pc.heard != null) emit(JSONObject().put("heard", JSONArray(pc.heard)))
                 else if (pc.trick != null) emit(JSONObject().put("trick", round(pc.trick.first, 3)).put("trickRed", pc.trick.second))
                 else if (pc.tool != null) emit(JSONObject().put("tool", pc.tool))
                 else emit(JSONObject().put("t", pc.text).put("c", pc.concept ?: JSONObject.NULL).put("p", round(pc.p, 3))

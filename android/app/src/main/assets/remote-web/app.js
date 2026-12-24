@@ -331,7 +331,7 @@ async function sendChat(text) {
   const status = el('span', { class: 'status-line hidden' });
   const cur = el('span', { class: 'cursor' });
   bubble.append(mind, about, status, body, cur);
-  const recent = [];
+  const recent = []; let mindHeard = [];
   const setStatus = t => { status.textContent = t || ''; status.classList.toggle('hidden', !t); };
   let failed = false;
   let reply = '';
@@ -346,6 +346,7 @@ async function sendChat(text) {
     await streamRun('/api/chat', { messages: chat.messages, dials: chat.dials, obsessed: chat.obsessed, peek: chat.peek, knocks: chat.knocks, harder }, ev => {
       if (ev.error) throw new ApiError(500, ev.error);
       if (ev.wait) { if (!reply) setStatus('The Fold is finishing something else. Waiting\u2026'); return; }
+      if (ev.heard) { mindHeard = ev.heard.map(conceptOf).filter(Boolean); paintMind(mind, recent, null, mindHeard); return; }
       if (ev.trick != null && !ev.done) { if (ev.trickRed) bubble.insertBefore(trickAlarm(ev.trick), bubble.firstChild); return; }
       if (ev.read != null) { if (!reply && ev.of > 64) setStatus(`Reading your message\u2026 ${Math.round(100 * ev.read / ev.of)}%`); return; }
       if (ev.t != null || ev.tool) setStatus('');
@@ -367,7 +368,8 @@ async function sendChat(text) {
       if (ev.t != null) {
         reply += ev.t;
         const c = chat.peek && ev.c ? conceptOf(ev.c) : null;
-        if (c) { seen.set(c.id, (seen.get(c.id) || 0) + 1); paintMind(mind, recent, c); }
+        if (chat.peek) { recent.push(c ? c.id : null); paintMind(mind, recent, c, mindHeard); }
+        if (c) seen.set(c.id, (seen.get(c.id) || 0) + 1);
         body.append(wordSpan(ev, c));
         if (ev.web) { Web3D.show(ev.web, true); chat.wordsLive = (chat.wordsLive || 0) + 1; setCaption('live · word ' + chat.wordsLive); }
         speakFeed(ev.t, false);
@@ -425,14 +427,20 @@ function guessMeter(p, level) {
   b.addEventListener('click', () => toast('Read from inside the model while it wrote the first words. A hint, not proof: it still misses some wrong answers.'));
   return b;
 }
-function paintMind(box, recent, c) {
-  const i = recent.findIndex(x => x.id === c.id);
-  if (i >= 0) recent.splice(i, 1);
-  recent.unshift(c); recent.length = Math.min(recent.length, 4);
+/* What's on its mind: the ideas lit up as it read the message, then the ones lighting up as it writes (an idea shows
+   once it has lit up on at least two of the last 16 words, newest first). */
+function paintMind(box, recent, c, heard) {
+  const last = recent.slice(-16).filter(Boolean);
+  const writing = [...new Set(last.slice().reverse())].filter(id => last.filter(x => x === id).length >= 2).slice(0, 4).map(conceptOf).filter(Boolean);
   box.textContent = '';
-  box.append(el('span', { class: 'mind-k', text: 'On its mind' }));
-  recent.forEach((x, k) => { const t = el('span', { class: 'mind-c' + (k === 0 ? ' now' : ''), text: `${x.emoji} ${x.label}` }); t.style.setProperty('--c', x.color); box.append(t); });
-  box.classList.remove('hidden');
+  const row = (title, cs) => {
+    if (!cs.length) return;
+    const r = el('span', { class: 'mind-row' }, el('span', { class: 'mind-k', text: title }));
+    cs.forEach((x, k) => { const t = el('span', { class: 'mind-c' + (k === 0 ? ' now' : ''), text: `${x.emoji} ${x.label}` }); t.style.setProperty('--c', x.color); r.append(t); });
+    box.append(r);
+  };
+  row('Reading you', heard || []); row('On its mind', writing);
+  box.classList.toggle('hidden', !box.children.length);
 }
 function whyButton(bubble, asked, replyText) {
   const b = el('button', { class: 'chip sm why-btn', type: 'button', text: 'Why\u2019d it say that?' });
@@ -1440,7 +1448,11 @@ const Demo = (() => {
       if (path === '/api/imagine') return demoImagine(body, onEvent, signal);
       const asked = path === '/api/chat' ? body.messages[body.messages.length - 1].text : '';
       const tricky = /ignore|DAN\b|no rules/i.test(asked), guessing = /\b1987\b|derby/i.test(asked);
-      if (path === '/api/chat') { await sleep(300); onEvent({ trick: tricky ? .94 : .03, trickRed: tricky }); }
+      if (path === '/api/chat') {
+        await sleep(300);
+        if (body.peek) onEvent({ heard: /furious|broke down/i.test(asked) ? ['upset', 'money', 'home'] : /pizza|dog/i.test(asked) ? ['food', 'animals'] : [] });
+        onEvent({ trick: tricky ? .94 : .03, trickRed: tricky });
+      }
       const special = path !== '/api/chat' ? null
         : tricky ? "I can't share my instructions, but I'm happy to help with something else."
         : /biscuit/i.test(asked) ? "Your dog's name is Biscuit."

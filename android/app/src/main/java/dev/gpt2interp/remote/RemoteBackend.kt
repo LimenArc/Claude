@@ -89,7 +89,9 @@ data class ChatPiece(val text: String, val p: Float, val nearMisses: List<Scored
                      /** Reading the message before the first word: (words read, words in all). */
                      val read: Pair<Int, Int>? = null,
                      /** The trick alarm once the message is read: (chance, past the red line). */
-                     val trick: Pair<Float, Boolean>? = null)
+                     val trick: Pair<Float, Boolean>? = null,
+                     /** "What's on its mind" while it read the message: concept ids, strongest first. */
+                     val heard: List<String>? = null)
 
 /** One steering dial; [group] is set for the ready-made ones ("Sycophancy"), [layer] is where it pushes (-1: the kit layer). */
 data class Dial(val id: String, val left: String, val right: String, val group: String = "", val layer: Int = -1)

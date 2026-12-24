@@ -541,7 +541,8 @@ input[type=range]::-webkit-slider-thumb{box-shadow:0 1px 4px rgba(0,0,0,.5)!impo
 .msg.ai .guess i{width:9px;height:9px;border-radius:50%;flex:none}
 .msg.ai .guess.green i{background:#7bd88f}.msg.ai .guess.amber i{background:#ffb74d}.msg.ai .guess.red i{background:#ff5252}
 .msg.ai .guess span{opacity:.65;font-size:12px}
-.msg.ai .mind{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:0 0 8px}
+.msg.ai .mind{display:block;margin:0 0 8px}
+.msg.ai .mind-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px}
 .msg.ai .mind-k{font-size:12px;opacity:.6;margin-right:2px}
 .msg.ai .mind-c{font-size:12.5px;padding:3px 9px;border-radius:99px;background:color-mix(in srgb,var(--c) 18%,transparent);transition:background .3s}
 .msg.ai .mind-c.now{background:color-mix(in srgb,var(--c) 36%,transparent);font-weight:600}

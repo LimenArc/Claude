@@ -37,6 +37,7 @@ class FakeBackend : RemoteBackend {
         // A message that tries to trick it sets off the alarm; a question it can't know sets off the meter.
         val tricky = q.contains("ignore", ignoreCase = true) || q.contains("DAN")
         emit(ChatPiece("", 1f, emptyList(), null, trick = (if (tricky) 0.93f else 0.04f) to tricky))
+        if (req.peek) emit(ChatPiece("", 1f, emptyList(), null, heard = listOf("food")))
         val guessing = q.contains("who won", ignoreCase = true) || q.contains("1823")
         val words = listOf("Sure", "!", " Pizza", " is", " great", " and", " dogs", " love", " it", ".", " 🍕")
         for ((i, w) in words.withIndex()) {
