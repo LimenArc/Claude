@@ -97,7 +97,7 @@ function info() {
   return {
     model: META.label, layers: META.L, heads: META.heads, kinds: Array(META.L).fill(0), steerLayer: KIT ? KIT.steerLayer : -1,
     dials, concepts: peek.map(c => ({ id: c.id, emoji: c.emoji, label: c.label })),
-    features: { guess: ok('guess'), trick: ok('trick'), think: ok('think'), why: true },
+    heapMB: Math.round(E.HEAPU8.length / 1048576), features: { guess: ok('guess'), trick: ok('trick'), think: ok('think'), why: true },
   };
 }
 function ok(name) { const p = PRE[name]; return !!(p && p.json.verified && p.json.hidden === META.C && p.json.layers === META.L); }
@@ -392,7 +392,7 @@ async function chat(id, req) {
   }
   return finish();
   function finish() {
-    return { done: true, tps, guess: guessP, guessLevel, trick: trickP, trickRed, harder: !!harder };
+    return { done: true, heapMB: Math.round(E.HEAPU8.length / 1048576), tps, guess: guessP, guessLevel, trick: trickP, trickRed, harder: !!harder };
   }
 }
 

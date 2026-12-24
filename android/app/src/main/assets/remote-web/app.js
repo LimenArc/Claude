@@ -1493,6 +1493,7 @@ const Demo = (() => {
 async function startLocal() {
   store.token = 'local';
   for (const t of ['imagine', 'lab', 'brain']) { const b = $(`.tabbar button[data-tab="${t}"]`); if (b) b.classList.add('hidden'); }
+  const free = $('#vFree') && $('#vFree').closest('.stat'); if (free) free.classList.add('hidden');   // no Fold here
   const gate = $('#gate'); gate.classList.remove('hidden'); $('#app').classList.add('hidden');
   $('#codeForm').classList.add('hidden');
   const sub = gate.querySelector('.sub');

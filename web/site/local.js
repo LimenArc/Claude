@@ -3,12 +3,12 @@
 'use strict';
 window.FOLDLAB_LOCAL = true;
 const Local = (() => {
-  let w = null, seq = 0, info = null, loading = null;
+  let w = null, seq = 0, info = null, loading = null, heapMB = 0;
   const pending = new Map();
   function start() {
     if (w) return;
     w = new Worker('worker.js');
-    w.onmessage = e => { const m = e.data, p = pending.get(m.id); if (!p) return; if (m.ev) p.onEvent && p.onEvent(m.ev); if (m.end || m.error) { pending.delete(m.id); m.error ? p.reject(new Error(m.error)) : p.resolve(m); } };
+    w.onmessage = e => { const m = e.data, p = pending.get(m.id); if (m.ev && m.ev.heapMB) heapMB = m.ev.heapMB; if (m.info && m.info.heapMB) heapMB = m.info.heapMB; if (!p) return; if (m.ev) p.onEvent && p.onEvent(m.ev); if (m.end || m.error) { pending.delete(m.id); m.error ? p.reject(new Error(m.error)) : p.resolve(m); } };
     w.onerror = e => { for (const p of pending.values()) p.reject(new Error('The model stopped: ' + (e.message || 'out of memory?'))); pending.clear(); };
   }
   function ask(msg, onEvent) { start(); const id = ++seq; return new Promise((resolve, reject) => { pending.set(id, { resolve, reject, onEvent }); w.postMessage(Object.assign({ id }, msg)); }); }
@@ -34,7 +34,7 @@ const Local = (() => {
       chat: { ready: !!info, model: i.model || null, kinds: i.kinds || [], heads: i.heads || 0, steerLayer: i.steerLayer ?? -1 },
       imagine: { ready: false }, lab: { ready: false, model: 'GPT-2 small', layers: 12, heads: 12, neurons: 3072 },
       dials: i.dials || [], concepts: i.concepts || [], features: i.features || {},
-      vitals: { appRamMb: 0, freeRamMb: 0, totalRamMb: 0, tps: 0, busy: false }, helpers: [],
+      vitals: { appRamMb: heapMB || -1, freeRamMb: 0, totalRamMb: 0, tps: 0, busy: false }, helpers: [],
     };
   }
   return {
