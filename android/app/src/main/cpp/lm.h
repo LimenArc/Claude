@@ -60,9 +60,17 @@ public:
     int ctx() const { return ctx_; }
     bool captureMlp = false;
     std::vector<float> lastMlp;  // [layers][inter], newest token
-    // Steering: after decoder layer `layer`, add scale * v to the residual stream at every position.
-    struct Steer { int layer; std::vector<float> v; float scale; };
+    // Steering: after decoder layer `layer`, add scale * v to the residual stream at every position in [from, to)
+    // (-1: no limit). "Think harder" writes only at the last prompt position and the first words of the reply.
+    struct Steer { int layer; std::vector<float> v; float scale; int from = -1; int to = -1; };
     std::vector<Steer> steers;
+    // Probes (read-outs, change nothing): after layer `layer`, dot(v, residual) is added up over positions in
+    // [from, to) (to -1: no end), at most `max` of them. The "making it up" meter and the "trick" alarm use these.
+    struct Probe { int layer; std::vector<float> v; int from = 0; int to = -1; int max = 1 << 30; double sum = 0; int count = 0; };
+    std::vector<Probe> probes;
+    // Leave-one-out attribution ("why'd it say that"): how much the log-probability of tokens[target] drops when
+    // each span [a, b) of the earlier tokens is taken out. Leaves the conversation cache changed.
+    std::vector<float> occlusion(const int* tokens, int target, const std::vector<std::pair<int, int>>& spans, std::string& err);
     // Knock-outs: per layer, bit 1 removes the attention (or DeltaNet) output, bit 2 removes the MLP output.
     std::vector<uint8_t> koLayer;
     // Per layer and attention head (layers * heads): 1 zeroes that head's output (full-attention layers only).
@@ -143,7 +151,7 @@ private:
     // short conversation doesn't take memory for the whole context (which pushed the weights out of memory).
     float* kc_ = nullptr; float* vc_ = nullptr; size_t kvBytes_ = 0;
     std::vector<float> invFreq_;
-    uint64_t settingsKey() const;
+    uint64_t settingsKey(int upto = -1) const;  // upto >= 0: only settings that can change positions before it
     int snapN_ = 0; uint64_t snapKey_ = 0;
     std::vector<int> snapTok_;
     std::vector<float> snapK_, snapV_, snapConv_, snapDelta_;

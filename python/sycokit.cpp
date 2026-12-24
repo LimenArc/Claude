@@ -11,6 +11,11 @@
 //                                            layers*hidden means, then layers mean row norms)
 //   gen maxNew n id...                       greedy reply -> "ok id id ..."
 //   nll from n id...                         mean negative log-likelihood (nats per word piece) of ids[from..n)
+//   steerw k (layer scale vecfile from to)...  steering limited to positions [from, to) (-1: no limit)
+//   probes k (layer vecfile from to max)...  read-outs added up over positions [from, to), at most max of them
+//   genx maxNew meanout n id...              greedy reply with the mean residual over the reply's words after every
+//                                            layer -> meanout ("-": skip) -> "ok ids | probability of each | probe sum count ..."
+//   occl target k (a b)... n id...           drop in log-probability of ids[target] when each span [a, b) is taken out
 #include <cmath>
 #include <cstdio>
 #include <iostream>
@@ -58,6 +63,61 @@ int main() {
                 }
                 m.steers.push_back({layer, it->second, scale});
             }
+        } else if (cmd == "steerw" || cmd == "probes") {
+            int k; in >> k;
+            if (cmd == "steerw") m.steers.clear(); else m.probes.clear();
+            for (int i = 0; i < k && err.empty(); i++) {
+                int layer, from, to, mx = 1 << 30; float scale = 0; std::string path;
+                if (cmd == "steerw") in >> layer >> scale >> path >> from >> to; else in >> layer >> path >> from >> to >> mx;
+                auto it = vecs.find(path);
+                if (it == vecs.end()) {
+                    FILE* f = fopen(path.c_str(), "rb");
+                    if (!f) { err = "no vector file " + path; break; }
+                    std::vector<float> v(m.config().hidden);
+                    size_t got = fread(v.data(), 4, v.size(), f); fclose(f);
+                    if (got != v.size()) { err = "short vector file " + path; break; }
+                    it = vecs.emplace(path, v).first;
+                }
+                if (cmd == "steerw") m.steers.push_back({layer, it->second, scale, from, to});
+                else { lm::Model::Probe p; p.layer = layer; p.v = it->second; p.from = from; p.to = to; p.max = mx; m.probes.push_back(p); }
+            }
+        } else if (cmd == "genx") {
+            int maxNew; std::string out; in >> maxNew >> out;
+            std::vector<int> ids; readIds(ids);
+            for (auto& p : m.probes) { p.sum = 0; p.count = 0; }
+            int k = m.loadSnapshot(ids.data(), (int)ids.size());
+            if (k >= (int)ids.size()) k = 0;
+            std::vector<float> lg; std::ostringstream pr;
+            const bool means = out != "-";
+            if (means) { m.layerSum.clear(); m.layerNorm.clear(); m.meanCount = 0; m.meanFrom = (int)ids.size(); }
+            err = m.forward(ids.data() + k, (int)ids.size() - k, k, lg);
+            int pos = (int)ids.size();
+            for (int i = 0; i < maxNew && err.empty(); i++) {
+                int t = argmax(lg);
+                float mx = lg[t]; double z = 0; for (float v : lg) z += std::exp((double)v - mx);
+                bool stop = false; for (int e : eos) if (t == e) stop = true;
+                if (stop || pos + 1 >= m.ctx()) break;
+                ok << " " << t; pr << " " << (float)(1.0 / z);
+                err = m.forward(&t, 1, pos++, lg);
+            }
+            m.meanFrom = -1;
+            if (err.empty()) {
+                ok << " |" << pr.str() << " |";
+                for (const auto& p : m.probes) ok << " " << p.sum << " " << p.count;
+                if (means && m.meanCount > 0) {
+                    const int L = m.config().layers, C = m.config().hidden;
+                    std::vector<float> o((size_t)L * C + L);
+                    for (size_t i = 0; i < (size_t)L * C; i++) o[i] = (float)(m.layerSum[i] / m.meanCount);
+                    for (int l = 0; l < L; l++) o[(size_t)L * C + l] = (float)(m.layerNorm[l] / m.meanCount);
+                    FILE* f = fopen(out.c_str(), "wb"); fwrite(o.data(), 4, o.size(), f); fclose(f);
+                }
+            }
+        } else if (cmd == "occl") {
+            int target, k; in >> target >> k;
+            std::vector<std::pair<int, int>> sp(k); for (auto& x : sp) in >> x.first >> x.second;
+            std::vector<int> ids; readIds(ids);
+            if (target <= 0 || target >= (int)ids.size()) err = "bad target";
+            else { auto o = m.occlusion(ids.data(), target, sp, err); for (float v : o) ok << " " << v; }
         } else if (cmd == "sys") {
             std::vector<int> ids; readIds(ids); std::vector<float> lg;
             if (!ids.empty()) err = m.forward(ids.data(), (int)ids.size(), 0, lg);

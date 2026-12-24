@@ -49,6 +49,10 @@ object Native {
     external fun lmQuantizeBits(paths: Array<String>, dst: String, bits: Int): String
     external fun lmBenchmark(): FloatArray
     external fun lmSetSteers(h: Long, layers: IntArray, vecs: FloatArray, scales: FloatArray)
+    external fun lmSetSteersW(h: Long, layers: IntArray, vecs: FloatArray, scales: FloatArray, froms: IntArray, tos: IntArray)
+    external fun lmSetProbes(h: Long, layers: IntArray, vecs: FloatArray, froms: IntArray, tos: IntArray, maxs: IntArray)
+    external fun lmProbeRead(h: Long): FloatArray
+    external fun lmOcclusion(h: Long, tokens: IntArray, target: Int, starts: IntArray, ends: IntArray): FloatArray?
     external fun lmSetKnockouts(h: Long, layers: ByteArray, heads: ByteArray)
     external fun lmCaptureLayer(h: Long, layer: Int)
     external fun lmLastResid(h: Long): FloatArray
@@ -140,6 +144,17 @@ class LmEngine(private val handle: Long) {
         withContext(Engine.dispatcher) { Native.lmTrainStep(handle, tokens, targets, lr, clip) }
     suspend fun destroy() = withContext(Engine.dispatcher) { Native.lmDestroy(handle) }
     suspend fun setSteers(layers: IntArray, vecs: FloatArray, scales: FloatArray) = withContext(Engine.dispatcher) { Native.lmSetSteers(handle, layers, vecs, scales) }
+    /** Steering limited to positions [froms, tos) (-1: no limit); replaces all steering. */
+    suspend fun setSteersW(layers: IntArray, vecs: FloatArray, scales: FloatArray, froms: IntArray, tos: IntArray) =
+        withContext(Engine.dispatcher) { Native.lmSetSteersW(handle, layers, vecs, scales, froms, tos) }
+    /** Read-outs added up over positions [froms, tos), at most maxs of them; resets the sums. */
+    suspend fun setProbes(layers: IntArray, vecs: FloatArray, froms: IntArray, tos: IntArray, maxs: IntArray) =
+        withContext(Engine.dispatcher) { Native.lmSetProbes(handle, layers, vecs, froms, tos, maxs) }
+    /** [sum, count] per probe. */
+    suspend fun probeRead(): FloatArray = withContext(Engine.dispatcher) { Native.lmProbeRead(handle) }
+    /** Drop in log-probability of tokens[target] when each span [starts[i], ends[i]) is taken out. */
+    suspend fun occlusion(tokens: IntArray, target: Int, starts: IntArray, ends: IntArray): FloatArray? =
+        withContext(Engine.dispatcher) { Native.lmOcclusion(handle, tokens, target, starts, ends) }
     /** layers[l]: 1 = attention off, 2 = MLP off, 3 = both. heads[l * H + h] = 1: that head off. */
     suspend fun setKnockouts(layers: ByteArray, heads: ByteArray) = withContext(Engine.dispatcher) { Native.lmSetKnockouts(handle, layers, heads) }
     suspend fun captureLayer(layer: Int) = withContext(Engine.dispatcher) { Native.lmCaptureLayer(handle, layer) }

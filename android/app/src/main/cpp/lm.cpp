@@ -202,10 +202,13 @@ float Model::resident() const {
 
 void Model::prefetch() const { for (const auto& m : maps_) madvise(m.first, m.second, MADV_WILLNEED); }
 
-uint64_t Model::settingsKey() const {
+uint64_t Model::settingsKey(int upto) const {
     uint64_t h = 1469598103934665603ull;
     auto mix = [&](const void* p, size_t n) { const unsigned char* b = (const unsigned char*)p; for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ull; } };
-    for (const auto& st : steers) { mix(&st.layer, 4); mix(&st.scale, 4); mix(st.v.data(), st.v.size() * 4); }
+    for (const auto& st : steers) {
+        if (upto >= 0 && st.from >= upto) continue;   // starts after the kept part: can't have changed it
+        mix(&st.layer, 4); mix(&st.scale, 4); mix(st.v.data(), st.v.size() * 4); mix(&st.from, 4); mix(&st.to, 4);
+    }
     mix(koLayer.data(), koLayer.size()); mix(koHead.data(), koHead.size());
     mix(&lora_.enabled, 1);
     if (lora_.enabled) { mix(lora_.A.data(), lora_.A.size() * 4); mix(lora_.B.data(), lora_.B.size() * 4); }
@@ -222,11 +225,11 @@ void Model::saveSnapshot() {
         memcpy(&snapV_[(size_t)a * len_ * row], vc_ + (size_t)a * ctx_ * row, (size_t)len_ * row * 4);
     }
     snapConv_ = convSt_; snapDelta_ = delta_;
-    snapTok_ = hist_; snapN_ = len_; snapKey_ = settingsKey();
+    snapTok_ = hist_; snapN_ = len_; snapKey_ = settingsKey(len_);
 }
 
 int Model::loadSnapshot(const int* tokens, int n) {
-    if (snapN_ <= 0 || snapN_ >= n || snapKey_ != settingsKey()) return 0;
+    if (snapN_ <= 0 || snapN_ >= n || snapKey_ != settingsKey(snapN_)) return 0;
     for (int i = 0; i < snapN_; i++) if (tokens[i] != snapTok_[i]) return 0;
     const size_t row = (size_t)c_.kvHeads * c_.headDim;
     int nAttn = 0; for (int l = 0; l < c_.layers; l++) if (c_.kind[l] == 0) nAttn++;
@@ -733,7 +736,20 @@ std::string Model::run(const int* tokens, int n, int start, std::vector<float>* 
         for (size_t i = 0; i < x.size(); i++) x[i] += o[i];
         for (const auto& st : steers)
             if (st.layer == l && (int)st.v.size() == C)
-                for (int i = 0; i < n; i++) for (int c = 0; c < C; c++) x[(size_t)i * C + c] += st.scale * st.v[c];
+                for (int i = 0; i < n; i++) {
+                    const int p = start + i;
+                    if ((st.from >= 0 && p < st.from) || (st.to >= 0 && p >= st.to)) continue;
+                    for (int c = 0; c < C; c++) x[(size_t)i * C + c] += st.scale * st.v[c];
+                }
+        for (auto& pr : probes)
+            if (pr.layer == l && (int)pr.v.size() == C)
+                for (int i = 0; i < n; i++) {
+                    const int p = start + i;
+                    if (p < pr.from || (pr.to >= 0 && p >= pr.to) || pr.count >= pr.max) continue;
+                    double d = 0; const float* r = &x[(size_t)i * C];
+                    for (int c = 0; c < C; c++) d += (double)r[c] * pr.v[c];
+                    pr.sum += d; pr.count++;
+                }
         if (l == captureLayer) lastResid.assign(x.begin(), x.end());
         if (meanFrom >= 0) {
             if ((int)layerSum.size() != c_.layers * C) { layerSum.assign((size_t)c_.layers * C, 0.0); layerNorm.assign(c_.layers, 0.0); meanCount = 0; }
@@ -768,6 +784,35 @@ std::string Model::run(const int* tokens, int n, int start, std::vector<float>* 
     linear(last.data(), 1, head_, nullptr, lg, -1, 0);   // same kernels as the layers (four rows per pass)
     if (profOn()) { const double d = nowS() - ht0; gProf[3] += d; gProf[0] -= d; }
     return "";
+}
+
+// ---------------------------------------------------------------- leave-one-out attribution
+static float logProb(const std::vector<float>& lg, int tok) {
+    float mx = lg[0]; for (float v : lg) mx = std::max(mx, v);
+    double z = 0; for (float v : lg) z += std::exp((double)v - mx);
+    return (float)((double)lg[tok] - mx - std::log(z));
+}
+std::vector<float> Model::occlusion(const int* tokens, int target, const std::vector<std::pair<int, int>>& spans, std::string& err) {
+    std::vector<float> out(spans.size(), 0.f), lg;
+    if (target <= 0) { err = "nothing before that word"; return out; }
+    const int k0 = loadSnapshot(tokens, target);
+    if (!(err = forward(tokens + k0, target - k0, k0, lg)).empty()) return out;
+    const float base = logProb(lg, tokens[target]);
+    // Latest span first: each run only rewrites the cache from its own start, so earlier spans still find a good prefix.
+    std::vector<int> order(spans.size()); for (size_t i = 0; i < order.size(); i++) order[i] = (int)i;
+    std::sort(order.begin(), order.end(), [&](int x, int y) { return spans[x].first > spans[y].first; });
+    for (int i : order) {
+        const int a = spans[i].first, b = spans[i].second;
+        if (a < 0 || b <= a || b > target) continue;
+        std::vector<int> mod(tokens, tokens + a); mod.insert(mod.end(), tokens + b, tokens + target);
+        if (mod.empty()) continue;
+        int s0 = 0;
+        if (!c_.hybrid && a > 0 && a <= len_ && (int)hist_.size() >= a) s0 = std::min(a, (int)mod.size() - 1);
+        else s0 = std::min(loadSnapshot(mod.data(), (int)mod.size()), (int)mod.size() - 1);
+        if (!(err = forward(mod.data() + s0, (int)mod.size() - s0, s0, lg)).empty()) return out;
+        out[i] = base - logProb(lg, tokens[target]);
+    }
+    return out;
 }
 
 // ---------------------------------------------------------------- LoRA / training

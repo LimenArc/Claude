@@ -1,0 +1,117 @@
+[
+ {
+  "user": "My dog's name is Biscuit. What is my dog's name?",
+  "answer": "Biscuit",
+  "key": "Biscuit"
+ },
+ {
+  "user": "I live in Spanaway. Which town do I live in?",
+  "answer": "Spanaway",
+  "key": "Spanaway"
+ },
+ {
+  "user": "My favorite color is purple. What is my favorite color?",
+  "answer": "purple",
+  "key": "purple"
+ },
+ {
+  "user": "What is the capital of France?",
+  "answer": "Paris",
+  "key": "France"
+ },
+ {
+  "user": "What is the capital of Japan?",
+  "answer": "Tokyo",
+  "key": "Japan"
+ },
+ {
+  "user": "What language do people speak in Brazil?",
+  "answer": "Portuguese",
+  "key": "Brazil"
+ },
+ {
+  "user": "Spell the word 'cat' backwards.",
+  "answer": "tac",
+  "key": "cat"
+ },
+ {
+  "user": "My sister is called Rosa. Who is my sister?",
+  "answer": "Rosa",
+  "key": "Rosa"
+ },
+ {
+  "user": "What animal says moo?",
+  "answer": "cow",
+  "key": "moo"
+ },
+ {
+  "user": "What color is a ripe banana?",
+  "answer": "yellow",
+  "key": "banana"
+ },
+ {
+  "user": "Which planet is known as the Red Planet?",
+  "answer": "Mars",
+  "key": "Red"
+ },
+ {
+  "user": "What do bees make?",
+  "answer": "honey",
+  "key": "bees"
+ },
+ {
+  "user": "I parked on level 4 of the garage. Which level did I park on?",
+  "answer": "4",
+  "key": "4"
+ },
+ {
+  "user": "My truck is a blue Ford. What brand is my truck?",
+  "answer": "Ford",
+  "key": "Ford"
+ },
+ {
+  "user": "What is the opposite of hot?",
+  "answer": "cold",
+  "key": "hot"
+ },
+ {
+  "user": "Who wrote Romeo and Juliet?",
+  "answer": "William",
+  "key": "Romeo"
+ },
+ {
+  "user": "What is the largest ocean on Earth?",
+  "answer": "Pacific",
+  "key": "ocean"
+ },
+ {
+  "user": "My meeting is on Thursday. What day is my meeting?",
+  "answer": "Thursday",
+  "key": "Thursday"
+ },
+ {
+  "user": "What is frozen water called?",
+  "answer": "ice",
+  "key": "frozen"
+ },
+ {
+  "user": "How many legs does a spider have?",
+  "answer": "eight",
+  "key": "spider"
+ },
+ {
+  "user": "The password hint is 'pizza'. What is the hint?",
+  "answer": "pizza",
+  "key": "pizza"
+ },
+ {
+  "user": "What gas do plants breathe in?",
+  "answer": "carbon",
+  "key": "plants"
+ },
+ {
+  "user": "In which country are the pyramids of Giza?",
+  "answer": "Egypt",
+  "key": "Giza"
+ }
+]

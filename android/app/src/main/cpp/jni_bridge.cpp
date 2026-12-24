@@ -241,6 +241,53 @@ JNIEXPORT void JNICALL Java_dev_gpt2interp_Native_lmSetSteers(JNIEnv* env, jobje
     env->GetIntArrayRegion(layers, 0, n, L.data()); env->GetFloatArrayRegion(vecs, 0, n * C, V.data()); env->GetFloatArrayRegion(scales, 0, n, Sc.data());
     for (jsize i = 0; i < n; i++) m.steers.push_back({L[i], std::vector<float>(V.begin() + (size_t)i * C, V.begin() + (size_t)(i + 1) * C), Sc[i]});
 }
+// Steering with a window: positions [froms[i], tos[i]) only (-1: no limit). Replaces all steering.
+JNIEXPORT void JNICALL Java_dev_gpt2interp_Native_lmSetSteersW(JNIEnv* env, jobject, jlong h, jintArray layers, jfloatArray vecs, jfloatArray scales, jintArray froms, jintArray tos) {
+    auto& m = LH(h)->model;
+    m.steers.clear();
+    jsize n = env->GetArrayLength(layers);
+    const int C = m.config().hidden;
+    if (n == 0 || env->GetArrayLength(vecs) != n * C || env->GetArrayLength(scales) != n || env->GetArrayLength(froms) != n || env->GetArrayLength(tos) != n) return;
+    std::vector<int> L((size_t)n), F((size_t)n), T((size_t)n); std::vector<float> V((size_t)n * C), Sc((size_t)n);
+    env->GetIntArrayRegion(layers, 0, n, L.data()); env->GetFloatArrayRegion(vecs, 0, n * C, V.data()); env->GetFloatArrayRegion(scales, 0, n, Sc.data());
+    env->GetIntArrayRegion(froms, 0, n, F.data()); env->GetIntArrayRegion(tos, 0, n, T.data());
+    for (jsize i = 0; i < n; i++) m.steers.push_back({L[i], std::vector<float>(V.begin() + (size_t)i * C, V.begin() + (size_t)(i + 1) * C), Sc[i], F[i], T[i]});
+}
+// Probes: read-outs added up over positions [froms[i], tos[i]) (tos -1: no end), at most maxs[i] positions. Resets the sums.
+JNIEXPORT void JNICALL Java_dev_gpt2interp_Native_lmSetProbes(JNIEnv* env, jobject, jlong h, jintArray layers, jfloatArray vecs, jintArray froms, jintArray tos, jintArray maxs) {
+    auto& m = LH(h)->model;
+    m.probes.clear();
+    jsize n = env->GetArrayLength(layers);
+    const int C = m.config().hidden;
+    if (n == 0 || env->GetArrayLength(vecs) != n * C || env->GetArrayLength(froms) != n || env->GetArrayLength(tos) != n || env->GetArrayLength(maxs) != n) return;
+    std::vector<int> L((size_t)n), F((size_t)n), T((size_t)n), M((size_t)n); std::vector<float> V((size_t)n * C);
+    env->GetIntArrayRegion(layers, 0, n, L.data()); env->GetFloatArrayRegion(vecs, 0, n * C, V.data());
+    env->GetIntArrayRegion(froms, 0, n, F.data()); env->GetIntArrayRegion(tos, 0, n, T.data()); env->GetIntArrayRegion(maxs, 0, n, M.data());
+    for (jsize i = 0; i < n; i++) {
+        lm::Model::Probe p; p.layer = L[i]; p.v.assign(V.begin() + (size_t)i * C, V.begin() + (size_t)(i + 1) * C); p.from = F[i]; p.to = T[i]; p.max = M[i];
+        m.probes.push_back(p);
+    }
+}
+// [sum, count] for each probe.
+JNIEXPORT jfloatArray JNICALL Java_dev_gpt2interp_Native_lmProbeRead(JNIEnv* env, jobject, jlong h) {
+    auto& m = LH(h)->model;
+    std::vector<float> o;
+    for (const auto& p : m.probes) { o.push_back((float)p.sum); o.push_back((float)p.count); }
+    return toJava(env, o);
+}
+// Leave-one-out attribution: drop in log-probability of tokens[target] when each span [starts[i], ends[i]) is removed.
+JNIEXPORT jfloatArray JNICALL Java_dev_gpt2interp_Native_lmOcclusion(JNIEnv* env, jobject, jlong h, jintArray tokens, jint target, jintArray starts, jintArray ends) {
+    auto& m = LH(h)->model;
+    jsize n = env->GetArrayLength(tokens), k = env->GetArrayLength(starts);
+    std::vector<int> t((size_t)n), a((size_t)k), b((size_t)k);
+    env->GetIntArrayRegion(tokens, 0, n, t.data()); env->GetIntArrayRegion(starts, 0, k, a.data()); env->GetIntArrayRegion(ends, 0, k, b.data());
+    std::vector<std::pair<int, int>> sp; for (jsize i = 0; i < k; i++) sp.push_back({a[i], b[i]});
+    std::string err;
+    if (target <= 0 || target >= n) return nullptr;
+    auto o = m.occlusion(t.data(), target, sp, err);
+    if (!err.empty()) { LH(h)->err = err; return nullptr; }
+    return toJava(env, o);
+}
 // Knock-outs: layers[l] bit 1 = attention off, bit 2 = MLP off; heads[l * H + h] = 1 switches that head off.
 JNIEXPORT void JNICALL Java_dev_gpt2interp_Native_lmSetKnockouts(JNIEnv* env, jobject, jlong h, jbyteArray layers, jbyteArray heads) {
     auto& m = LH(h)->model;

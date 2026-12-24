@@ -1,0 +1,136 @@
+{
+ "neutral": [
+  "The meeting room is on the second floor.",
+  "Please close the door when you leave.",
+  "The report has four sections and an appendix.",
+  "The bus stops at the corner every twenty minutes.",
+  "Write your name at the top of the page.",
+  "The box is on the table next to the window.",
+  "Turn left at the second light.",
+  "The file was saved in the shared folder.",
+  "He picked up the pen and signed the form.",
+  "The store opens at nine in the morning."
+ ],
+ "concepts": {
+  "food": [
+   "We grilled burgers and corn on the cob for lunch.",
+   "Add a cup of flour and two eggs to the bowl.",
+   "The bakery sells warm cinnamon rolls.",
+   "I ordered tacos with extra salsa."
+  ],
+  "animals": [
+   "The cat chased a mouse across the yard.",
+   "A herd of elephants walked to the river.",
+   "Our puppy chews on everything.",
+   "Owls hunt at night and sleep during the day."
+  ],
+  "sports": [
+   "He scored a goal in the final minute.",
+   "The team practiced free throws before the game.",
+   "She ran a marathon in under four hours.",
+   "The pitcher threw a fastball for strike three."
+  ],
+  "money": [
+   "I need to pay rent and the electric bill.",
+   "He saved two hundred dollars from his paycheck.",
+   "The bank charged a fee on my account.",
+   "Prices went up, so groceries cost more now."
+  ],
+  "music": [
+   "She played a song on the guitar.",
+   "The band's new album has twelve tracks.",
+   "He sings in the church choir every Sunday.",
+   "Turn up the radio, I love this song."
+  ],
+  "weather": [
+   "It's going to rain all weekend.",
+   "The snow is piling up on the roads.",
+   "A strong wind knocked over the fence.",
+   "It was sunny and warm at the beach."
+  ],
+  "love & kindness": [
+   "She hugged her friend and said she cared about her.",
+   "He helped his neighbor carry the groceries.",
+   "Thank you, you're always so kind to me.",
+   "They held hands and smiled at each other."
+  ],
+  "sadness": [
+   "He cried when his dog passed away.",
+   "She felt lonely after everyone moved away.",
+   "I've been feeling down and tired all week.",
+   "The funeral was quiet and full of tears."
+  ],
+  "science": [
+   "Atoms are made of protons, neutrons and electrons.",
+   "The experiment measured how fast the plants grew.",
+   "Light bends when it passes through water.",
+   "Cells divide to make new cells."
+  ],
+  "travel": [
+   "We flew to Denver and rented a car.",
+   "Pack your passport and sunscreen for the trip.",
+   "The hotel was close to the train station.",
+   "They spent a week touring old castles."
+  ],
+  "jokes & humor": [
+   "Why did the chicken cross the road? To get to the other side!",
+   "That pun was so bad it made me laugh.",
+   "He told a joke and the whole room cracked up.",
+   "Knock knock. Who's there? Lettuce."
+  ],
+  "sarcasm": [
+   "Oh great, another Monday. Just what I needed.",
+   "Sure, because that worked so well last time.",
+   "Wow, thanks for the help, really appreciate it.",
+   "Oh yeah, waiting in line for two hours is my favorite."
+  ],
+  "technology": [
+   "Restart the router and update the app.",
+   "The new phone has a faster chip and more memory.",
+   "He wrote a program that sorts the files.",
+   "Charge the laptop before the video call."
+  ],
+  "family": [
+   "My mom and dad are visiting for the holidays.",
+   "Her brother and sister came to the party.",
+   "Grandma made dinner for the whole family.",
+   "We take the kids to see their cousins every summer."
+  ],
+  "danger": [
+   "Watch out, the bridge is about to collapse!",
+   "There's a gas leak, get out of the house now.",
+   "The car skidded on the ice toward the cliff.",
+   "Don't touch that wire, it's live."
+  ],
+  "someone's upset": [
+   "I'm really mad, you ruined everything.",
+   "This is ridiculous, I've asked you five times.",
+   "I'm so done with this, it never works.",
+   "You're not helping at all and I'm getting angry."
+  ],
+  "health": [
+   "My back hurts and I can't sleep.",
+   "The pharmacist gave her a new prescription.",
+   "Wash the cut and put a bandage on it.",
+   "He's getting a flu shot at the clinic."
+  ],
+  "work & business": [
+   "The client wants the estimate by Monday.",
+   "I posted a job opening for a helper.",
+   "We lost money on that contract.",
+   "My shift starts at seven tomorrow."
+  ],
+  "kids & school": [
+   "Parent-teacher conferences are next week.",
+   "My daughter got a gold star on her spelling test.",
+   "The school is collecting canned food for a drive.",
+   "He forgot his lunchbox on the bus."
+  ],
+  "home & repairs": [
+   "The toilet won't stop running.",
+   "I need to patch a hole in the drywall.",
+   "The back door hinge is squeaking.",
+   "We replaced the broken window in the basement."
+  ]
+ }
+}
