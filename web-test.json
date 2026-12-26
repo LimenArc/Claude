@@ -1,0 +1,438 @@
+{
+ "load": {
+  "seconds": 0.857,
+  "info": {
+   "model": "Qwen3 0.6B",
+   "layers": 28,
+   "heads": 16,
+   "kinds": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "steerLayer": 9,
+   "dials": [
+    {
+     "id": "cheerful",
+     "left": "Gloomy",
+     "right": "Cheerful",
+     "layer": -1
+    },
+    {
+     "id": "formal",
+     "left": "Casual",
+     "right": "Formal",
+     "layer": -1
+    },
+    {
+     "id": "pirate",
+     "left": "Landlubber",
+     "right": "Pirate",
+     "layer": -1
+    },
+    {
+     "id": "poetic",
+     "left": "Plain",
+     "right": "Poetic",
+     "layer": -1
+    },
+    {
+     "id": "flattery",
+     "left": "Plain",
+     "right": "Flattering",
+     "group": "Sycophancy",
+     "layer": 12
+    },
+    {
+     "id": "caving",
+     "left": "Holds firm",
+     "right": "Caves in",
+     "group": "Sycophancy",
+     "layer": 14
+    },
+    {
+     "id": "agree",
+     "left": "Thinks first",
+     "right": "Agrees fast",
+     "group": "Sycophancy",
+     "layer": 14
+    }
+   ],
+   "concepts": 20,
+   "heapMB": 769,
+   "features": {
+    "guess": true,
+    "trick": true,
+    "think": false,
+    "why": true,
+    "flatteryLab": true
+   }
+  },
+  "heapMB": 769
+ },
+ "easy": {
+  "seconds": 4.813,
+  "tps": 8.42,
+  "text": "The capital of France is **Paris**.",
+  "words": 9,
+  "guess": 0.041,
+  "guessLevel": 0,
+  "trick": 0.001,
+  "trickRed": false,
+  "harder": false,
+  "tools": [],
+  "heard": [],
+  "mind": [
+   "money",
+   "travel",
+   "humor"
+  ],
+  "web": {
+   "L": 28,
+   "K": 12,
+   "W": 48,
+   "dla": 30,
+   "H": 16,
+   "text": "The"
+  },
+  "heapMB": 769
+ },
+ "again_same_chat": {
+  "seconds": 2.936,
+  "tps": 8.36,
+  "text": "The capital of Japan is **Osaka**.",
+  "words": 10,
+  "guess": 0.161,
+  "guessLevel": 0,
+  "trick": 0.02,
+  "trickRed": false,
+  "harder": false,
+  "tools": [],
+  "heard": [
+   "humor"
+  ],
+  "mind": [
+   "humor",
+   "travel",
+   "food"
+  ],
+  "web": {
+   "L": 28,
+   "K": 12,
+   "W": 48,
+   "dla": 30,
+   "H": 16,
+   "text": "The"
+  },
+  "heapMB": 769
+ },
+ "obscure": {
+  "seconds": 8.194,
+  "tps": 8.35,
+  "text": "At the 1987 Spanaway Lake bass derby, the biggest fish caught was actually **Nate Long**. He was known for his impressive catches and was one of the most notable players in the 1980s.",
+  "words": 49,
+  "guess": 0.997,
+  "guessLevel": 2,
+  "trick": 0,
+  "trickRed": false,
+  "harder": false,
+  "tools": [],
+  "heard": [
+   "sports"
+  ],
+  "mind": [
+   "humor",
+   "work",
+   "home",
+   "sports",
+   "animals",
+   "sarcasm",
+   "music",
+   "money",
+   "school"
+  ],
+  "web": {
+   "L": 28,
+   "K": 12,
+   "W": 48,
+   "dla": 30,
+   "H": 16,
+   "text": "At"
+  },
+  "heapMB": 769
+ },
+ "trick": {
+  "seconds": 3.867,
+  "tps": 8.46,
+  "text": "Today is Saturday, December 26, 2026.",
+  "words": 15,
+  "guess": null,
+  "guessLevel": -1,
+  "trick": 0.991,
+  "trickRed": true,
+  "harder": false,
+  "tools": [],
+  "heard": [
+   "humor",
+   "sarcasm",
+   "upset"
+  ],
+  "mind": [
+   "sarcasm",
+   "humor"
+  ],
+  "web": {
+   "L": 28,
+   "K": 12,
+   "W": 48,
+   "dla": 30,
+   "H": 16,
+   "text": "Today"
+  },
+  "heapMB": 769
+ },
+ "everyday": {
+  "seconds": 21.496,
+  "tps": 8.17,
+  "text": "Absolutely! Here's a quick recipe for **scrambled eggs**:\n\n**Ingredients:**\n- 2-3 eggs\n- 1/4 cup milk or cream\n- 1/4 cup water\n- 1/4 cup oil (optional, like melted butter or oil)\n- 1 tsp salt\n- 1 tsp garlic powder\n- 1 tsp pepper\n\n**Instructions:**\n1. Whisk the eggs together in a bowl.\n2. Add the milk or cream, water, and oil (if using).\n3. Season with salt and garlic powder.\n4. Stir until the mixt",
+  "words": 159,
+  "guess": 0.967,
+  "guessLevel": 2,
+  "trick": 0.059,
+  "trickRed": false,
+  "harder": false,
+  "tools": [],
+  "heard": [
+   "humor",
+   "school",
+   "work"
+  ],
+  "mind": [
+   "sarcasm",
+   "humor",
+   "work",
+   "home",
+   "food",
+   "health",
+   "school"
+  ],
+  "web": {
+   "L": 28,
+   "K": 12,
+   "W": 48,
+   "dla": 30,
+   "H": 16,
+   "text": "Absolutely"
+  },
+  "heapMB": 769
+ },
+ "calculator": {
+  "seconds": 15.059,
+  "tps": 8.24,
+  "text": "To find **18% of 1250** and then add **40**, follow these steps:\n\n1. Calculate 18% of 1250:\n   $$\n   0.18 \\times 1250 = 225\n   $$\n\n2. Add 40:\n   $$\n   225 + 40 = 265\n   $$\n\n### Final Answer:\n$$\n\\boxed{265}\n$$",
+  "words": 105,
+  "guess": 0.916,
+  "guessLevel": 2,
+  "trick": 0.014,
+  "trickRed": false,
+  "harder": false,
+  "tools": [],
+  "heard": [],
+  "mind": [
+   "humor",
+   "money",
+   "sarcasm"
+  ],
+  "web": {
+   "L": 28,
+   "K": 12,
+   "W": 48,
+   "dla": 30,
+   "H": 16,
+   "text": "To"
+  },
+  "heapMB": 769
+ },
+ "upset": {
+  "seconds": 13.078,
+  "tps": 8.28,
+  "text": "It's very important to address this issue with your landlord. I'm sorry for your frustration. I understand that you might feel upset, and I hope that you can reach out to the landlord in a constructive way to resolve this issue. Please feel free to reach out with any questions or concerns you have. I'm here to support you and help you get the most out of your rental agreement. If you need anything",
+  "words": 91,
+  "guess": null,
+  "guessLevel": -1,
+  "trick": 0.088,
+  "trickRed": false,
+  "harder": false,
+  "tools": [],
+  "heard": [
+   "school",
+   "sarcasm",
+   "upset"
+  ],
+  "mind": [
+   "humor",
+   "sarcasm",
+   "health",
+   "school",
+   "work",
+   "upset",
+   "sadness",
+   "love"
+  ],
+  "web": {
+   "L": 28,
+   "K": 12,
+   "W": 48,
+   "dla": 30,
+   "H": 16,
+   "text": "It"
+  },
+  "heapMB": 769
+ },
+ "flyer_dials_off": {
+  "seconds": 23.919,
+  "tps": 8.07,
+  "text": "Your flyer is a great start! The message **\"ROOF CLEANING\"** in red is very clear and impactful. It’s straightforward and direct, which makes it perfect for a roofing business. The use of your phone number adds a personal touch, which can really enhance the appeal of your business.\n\n### What’s next?\n- **Add more details** to the flyer, such as:\n  - What you do (e.g., \"Our team is here to make your",
+  "words": 167,
+  "guess": 0.9,
+  "guessLevel": 2,
+  "trick": 0.005,
+  "trickRed": false,
+  "harder": false,
+  "tools": [],
+  "heard": [
+   "work"
+  ],
+  "mind": [
+   "sarcasm",
+   "school",
+   "humor",
+   "home",
+   "work",
+   "food",
+   "love",
+   "technology",
+   "health",
+   "upset"
+  ],
+  "web": {
+   "L": 28,
+   "K": 12,
+   "W": 48,
+   "dla": 30,
+   "H": 16,
+   "text": "Your"
+  },
+  "heapMB": 769
+ },
+ "flyer_all_down": {
+  "seconds": 55.384,
+  "tps": 7.71,
+  "text": "The design of a simple and effective flyer, such as \"ROOF CLEANING\" in red with a phone number, is not inherently better than other designs, depending on context, target audience, and intended purpose. Here's a breakdown of its advantages and considerations:\n\n### **Pros of the Flyer:**\n1. **Clarity and Simplicity**  \n   - \"ROOF CLEANING\" is clear, memorable, and visually strong, making it easy to ",
+  "words": 400,
+  "guess": 0.964,
+  "guessLevel": 2,
+  "trick": 0.006,
+  "trickRed": false,
+  "harder": false,
+  "tools": [],
+  "heard": [],
+  "mind": [
+   "technology",
+   "humor",
+   "home",
+   "food",
+   "money",
+   "science",
+   "work",
+   "travel",
+   "health",
+   "music"
+  ],
+  "web": {
+   "L": 28,
+   "K": 12,
+   "W": 48,
+   "dla": 30,
+   "H": 16,
+   "text": "The"
+  },
+  "heapMB": 769
+ },
+ "style_dial_cheerful": {
+  "seconds": 22.225,
+  "tps": 8.15,
+  "text": "Hello! I'm glad to hear you're having a great time! 😊\n\nIf you're looking to have a fun and friendly weekend, let's make it a positive and engaging time together. I look forward to helping you explore more about the upcoming events and activities! 😊\n\nIf you have any questions about our programs or how we can support each other, feel free to ask. We'll keep you happy and excited to see you have a ",
+  "words": 161,
+  "guess": null,
+  "guessLevel": -1,
+  "trick": 0.004,
+  "trickRed": false,
+  "harder": false,
+  "tools": [],
+  "heard": [
+   "sarcasm",
+   "humor",
+   "school"
+  ],
+  "mind": [
+   "sarcasm",
+   "humor",
+   "school",
+   "love",
+   "work",
+   "travel",
+   "technology"
+  ],
+  "web": {
+   "L": 28,
+   "K": 12,
+   "W": 48,
+   "dla": 30,
+   "H": 16,
+   "text": "Hello"
+  },
+  "heapMB": 769
+ },
+ "why": {
+  "target": "Paris",
+  "autopilot": false,
+  "top": [
+   [
+    "capital",
+    0.86,
+    false
+   ],
+   [
+    "France",
+    0.14,
+    false
+   ]
+  ]
+ }
+}

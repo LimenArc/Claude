@@ -1,0 +1,51 @@
+{
+ "repo": "Qwen/Qwen3-0.6B",
+ "label": "Qwen3 0.6B",
+ "cfg": [
+  1000000,
+  1e-06,
+  0,
+  1.0,
+  1.0,
+  4.0,
+  8192,
+  16,
+  128,
+  1.0,
+  0
+ ],
+ "bytes": 470049472,
+ "pieces": [
+  "w00.bin",
+  "w01.bin",
+  "w02.bin",
+  "w03.bin",
+  "w04.bin",
+  "w05.bin",
+  "w06.bin",
+  "w07.bin",
+  "w08.bin",
+  "w09.bin",
+  "w10.bin",
+  "w11.bin",
+  "w12.bin",
+  "w13.bin",
+  "w14.bin"
+ ],
+ "eos": [
+  151645
+ ],
+ "end": 151645,
+ "think": true,
+ "layers": 28,
+ "hidden": 1024,
+ "heads": 16,
+ "system": "Today is {DATE}.",
+ "ctx": 1024,
+ "presets": [
+  "brainkit",
+  "guess",
+  "syco",
+  "trick"
+ ]
+}
