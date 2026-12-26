@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
+<meta name="theme-color" content="#070a14">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Fold Lab">
+<meta name="referrer" content="no-referrer">
+<title>Fold Lab</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon.svg">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="sky" aria-hidden="true"></div>
+
+<!-- ============ Sign in ============ -->
+<section id="gate" class="gate">
+  <div class="orb" aria-hidden="true"><span></span><span></span><span></span></div>
+  <h1 class="brand">Fold <b>Lab</b> <small>v8</small></h1>
+  <p class="sub">A language model running on a Galaxy Fold.<br>Enter the code shown on the phone.</p>
+  <form id="codeForm" class="code" autocomplete="off">
+    <input id="codeInput" inputmode="numeric" pattern="[0-9]*" maxlength="6" aria-label="Access code" autocomplete="one-time-code">
+    <div class="boxes" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+  </form>
+  <p id="gateMsg" class="gate-msg" role="status"></p>
+</section>
+
+<!-- ============ App ============ -->
+<main id="app" class="app hidden">
+  <div id="offline" class="offline hidden" role="status"><b>Can't reach the Fold.</b> <span id="offlineWhy">If you joined its hotspot, check the hotspot is still on. Trying again…</span></div>
+  <header class="top">
+    <div class="brand-sm"><svg viewBox="0 0 24 24" class="mark"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="4"/></svg>Fold Lab <small>v8</small></div>
+    <button id="statusChip" class="chip status" type="button"><i class="dot"></i><span>Connecting</span></button>
+  </header>
+
+  <!-- Live: the network is the hero, the conversation sits under it -->
+  <section id="tab-chat" class="tab live active">
+    <div id="stage" class="stage">
+      <canvas id="webCanvas" class="web" aria-label="The model's layers, live"></canvas>
+      <div class="stage-top">
+        <div class="now"><i id="liveDot" class="dot"></i><b id="modelName">Fold</b></div>
+        <div id="webCaption" class="cap">layer pattern · waiting for a word</div>
+      </div>
+      <button id="webExpand" class="icon-btn" type="button" aria-label="Full screen web"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+      <div class="legend"><span id="lgLin"><i class="lg lin"></i>linear </span><i class="lg att"></i>attention <i class="lg gold"></i>pushed the word</div>
+    </div>
+    <div id="vitals" class="stats" aria-label="The Fold right now">
+        <div class="stat"><span class="k">speed</span><b><span id="vSpeed">–</span><small>tok/s</small></b><canvas id="sparkSpeed" class="spark"></canvas></div>
+        <div class="stat"><span class="k">memory</span><b><span id="vRam">–</span><small>GB</small></b><canvas id="sparkRam" class="spark"></canvas></div>
+        <div class="stat"><span class="k">Fold free</span><b><span id="vFree">–</span><small>GB</small></b><i class="vbar"><i id="vRamBar"></i></i></div>
+      </div>
+    <div class="convo">
+      <div id="chatLog" class="chat-log">
+        <div id="chatEmpty" class="empty">
+          <div class="hello">Ask it anything.</div>
+          <div class="muted">Every word fires through the web above, from the real numbers inside the model on the Fold.</div>
+          <div class="starters">
+            <button class="starter" data-say="Tell me a joke">Tell me a joke</button>
+            <button class="starter" data-say="Explain in simple words why the sky is blue">Why is the sky blue?</button>
+            <button class="starter" data-say="Help me write a short, friendly text to a friend asking if they want to get coffee this weekend">Write a text to a friend</button>
+            <button class="starter" data-say="Give me three quick dinner ideas">Three dinner ideas</button>
+          </div>
+        </div>
+      </div>
+      <div class="composer-wrap">
+        <div class="tools-row">
+          <button id="speakBtn" class="pill" type="button" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z"/><path class="on" d="M16 9a4 4 0 010 6M18.5 6.5a8 8 0 010 11"/></svg><span>Voice</span></button>
+          <button id="talkBtn" class="pill hidden" type="button" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/></svg><span>Talk</span></button>
+          <select id="voicePick" class="pill voice-pick hidden" aria-label="Voice"></select>
+          <button id="glassBtn" class="pill" type="button" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg><span>Glass</span></button>
+          <button id="dialsBtn" class="pill" type="button"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg><span>Dials</span> <span id="dialsBadge" class="badge hidden"></span></button>
+          <button id="knockBtn" class="pill" type="button"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M8 8l8 8M16 8l-8 8"/></svg><span>Knock out</span> <span id="knockBadge" class="badge hidden"></span></button>
+          <button id="peekBtn" class="pill" type="button" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M12 3l2.2 6.3L21 12l-6.8 2.7L12 21l-2.2-6.3L3 12l6.8-2.7z"/></svg><span>On its mind</span></button>
+          <button id="harderBtn" class="pill hidden" type="button" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 00-4 10.5c.8.8 1 1.5 1 2.5h6c0-1 .2-1.7 1-2.5A6 6 0 0012 3z"/></svg><span>Think harder</span></button>
+          <button id="newChatBtn" class="pill ghost" type="button" aria-label="New chat" title="New chat"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+        </div>
+        <form id="chatForm" class="composer">
+          <textarea id="chatInput" rows="1" placeholder="Message" enterkeyhint="send"></textarea>
+          <button id="micBtn" class="mic hidden" type="button" aria-label="Talk"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/></svg></button>
+          <button id="sendBtn" class="send" type="submit" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
+        </form>
+      </div>
+    </div>
+  </section>
+
+  <!-- Imagine: pictures made on the Fold -->
+  <section id="tab-imagine" class="tab">
+    <div class="scroll">
+      <h2 class="h">Imagine.</h2>
+      <p class="muted lead">Describe a picture. The Fold draws it on its own chip, step by step, and sends it here.</p>
+      <form id="imgForm" class="composer img-composer">
+        <textarea id="imgInput" rows="1" placeholder="a red fox in fresh snow, golden hour" enterkeyhint="go"></textarea>
+        <button id="imgMic" class="mic hidden" type="button" aria-label="Say it"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/></svg></button>
+        <button id="imgGo" class="send" type="submit" aria-label="Make it"><svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
+      </form>
+      <div class="seg img-steps" id="imgSteps"><button type="button" data-s="1">Fast</button><button type="button" data-s="2" class="on">Balanced</button><button type="button" data-s="4">Detailed</button></div>
+      <div class="glass imagine-stage"><img id="imgOut" alt="" class="hidden"><div id="imgEmpty" class="img-empty">Your picture appears here</div><div id="imgProg" class="img-prog hidden"><i></i></div></div>
+      <div id="imgMeta" class="muted sm img-meta"></div>
+      <p class="muted sm">Each picture takes the Fold about 10 to 40 seconds. Keep this page open. Press and hold a picture to save it.</p>
+      <div id="imgGallery" class="img-gallery"></div>
+    </div>
+  </section>
+
+  <!-- Play -->
+  <section id="tab-play" class="tab">
+    <div class="scroll">
+      <h2 class="h">Change its mind.</h2>
+      <p class="muted lead">Each experiment turns a dial inside the model, then asks it something. Watch the web as it answers.</p>
+      <div id="duel"></div>
+      <div id="playCards" class="cards"></div>
+    </div>
+  </section>
+
+  <!-- Lab -->
+  <section id="tab-lab" class="tab">
+    <div class="scroll">
+      <h2 class="h">Research lab <span class="tag">GPT-2 small</span></h2>
+      <form id="labForm" class="glass prompt-card">
+        <textarea id="labPrompt" rows="2" placeholder="Type a prompt to look inside">When Mary and John went to the store, John gave a drink to</textarea>
+        <div class="row">
+          <button class="btn primary" type="submit">Look inside</button>
+          <button id="labGenBtn" class="btn" type="button">Continue text</button>
+        </div>
+        <div id="changeList" class="changes"></div>
+        <div class="row wrap">
+          <button class="btn sm" type="button" data-add="head">+ Switch off a head</button>
+          <button class="btn sm" type="button" data-add="neuron">+ Switch off a neuron</button>
+          <button class="btn sm" type="button" data-add="steer">+ Steer</button>
+        </div>
+      </form>
+
+      <div class="glass helper-card" id="helperCard">
+        <div class="card-h">This phone <span class="muted sm" id="helperState"></span></div>
+        <p class="muted sm" id="helperNote">GPT-2 small can run right on this phone. It downloads about 125 MB from the Fold once, then works here even when the Fold is busy.</p>
+        <div class="row wrap">
+          <button id="helperGet" class="btn" type="button">Get GPT-2 on this phone</button>
+          <span class="seg hidden" id="whereSeg"><button type="button" data-w="fold" class="on">Write on the Fold</button><button type="button" data-w="phone">Write on this phone</button></span>
+          <button id="helperHelp" class="btn sm hidden" type="button" aria-pressed="false">Help the Fold</button>
+        </div>
+        <div id="helperBar" class="img-prog hidden helper-bar"><i></i></div>
+        <p class="muted sm" id="helperGpu"></p>
+      </div>
+
+      <div class="glass helper-card" id="liteCard">
+        <div class="card-h">Smooth mode <span class="muted sm" id="liteState"></span></div>
+        <p class="muted sm">Lighter drawing for phones with less memory, like a Galaxy A15. The web animates at half speed and sharpness, and stops when you can't see it. The answers are the same.</p>
+        <div class="row wrap"><button id="liteBtn" class="btn sm" type="button" aria-pressed="false">Turn on</button></div>
+      </div>
+
+      <div id="labOut" class="lab-out hidden">
+        <div class="glass">
+          <div class="card-h">Next word<span class="muted sm" id="nextNote"></span></div>
+          <div id="nextBars" class="bars"></div>
+        </div>
+        <div class="glass">
+          <div class="card-h">Generated</div>
+          <div id="genOut" class="gen muted">Tap Continue text to let it write.</div>
+        </div>
+        <div class="glass">
+          <div class="card-h">Tokens <span class="muted sm">tap one to focus on it</span></div>
+          <div id="tokRow" class="toks"></div>
+        </div>
+        <div class="glass">
+          <div class="card-h">Attention
+            <span class="seg" id="attnLayers"></span>
+          </div>
+          <div id="headGrid" class="head-grid"></div>
+          <div class="attn-big">
+            <canvas id="attnCanvas" width="600" height="600"></canvas>
+            <div id="attnCaption" class="muted sm center"></div>
+          </div>
+        </div>
+        <div class="glass">
+          <div class="card-h">Logit lens <span class="muted sm">its best guess after each layer</span></div>
+          <div id="lensList" class="lens"></div>
+        </div>
+        <div class="glass">
+          <div class="card-h">Busiest neurons <span class="muted sm" id="neuronFor"></span></div>
+          <div id="neuronList" class="neurons"></div>
+        </div>
+      </div>
+
+      <details class="glass fold">
+        <summary>Activation patching</summary>
+        <p class="muted sm">Run a clean and a corrupted prompt with the same number of tokens. Each square shows how much copying one spot from the clean run fixes the answer.</p>
+        <form id="patchForm" class="stack">
+          <label>Clean <input id="pClean" value="When Mary and John went to the store, John gave a drink to"></label>
+          <label>Corrupted <input id="pCorrupt" value="When Mary and John went to the store, Mary gave a drink to"></label>
+          <div class="row">
+            <label>Right answer <input id="pAns" value=" Mary"></label>
+            <label>Wrong answer <input id="pWrong" value=" John"></label>
+          </div>
+          <button class="btn primary" type="submit">Run patching</button>
+        </form>
+        <canvas id="patchCanvas" class="grid-canvas hidden" width="720" height="520"></canvas>
+        <div id="patchNote" class="muted sm"></div>
+      </details>
+
+      <details class="glass fold">
+        <summary>Induction heads check</summary>
+        <p class="muted sm">Repeats random words and finds heads that look back to copy. In GPT-2 small, heads 5.1, 5.5, 6.9 and 7.10 should light up. If they do, the tools are working.</p>
+        <button id="inductionBtn" class="btn primary" type="button">Run check</button>
+        <canvas id="inductionCanvas" class="grid-canvas hidden" width="560" height="560"></canvas>
+        <div id="inductionNote" class="muted sm"></div>
+      </details>
+    </div>
+  </section>
+
+  <!-- Brain -->
+  <section id="tab-brain" class="tab">
+    <canvas id="brainCanvas" class="brain"></canvas>
+    <div class="brain-ui">
+      <div class="glass brain-card">
+        <div class="card-h">Neural web</div>
+        <p class="muted sm" id="brainNote">All 36,864 MLP neurons of GPT-2 small. Layer 0 sits in the middle, layer 11 on the outside. Run a prompt in the Lab and the busiest neurons glow.</p>
+        <div class="row"><button id="brainRun" class="btn sm" type="button">Use last Lab run</button><button id="brainSpin" class="btn sm" type="button">Pause spin</button></div>
+      </div>
+    </div>
+  </section>
+
+  <nav class="tabbar">
+    <button data-tab="chat" class="active"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><ellipse cx="12" cy="12" rx="9" ry="4"/><ellipse cx="12" cy="12" rx="4" ry="9"/></svg><span>Live</span></button>
+    <button data-tab="imagine"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="M4 18l5-5 4 4 3-3 4 4"/></svg><span>Imagine</span></button>
+    <button data-tab="play"><svg viewBox="0 0 24 24"><path d="M9 3h6M10 3v6l-5 9a2 2 0 002 3h10a2 2 0 002-3l-5-9V3"/></svg><span>Experiments</span></button>
+    <button data-tab="lab"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-8M22 20H2"/></svg><span>Lab</span></button>
+    <button data-tab="brain"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="8"/><path d="M12 4v5M12 15v5M4 12h5M15 12h5"/></svg><span>GPT-2</span></button>
+  </nav>
+</main>
+
+<!-- Dials sheet -->
+<div id="sheet" class="sheet hidden" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
+  <div class="sheet-card glass">
+    <div class="grab"></div>
+    <div class="card-h" id="sheetTitle">Dials</div>
+    <p class="muted sm">They change how the model thinks, not just what you ask. They apply from the next reply.</p>
+    <div id="dialList" class="dials"></div>
+    <label class="obsess">Obsessed with… <input id="obsessInput" placeholder="the Golden Gate Bridge"></label>
+    <div class="row"><button id="dialsReset" class="btn" type="button">Reset</button><button id="dialsDone" class="btn primary" type="button">Done</button></div>
+  </div>
+</div>
+
+<!-- Add-change sheet -->
+<div id="wordSheet" class="sheet hidden" role="dialog" aria-modal="true" aria-labelledby="wordTitle">
+  <div class="sheet-card glass">
+    <div class="grab"></div>
+    <div class="card-h"><span id="wordTitle" class="word-title">word</span><button id="wordClose" class="pill ghost" type="button">Done</button></div>
+    <div id="wordBody"></div>
+  </div>
+</div>
+
+<div id="changeSheet" class="sheet hidden" role="dialog" aria-modal="true">
+  <div class="sheet-card glass">
+    <div class="grab"></div>
+    <div class="card-h" id="changeTitle">Change</div>
+    <div id="changeFields" class="stack"></div>
+    <div class="row"><button id="changeCancel" class="btn" type="button">Cancel</button><button id="changeAdd" class="btn primary" type="button">Add</button></div>
+  </div>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script src="local.js"></script>
+<script src="web3d.js"></script>
+<script src="app.js"></script>
+<script src="duel-core.js"></script>
+<script src="duel-ui.js"></script>
+</body>
+</html>

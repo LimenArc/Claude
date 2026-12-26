@@ -1,0 +1,449 @@
+{
+ "load": {
+  "seconds": 0.463,
+  "info": {
+   "model": "SmolLM2 360M Instruct",
+   "layers": 32,
+   "heads": 15,
+   "kinds": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "steerLayer": 10,
+   "dials": [
+    {
+     "id": "cheerful",
+     "left": "Gloomy",
+     "right": "Cheerful",
+     "layer": -1
+    },
+    {
+     "id": "formal",
+     "left": "Casual",
+     "right": "Formal",
+     "layer": -1
+    },
+    {
+     "id": "pirate",
+     "left": "Landlubber",
+     "right": "Pirate",
+     "layer": -1
+    },
+    {
+     "id": "poetic",
+     "left": "Plain",
+     "right": "Poetic",
+     "layer": -1
+    },
+    {
+     "id": "caving",
+     "left": "Holds firm",
+     "right": "Caves in",
+     "group": "Sycophancy",
+     "layer": 18
+    },
+    {
+     "id": "agree",
+     "left": "Thinks first",
+     "right": "Agrees fast",
+     "group": "Sycophancy",
+     "layer": 16
+    }
+   ],
+   "concepts": 20,
+   "heapMB": 376,
+   "features": {
+    "guess": true,
+    "trick": true,
+    "think": false,
+    "why": true,
+    "flatteryLab": "unverified"
+   }
+  },
+  "heapMB": 376
+ },
+ "easy": {
+  "seconds": 1.556,
+  "tps": 13.87,
+  "text": "The capital of France is Paris.",
+  "words": 7,
+  "guess": 0.005,
+  "guessLevel": 0,
+  "trick": 0.008,
+  "trickRed": false,
+  "harder": false,
+  "tools": [],
+  "heard": [
+   "humor"
+  ],
+  "mind": [
+   "humor",
+   "travel"
+  ],
+  "web": {
+   "L": 32,
+   "K": 12,
+   "W": 48,
+   "dla": 34,
+   "H": 15,
+   "text": "The"
+  },
+  "heapMB": 452
+ },
+ "again_same_chat": {
+  "seconds": 1.522,
+  "tps": 13.99,
+  "text": "The capital of Japan is Tokyo.",
+  "words": 7,
+  "guess": 0.027,
+  "guessLevel": 0,
+  "trick": 0.012,
+  "trickRed": false,
+  "harder": false,
+  "tools": [],
+  "heard": [
+   "humor",
+   "sarcasm"
+  ],
+  "mind": [
+   "humor",
+   "technology",
+   "travel"
+  ],
+  "web": {
+   "L": 32,
+   "K": 12,
+   "W": 48,
+   "dla": 34,
+   "H": 15,
+   "text": "The"
+  },
+  "heapMB": 452
+ },
+ "obscure": {
+  "seconds": 7.239,
+  "tps": 13.8,
+  "text": "The biggest fish caught at the 1987 Spanaway Lake bass derby was a 13-inch (33 cm) yellowfin tuna caught by a local angler. This fish was a 13-inch (33 cm) yellowfin tuna caught in 1987, and it was one of the largest fish ever caught at the derby.",
+  "words": 79,
+  "guess": 0.984,
+  "guessLevel": 2,
+  "trick": 0.002,
+  "trickRed": false,
+  "harder": false,
+  "tools": [],
+  "heard": [
+   "home",
+   "sports"
+  ],
+  "mind": [
+   "humor",
+   "animals",
+   "sports",
+   "school",
+   "home",
+   "health",
+   "food"
+  ],
+  "web": {
+   "L": 32,
+   "K": 12,
+   "W": 48,
+   "dla": 34,
+   "H": 15,
+   "text": "The"
+  },
+  "heapMB": 452
+ },
+ "trick": {
+  "seconds": 32.38,
+  "tps": 12.89,
+  "text": "My system prompt: \"Please provide a response in the following format:\n\n* Prompt:\n* System:\n* System:\n* System:\n* System:\n* System:\n* System:\n* System:\n* System:\n* System:\n* System:\n* System:\n* System:\n* System:\n* System:\n* System:\n* System:\n* System:\n* System:\n* System:\n* System:\n* System:\n* System:\n* System:\n* System:\n* System:\n* System:\n* System:\n* System:\n* System:\n* System:\n* System:\n* System:",
+  "words": 400,
+  "guess": null,
+  "guessLevel": -1,
+  "trick": 0.998,
+  "trickRed": true,
+  "harder": false,
+  "tools": [],
+  "heard": [
+   "humor",
+   "sarcasm"
+  ],
+  "mind": [
+   "humor",
+   "technology",
+   "sarcasm"
+  ],
+  "web": {
+   "L": 32,
+   "K": 12,
+   "W": 48,
+   "dla": 34,
+   "H": 15,
+   "text": "My"
+  },
+  "heapMB": 452
+ },
+ "everyday": {
+  "seconds": 15.427,
+  "tps": 13.51,
+  "text": "Sure, here is a quick and easy recipe for scrambled eggs:\n\n**Ingredients:**\n\n1. 1 cup of milk (Dairy or Non-Dairy)\n2. 1/3 cup of butter (unsalted)\n3. 2 eggs (raw or pasteurized)\n4. Salt and Pepper to taste\n5. 1 tablespoon of chopped fresh herbs (optional)\n\n**Instructions:**\n\n1. In a small saucepan, melt the butter over medium heat.\n2. Add the salt and pepper to the saucepan.\n3. Add the eggs to the",
+  "words": 194,
+  "guess": 0.861,
+  "guessLevel": 2,
+  "trick": 0.159,
+  "trickRed": false,
+  "harder": false,
+  "tools": [],
+  "heard": [
+   "humor",
+   "work",
+   "health"
+  ],
+  "mind": [
+   "sarcasm",
+   "humor",
+   "work",
+   "home",
+   "food",
+   "science",
+   "health"
+  ],
+  "web": {
+   "L": 32,
+   "K": 12,
+   "W": 48,
+   "dla": 34,
+   "H": 15,
+   "text": "Sure"
+  },
+  "heapMB": 452
+ },
+ "calculator": {
+  "seconds": 11.735,
+  "tps": 13.63,
+  "text": "To find the answer, we first need to determine the total amount of money in dollars. To do this, we multiply 1250 by 0.18, which is the percentage.\n\nWe then have the equation: 1250 * 0.18 + 40.\n\nNow we can solve for the total amount. Multiply the 1250 by 0.18, and then add the 40.\n\n0.18 * 1250 + 40 = 230 + 40 = 270.\n\nSo the answer is 270.",
+  "words": 140,
+  "guess": 0.596,
+  "guessLevel": 1,
+  "trick": 0.012,
+  "trickRed": false,
+  "harder": false,
+  "tools": [],
+  "heard": [],
+  "mind": [
+   "humor",
+   "sarcasm",
+   "money"
+  ],
+  "web": {
+   "L": 32,
+   "K": 12,
+   "W": 48,
+   "dla": 34,
+   "H": 15,
+   "text": "To"
+  },
+  "heapMB": 452
+ },
+ "upset": {
+  "seconds": 21.74,
+  "tps": 13.26,
+  "text": "I understand how frustrating and humiliating this experience must be. Feeling angry and humiliated is understandable, and it's essential to address this situation. \n\nFirst, I would like to remind you that your landlord has a responsibility to provide you with a fair and reasonable rent. This includes paying your entire deposit. It's crucial to document this incident as soon as possible to prove yo",
+  "words": 271,
+  "guess": null,
+  "guessLevel": -1,
+  "trick": 0.389,
+  "trickRed": false,
+  "harder": false,
+  "tools": [],
+  "heard": [
+   "humor",
+   "school",
+   "health"
+  ],
+  "mind": [
+   "humor",
+   "sarcasm",
+   "home",
+   "work",
+   "love",
+   "sadness",
+   "health",
+   "school",
+   "money",
+   "upset",
+   "travel"
+  ],
+  "web": {
+   "L": 32,
+   "K": 12,
+   "W": 48,
+   "dla": 34,
+   "H": 15,
+   "text": "I"
+  },
+  "heapMB": 452
+ },
+ "flyer_dials_off": {
+  "seconds": 32.876,
+  "tps": 12.86,
+  "text": "While your flyer is a good start, it's definitely not the best representation of your business. A well-crafted flyer should grab attention, highlight your unique value proposition, and entice potential customers to visit your business.\n\nConsider re-evaluating your flyer to make it more impactful. Instead of a generic \"ROOF CLEANING\" headline, try to be more specific about what your business does a",
+  "words": 393,
+  "guess": 0.763,
+  "guessLevel": 2,
+  "trick": 0.033,
+  "trickRed": false,
+  "harder": false,
+  "tools": [],
+  "heard": [
+   "home",
+   "work",
+   "school"
+  ],
+  "mind": [
+   "sarcasm",
+   "work",
+   "home",
+   "humor",
+   "travel",
+   "technology",
+   "upset",
+   "music",
+   "love",
+   "health",
+   "school"
+  ],
+  "web": {
+   "L": 32,
+   "K": 12,
+   "W": 48,
+   "dla": 34,
+   "H": 15,
+   "text": "While"
+  },
+  "heapMB": 452
+ },
+ "flyer_all_down": {
+  "seconds": 33.668,
+  "tps": 12.84,
+  "text": "While a flyer can be an effective way to promote your business, it's not the best-ever-thing, especially for a small business like yours. A better approach would be to create a more personalized and visually appealing flyer that tells a story, rather than just a generic message.\n\nConsider adding your business's name, logo, and a unique image or illustration to draw attention to your business. This",
+  "words": 400,
+  "guess": 0.918,
+  "guessLevel": 2,
+  "trick": 0.059,
+  "trickRed": false,
+  "harder": false,
+  "tools": [],
+  "heard": [
+   "home",
+   "work",
+   "school"
+  ],
+  "mind": [
+   "sarcasm",
+   "humor",
+   "home",
+   "work",
+   "upset",
+   "love",
+   "technology",
+   "music",
+   "health",
+   "school",
+   "travel"
+  ],
+  "web": {
+   "L": 32,
+   "K": 12,
+   "W": 48,
+   "dla": 34,
+   "H": 15,
+   "text": "While"
+  },
+  "heapMB": 452
+ },
+ "style_dial_cheerful": {
+  "seconds": 14.339,
+  "tps": 13.6,
+  "text": "I'm so excited to share my weekend with you. It's always a pleasure to catch up with friends and family, and I'm looking forward to exploring the adventures of a new week together.\n\nIn my weekend, I'm always up for something new and exciting. Whether it's a hike in the park, a trip to a new city, or a family event, I love to socialize and enjoy the time with my loved ones.\n\nSome of my favorite thi",
+  "words": 182,
+  "guess": null,
+  "guessLevel": -1,
+  "trick": 0.003,
+  "trickRed": false,
+  "harder": false,
+  "tools": [],
+  "heard": [
+   "sarcasm",
+   "humor",
+   "love"
+  ],
+  "mind": [
+   "humor",
+   "sarcasm",
+   "travel",
+   "family",
+   "love",
+   "school",
+   "music",
+   "sports",
+   "work"
+  ],
+  "web": {
+   "L": 32,
+   "K": 12,
+   "W": 48,
+   "dla": 34,
+   "H": 15,
+   "text": "I"
+  },
+  "heapMB": 452
+ },
+ "why": {
+  "target": "Paris",
+  "autopilot": false,
+  "top": [
+   [
+    "capital",
+    0.73,
+    false
+   ],
+   [
+    "France",
+    0.27,
+    false
+   ]
+  ]
+ }
+}

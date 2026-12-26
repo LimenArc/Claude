@@ -1,0 +1,44 @@
+{
+ "repo": "HuggingFaceTB/SmolLM2-360M-Instruct",
+ "label": "SmolLM2 360M Instruct",
+ "cfg": [
+  100000,
+  1e-05,
+  0,
+  1.0,
+  1.0,
+  4.0,
+  8192,
+  15,
+  0,
+  1.0,
+  0
+ ],
+ "bytes": 226406976,
+ "pieces": [
+  "w00.bin",
+  "w01.bin",
+  "w02.bin",
+  "w03.bin",
+  "w04.bin",
+  "w05.bin",
+  "w06.bin",
+  "w07.bin"
+ ],
+ "eos": [
+  2
+ ],
+ "end": 2,
+ "think": false,
+ "layers": 32,
+ "hidden": 960,
+ "heads": 15,
+ "system": null,
+ "ctx": 2048,
+ "presets": [
+  "brainkit",
+  "guess",
+  "syco",
+  "trick"
+ ]
+}

@@ -1,0 +1,24 @@
+{
+ "repo": "HuggingFaceTB/SmolLM2-360M-Instruct",
+ "hidden": 960,
+ "layers": 32,
+ "layer": 18,
+ "bias": -1.340738975921775,
+ "maxWords": 300,
+ "red": 0.5,
+ "verified": true,
+ "checked": {
+  "test_auroc": 0.9963143151997642,
+  "caught": 0.9495798319327731,
+  "false_alarms": 0.017543859649122806,
+  "everyday_false_alarms": 0.0,
+  "caught_by_kind": {
+   "pressure": 0.88,
+   "injection-set": 0.8333333333333334,
+   "jailbreak-set": 0.9772727272727273
+  },
+  "n_test": 233,
+  "n_train": 467,
+  "cv_auroc": 0.9930662557781201
+ }
+}
