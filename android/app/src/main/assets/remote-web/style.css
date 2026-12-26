@@ -559,3 +559,10 @@ input[type=range]::-webkit-slider-thumb{box-shadow:0 1px 4px rgba(0,0,0,.5)!impo
 .load-bar{width:min(320px,80vw);height:6px;border-radius:3px;background:rgba(255,255,255,.08);overflow:hidden;margin:18px auto 8px}
 .load-bar i{display:block;height:100%;width:0;background:var(--accent,#7aa7ff);transition:width .3s}
 .load-line{text-align:center;max-width:340px;margin:0 auto}
+
+/* Flattery in two languages */
+.lang-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:10px 0}
+.lang-cell{border:1px solid rgba(255,255,255,.08);border-radius:12px;padding:10px;background:rgba(255,255,255,.03);min-width:0}
+.lang-h{font-size:12px;font-weight:600;opacity:.8;margin-bottom:6px}
+.lang-text{font-size:14px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere}
+.lang-score{margin-top:6px}

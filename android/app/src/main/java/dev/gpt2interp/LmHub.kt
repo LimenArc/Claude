@@ -1402,6 +1402,21 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
         OneAnswer(text, gen.size, sink.tokensPerSecond, if (ps.isEmpty()) 0f else ps.average().toFloat(), System.currentTimeMillis() - t0)
     }
 
+    /** One reply with the given dials turned (the "Flattery in two languages" experiment); the phone's own dials come back next chat. */
+    suspend fun answerWithDials(prompt: String, dials: Map<String, Float>, maxNew: Int, onText: (String) -> Unit): OneAnswer = lock.withLock {
+        val e = chatEntry() ?: throw IllegalStateException("No chat model yet.")
+        val eng = clean(e); val t = tok!!
+        prepareBrain(e, eng, dials, "", 0f, false)
+        val ps = ArrayList<Float>(); val sb = StringBuilder()
+        val sink = GuestSink(false, { false }, web = false) { piece, info, _, _ -> ps += info.p; sb.append(piece); onText(sb.toString()) }
+        val t0 = System.currentTimeMillis()
+        val ids = t.encode(turnText(e, true, null, prompt, false))
+        val gen = generate(e, eng, t, ids, 0, -1, "", false, maxNew, false, sink)
+        convTokens.clear(); kvLen = 0; guestKv = null
+        val text = splitThinking(t.decode(gen.toIntArray())).second.trim()
+        OneAnswer(text, gen.size, sink.tokensPerSecond, if (ps.isEmpty()) 0f else ps.average().toFloat(), System.currentTimeMillis() - t0)
+    }
+
     /** "Why'd it say that" for a reply on the iPhone page: [at] is a character in [reply], the answer to the last user message. */
     suspend fun guestWhy(history: List<Pair<Boolean, String>>, reply: String, at: Int, dials: Map<String, Float>): WhyResult? {
         val e = chatEntry() ?: throw IllegalStateException("No chat model on the Fold yet.")

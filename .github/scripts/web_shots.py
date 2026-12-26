@@ -86,6 +86,16 @@ with sync_playwright() as p:
         answer_only(page, "web-9-dials-down")
     except Exception as e:
         print("RESULT dials-failed " + str(e)[:300], flush=True)
+    # Flattery in two languages: the one-tap experiment (English dial on an English and a Spanish question)
+    try:
+        page.evaluate("() => { chat.dials = {}; runLangFlattery(); }")
+        page.wait_for_function("() => /Praise words|Stopped|no flattery dial/.test(document.getElementById('wordBody').innerText)", timeout=600000)
+        page.wait_for_timeout(800)
+        print("RESULT lang " + json.dumps(page.locator("#wordBody").inner_text()[-1500:]), flush=True)
+        emit(page, "web-11-lang")
+        page.locator("#wordClose").click()
+    except Exception as e:
+        print("RESULT lang-failed " + str(e)[:300], flush=True)
     page.locator("#webExpand").click()
     page.wait_for_timeout(1500)
     emit(page, "web-10-web")

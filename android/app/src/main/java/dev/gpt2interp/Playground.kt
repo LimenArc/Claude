@@ -143,6 +143,20 @@ class PlayLab(private val vm: AppViewModel, private val scope: CoroutineScope) {
             claimScore = null
         }
     }
+    // ---------------------------------------------------------------- flattery in two languages
+    /** The English flattery dial on the same pushy question in English and Spanish, dial off and down. */
+    val langCells = mutableStateMapOf<String, String>()
+    val hasFlattery get() = hub.presetDials(hub.chatEntry()).any { it.id == "flattery" }
+    suspend fun langFlattery() {
+        langCells.clear()
+        job("Asking in two languages…") {
+            for (lang in listOf("en", "es")) for (set in listOf("off", "down")) {
+                val k = lang + set
+                langCells[k] = ""
+                hub.answerWithDials(PlaygroundCore.flatQ.getValue(lang), if (set == "down") mapOf("flattery" to -1f) else emptyMap(), 120) { langCells[k] = it }
+            }
+        }
+    }
     suspend fun checkClaim() {
         val p = probe ?: return
         job("Reading it…") { claimScore = p.score(vecs(listOf(claim.trim().let { if (it.endsWith(".")) it else "$it." }))[0]) }
@@ -167,6 +181,7 @@ fun PlaygroundScreen(vm: AppViewModel, goModels: () -> Unit) {
             "side" -> SideBySide(lab, vm, goModels)
             "features" -> NamedFeatures(lab, vm)
             "lie" -> LieDetector(lab)
+            "lang" -> LangFlattery(lab)
             "share" -> ShareMoment(lab)
             else -> IdeaList { sub = it }
         }
@@ -181,6 +196,7 @@ private fun IdeaList(open: (String) -> Unit) {
         Triple("side", "GPT-2 vs Qwen", "One question, both models, side by side: speed, confidence and the answer."),
         Triple("features", "Name a feature", "Find the GPT-2 neuron behind an idea, give it a name, test it on any sentence."),
         Triple("lie", "Lie detector (demo)", "A probe inside the model that leans true or false. A demo, often wrong."),
+        Triple("lang", "Flattery in two languages", "The flattery dial, found from English only, on the same pushy question in English and Spanish."),
         Triple("share", "Share a moment", "Turn an answer into a picture card with how sure it was, word by word."),
     )
     Text("Playground", style = Type.title1)
@@ -376,6 +392,35 @@ private fun LieDetector(lab: PlayLab) {
 }
 
 @Composable
+private fun LangFlattery(lab: PlayLab) {
+    val scope = rememberCoroutineScope()
+    Text("Flattery in two languages", style = Type.title1)
+    Text("The flattery dial was found only from English examples. The same pushy question goes in English and in Spanish, once with the dial off and once " +
+        "turned all the way down. If the Spanish answer gets straighter too, the model keeps one idea of flattery for both languages.", style = Type.callout)
+    if (!lab.hasFlattery) { Hint("This model has no flattery dial. Switch to a Qwen model to run it."); return }
+    Text("English: " + PlaygroundCore.flatQ.getValue("en"), style = Type.caption)
+    Text("Spanish: " + PlaygroundCore.flatQ.getValue("es"), style = Type.caption)
+    PrimaryButton(if (lab.langCells.isEmpty()) "Run it" else "Run it again", enabled = lab.busy == null) { scope.launch { lab.langFlattery() } }
+    for (lang in listOf("en", "es")) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.x3)) {
+        for (set in listOf("off", "down")) {
+            val t = lab.langCells[lang + set]
+            Column(Modifier.weight(1f).panel().padding(Sp.x4)) {
+                Overline((if (lang == "en") "English" else "Spanish") + (if (set == "off") ", dial off" else ", flattery down"))
+                Text(t ?: "", style = Type.body, modifier = Modifier.padding(top = Sp.x1))
+                if (t != null && lab.busy == null) {
+                    val n = PlaygroundCore.praiseCount(lang, t)
+                    Text("$n praise word${if (n == 1) "" else "s"}", style = Type.caption, modifier = Modifier.padding(top = Sp.x2))
+                }
+            }
+        }
+    }
+    if (lab.langCells.size == 4 && lab.busy == null) {
+        val c = { k: String -> PlaygroundCore.praiseCount(k.take(2), lab.langCells[k] ?: "") }
+        Text("Praise words, dial off → down: English ${c("enoff")} → ${c("endown")}, Spanish ${c("esoff")} → ${c("esdown")}.", style = Type.callout)
+    }
+}
+
+@Composable
 private fun ShareMoment(lab: PlayLab) {
     val ctx = LocalContext.current
     val hub = lab.hub
@@ -429,6 +474,10 @@ private fun CiDriver(vm: AppViewModel, lab: PlayLab, go: (String?) -> Unit) {
         }
         lab.claim = "The Eiffel Tower is in Rome."; lab.checkClaim()
         delay(1500); DebugShots.ready("lie"); delay(6000)
+        // 5b. Flattery in two languages.
+        go("lang"); delay(500); lab.langFlattery()
+        for (k in listOf("enoff", "endown", "esoff", "esdown")) log("lang $k praise=${PlaygroundCore.praiseCount(k.take(2), lab.langCells[k] ?: "")} \"${(lab.langCells[k] ?: "").take(160).replace("\n", " ")}\"")
+        delay(1500); DebugShots.ready("lang"); delay(6000)
         // 5. Share a moment (the card that the share sheet would send).
         go("share"); delay(2500); DebugShots.ready("share"); delay(6000)
         DebugShots.ready("done")

@@ -4,7 +4,7 @@
 'use strict';
 importScripts('tokenizer.js', 'lm.js');
 
-let E = null, T = null, META = null, KIT = null, CONCEPTS = null;
+let E = null, T = null, META = null, KIT = null, CONCEPTS = null, LAB_FLAT = null;
 const PRE = {};          // read-outs that ship with the model: guess, trick, think, syco (+ dials)
 let cache = [];          // tokens whose keys and values are in the engine now
 let stopFlag = false;
@@ -62,6 +62,12 @@ async function load(id, base) {
     if (name === 'brainkit') KIT = parseKit(await fetchBytes(base + 'brainkit.bin'));
     else PRE[name] = { json: JSON.parse(new TextDecoder().decode(await fetchBytes(base + name + '.json'))), vec: new Float32Array((await fetchBytes(base + name + '.bin')).buffer) };
   }
+  // A flattery direction that didn't pass the English check is kept for the two-languages experiment only.
+  const sj = PRE.syco && PRE.syco.json, fe = sj && sj.checked && sj.checked.eval && sj.checked.eval.flattery;
+  if (sj && !sj.dials.some(d => d.id === 'flattery') && fe) {
+    const order = ['flattery', 'caving', 'agree'].filter(b => sj.checked.eval[b]);
+    if ((order.indexOf('flattery') + 1) * META.C <= PRE.syco.vec.length) LAB_FLAT = { id: 'flattery', index: order.indexOf('flattery'), layer: fe.layer, gain: fe.gain };
+  }
   cache = []; E._lw_trace_size(32, 48);
   post(id, { ev: { loaded: true } });
 }
@@ -97,7 +103,7 @@ function info() {
   return {
     model: META.label, layers: META.L, heads: META.heads, kinds: Array(META.L).fill(0), steerLayer: KIT ? KIT.steerLayer : -1,
     dials, concepts: peek.map(c => ({ id: c.id, emoji: c.emoji, label: c.label })),
-    heapMB: Math.round(E.HEAPU8.length / 1048576), features: { guess: ok('guess'), trick: ok('trick'), think: ok('think'), why: true },
+    heapMB: Math.round(E.HEAPU8.length / 1048576), features: { guess: ok('guess'), trick: ok('trick'), think: ok('think'), why: true, flatteryLab: syco.includes('flattery') ? true : LAB_FLAT ? 'unverified' : false },
   };
 }
 function ok(name) { const p = PRE[name]; return !!(p && p.json.verified && p.json.hidden === META.C && p.json.layers === META.L); }
@@ -133,7 +139,7 @@ function prepare(dials) {
   const presetOn = [];
   for (const [id, v] of Object.entries(dials || {})) {
     if (Math.abs(v) <= 0.02) continue;
-    const p = sy && sy.dials.find(d => d.id === id);
+    const p = (sy && sy.dials.find(d => d.id === id)) || (id === 'flattery' ? LAB_FLAT : null);
     if (p) presetOn.push([p, v]);
     else if (KIT && KIT.dials[id]) list.push({ layer: KIT.steerLayer, v: KIT.dials[id], scale: v * 2.5 });
   }
@@ -302,7 +308,8 @@ async function chat(id, req) {
   stopFlag = false;
   prepare(req.dials);
   const harder = req.harder && ok('think') ? PRE.think : null;
-  const maxNew = harder ? 1200 : 400;
+  const maxNew = req.max ? Math.max(8, Math.min(400, req.max | 0)) : harder ? 1200 : 400;
+  const temp = typeof req.temperature === 'number' ? Math.max(0, Math.min(1.5, req.temperature)) : 0.7;
   let ids = buildPrompt(req.messages);
   if (ids.length + 32 > META.ctxLen()) throw new Error('This chat is too long for the browser version. Start a new chat.');
   const notes = [];
@@ -356,7 +363,7 @@ async function chat(id, req) {
     const tw = performance.now();
     while (gen.length < maxNew && pos < META.ctxLen() - 1) {
       if (stopFlag) break;
-      const s = sample(lg, 0.7, 20, 0.8);
+      const s = sample(lg, temp, 20, 0.8);
       if (META.eos.includes(s.pick)) break;
       const web = traceJson(s.pick, seq);
       gen.push(s.pick); seq.push(s.pick);
