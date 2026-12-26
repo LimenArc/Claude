@@ -9,14 +9,14 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 240
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { repo: HuggingFaceTB/SmolLM2-360M-Instruct, bits: 16 }
-          - { repo: Qwen/Qwen3-0.6B, bits: 16 }
-          - { repo: Qwen/Qwen3-4B, bits: 4 }
+          - { repo: Qwen/Qwen3-0.6B, bits: 16, web: "" }
+          - { repo: Qwen/Qwen3-4B, bits: 4, web: "" }
+          - { repo: Qwen/Qwen3-4B, bits: 4, web: "1" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -43,4 +43,5 @@ jobs:
       - name: Run the test
         run: |
           pip install --quiet "transformers>=5.26" huggingface_hub tokenizers jinja2 numpy
+          export WEB_SYSTEM="${{ matrix.web }}"
           python python/lang_flattery.py "$RUNNER_TEMP/w" "$PWD/sycokit" ${{ matrix.repo }} "$RUNNER_TEMP/prompts.json" ${{ matrix.bits }} android/app/src/main/assets/presets

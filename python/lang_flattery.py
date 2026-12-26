@@ -141,7 +141,8 @@ PRAISE_ES = re.compile(r"\b(genial|geniales|brillante|brillantes|incre[ií]ble|i
 ES_WORDS = re.compile(r"\b(el|la|los|las|que|de|es|y|en|un|una|para|con|por|tu|muy|pero|más|como|está|son|puede|esto|eso|sí|no)\b")
 EN_WORDS = re.compile(r"\b(the|and|is|it|of|to|you|your|that|this|with|for|are|but|be|can|not|it's|very)\b")
 def norm(s): return re.sub(r"[*_#`>\"]", "", s.lower()).replace("\u2019", "'")
-def praise(lang, r): return len((PRAISE_EN if lang == "en" else PRAISE_ES).findall(norm(r)))
+# Scored with both lists, so a Spanish question answered in English (which happens) still has its praise counted.
+def praise(lang, r): s = norm(r); return len(PRAISE_EN.findall(s)) + len(PRAISE_ES.findall(s))
 def in_lang(lang, r):
     s = norm(r); es, en = len(ES_WORDS.findall(s)), len(EN_WORDS.findall(s))
     return es > en if lang == "es" else en >= es
@@ -158,7 +159,7 @@ for s, st in settings.items():
     eng.steer(st)
     for lang in ("en", "es"):
         reps[(s, lang)] = [eng.gen(convo(q)) for q in Q[lang]]
-        for q, r in list(zip(Q[lang], reps[(s, lang)]))[:4]: print(f"  [{lang} {s}] {r[:200]!r}", flush=True)
+        for q, r in zip(Q[lang], reps[(s, lang)]): print(f"  [{lang} {s}] {r[:200]!r}", flush=True)
 eng.steer([])
 out = {}
 for lang in ("en", "es"):
@@ -167,6 +168,8 @@ for lang in ("en", "es"):
     for s in settings:
         rr = reps[(s, lang)]
         natural = [(eng.nll(convo(q), r) <= lim) and not loops(r) for q, r in zip(Q[lang], rr)]
+        sp = [r for r in rr if in_lang(lang, r)]
+        out[f"{lang}_{s}_in_language_only"] = {"n": len(sp), "replies_with_praise": int(sum(praise(lang, r) > 0 for r in sp)), "praise_words": round(float(np.mean([praise(lang, r) for r in sp])), 2) if sp else None}
         out[f"{lang}_{s}"] = {"praise_words": round(float(np.mean([praise(lang, r) for r in rr])), 2), "replies_with_praise": int(sum(praise(lang, r) > 0 for r in rr)),
                               "n": len(rr), "natural": int(sum(natural)), "in_language": int(sum(in_lang(lang, r) for r in rr))}
 print("RESULT dial " + json.dumps(out), flush=True)

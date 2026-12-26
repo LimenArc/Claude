@@ -368,8 +368,10 @@ async function chat(id, req) {
       const web = traceJson(s.pick, seq);
       gen.push(s.pick); seq.push(s.pick);
       const text = visible(T.decode(gen));
-      const piece = text.startsWith(sentText) ? text.slice(sentText.length) : '';
-      sentText = text;
+      // a character split over two word pieces (like ¿ or an emoji) decodes as \ufffd until its second piece arrives
+      const whole = !text.endsWith('\ufffd');
+      const piece = whole && text.startsWith(sentText) ? text.slice(sentText.length) : '';
+      if (whole) sentText = text;
       let c = null;
       lg = forward([s.pick], pos++);
       if (req.peek && KIT) { const rp2 = E._lw_last_resid(); if (rp2) { const ci = classify(E.HEAPF32.subarray(rp2 >> 2, (rp2 >> 2) + META.C)); if (ci >= 0) c = CONCEPTS.peek[ci].id; } }

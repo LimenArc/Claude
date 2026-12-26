@@ -1019,8 +1019,10 @@ class LmHub(private val app: Application, private val scope: CoroutineScope, pri
             if (guest != null) {
                 // Decode the whole reply so far and send only the new part, so multi-byte characters split across tokens arrive whole.
                 val text = (lead + t.decode(gen.toIntArray())).let { if (tools) ToolCalls.visible(it) else it }
-                val piece = if (text.startsWith(guest.sent)) text.substring(guest.sent.length) else if (tools) "" else t.tokenText(next)
-                guest.sent = text
+                // ...and hold a character whose second piece hasn't come yet (it decodes as U+FFFD), like ¿ or an emoji.
+                val whole = !text.endsWith('\uFFFD')
+                val piece = if (!whole) "" else if (text.startsWith(guest.sent)) text.substring(guest.sent.length) else if (tools) "" else t.tokenText(next)
+                if (whole) guest.sent = text
                 val c = if (kitNow != null) peekToks.last().concept else -1
                 if (piece.isNotEmpty() || !tools) guest.emit(piece, conf.last(), c, tr)
             }
